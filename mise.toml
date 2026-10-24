@@ -1,0 +1,31 @@
+[tools]
+go = "1.26"
+zizmor = "1.31.1"
+
+[tasks.build]
+description = "Build bin/stillsuit"
+run = "go build -o bin/stillsuit ./cmd/stillsuit"
+
+[tasks.vet]
+description = "Run go vet, also on integration tests"
+run = ["go vet ./...", "go vet -tags integration ./..."]
+
+[tasks.test]
+description = "Run unit tests"
+run = "go test ./..."
+
+[tasks.test-integration]
+description = "Run integration tests, needs podman"
+run = "go test -tags integration ./..."
+
+[tasks.e2e-check]
+description = "Run scripts/e2e-check.sh in the running session of this dir"
+run = "scripts/in-session.sh sh scripts/e2e-check.sh"
+
+[tasks.real-github-check]
+description = "Run scripts/real-github-check.sh in the running session, contacts real GitHub, needs STILLSUIT_REAL_GITHUB=1"
+run = "scripts/in-session.sh sh scripts/real-github-check.sh"
+
+[tasks.lint-workflows]
+description = "Check the GitHub workflows with zizmor"
+run = "zizmor --pedantic .github/workflows"

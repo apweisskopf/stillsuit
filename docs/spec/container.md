@@ -1,0 +1,176 @@
+# Container
+
+The container runs `claude` from the [image](image.md) with the project dir mounted. Every run starts from the image. Nothing survives except the mounted host dirs.
+
+## Run settings
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `--rm`, `--init` | always | no leftover container, signals reach claude and zombies are reaped |
+| `--userns=keep-id` and `--user UID:GID` | host user | files in the project belong to the developer. Without `--user` the image default (root) wins |
+| `--cap-drop=ALL` | always | no capabilities |
+| `--security-opt=no-new-privileges` | always | no privilege gain. The image has no sudo and no podman socket is mounted |
+| `--http-proxy=false` | always | stillsuit sets the proxy env itself, podman must not copy the host values |
+| `--name stillsuit-<random>` | always | stillsuit removes the container by name |
+| `--label stillsuit.session=<id>` | always | the sweep finds containers of dead sessions |
+| `-i` | always | |
+| `-t` | only if stdin and stdout are both terminals | with a pipe the output would get CRLF and escapes |
+| `--workdir <project>` | the resolved project path | |
+
+Claude Code runs in auto mode. It does not prompt, but a classifier blocks risky actions. The container is the boundary. Auto mode is a second layer.
+
+## Home dir
+
+`HOME` is the host home path. The path is the same inside, because Claude Code keys project history on it and git worktrees use absolute paths.
+
+The path does not exist in the image. `HOME` is an empty tmpfs (mode 0700, owned by the developer) and the mounts below sit on top of it. So there is no `.gitconfig`, no shell dotfile and no host config in `HOME`. Other dirs that podman would create as implicit parents of a mount (for example `~/.cache` for a mount at `~/.cache/x`) would be root-owned. Direct children of `HOME` that are mount points are fine.
+
+## Mounts
+
+| Host | Container | Mode |
+| --- | --- | --- |
+| project dir, symlinks resolved | same path | rw |
+| session `aws/` (only with AWS profiles) | `~/.aws` | ro |
+| session `claude/` | `~/.claude` | rw |
+| session `claude.json` | `~/.claude.json` | rw |
+| session `managed-settings.json` | `/etc/claude-code/managed-settings.json` | ro |
+| `~/.claude/settings.json`, `plugins/`, `skills/`, `agents/`, `commands/`, `CLAUDE.md` | same path | ro, each only if it exists |
+| `~/.claude/projects/<this project>/` | same path | rw |
+| session `claude-memory/` (empty) | `~/.claude/projects/<this project>/memory/` | rw |
+
+Rules:
+
+- Nothing else is mounted. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh` or `~/.ssh`.
+- Parent mounts come before the mounts nested in them.
+- Symlinks of the top-level entries are resolved on the host. A symlink inside `skills/` and similar dirs that points outside `~/.claude` is dead in the container.
+- Mount targets inside the session `claude/` dir are created on the host by stillsuit, as the developer. If podman created them, they would belong to the subuid of container root and the session dir could not be deleted on Linux.
+- The `~/.claude/projects/<this project>/memory/` dir is created on the host if missing, so podman does not create the mount point.
+
+### Why the Claude dir looks like this
+
+Goal: the sandbox cannot change how `claude` behaves on the host.
+
+| Part | Risk if the sandbox writes it | Decision |
+| --- | --- | --- |
+| `settings.json` | hooks run code on the host | read-only |
+| `plugins/`, `skills/`, `agents/`, `commands/` | scripts run on the host | read-only |
+| `CLAUDE.md` | steers host sessions | read-only |
+| `~/.claude.json` | MCP servers run commands on the host | generated per run |
+| `projects/<this project>/` transcripts | injection into resumed host sessions | read-write, accepted, see [overview.md](overview.md) |
+| `projects/<this project>/memory/` | injection into host sessions | hidden under an empty mount |
+| `projects/<other projects>/` | reading history of other repos | not mounted |
+
+The agent can read `settings.json` and the `plugins/` dir, so keep secrets out of them. Host specific parts of `CLAUDE.md`, for example shell aliases, may not apply in the container.
+
+### Project dir name
+
+Claude Code stores transcripts under `~/.claude/projects/<name>`. The name is the resolved project path with every character that is not an ASCII letter or digit replaced by `-`. Names over 200 UTF-16 units are cut to 200, then `-` and a base 36 hash follow. This was verified on Claude Code 2.1.303 and 2.1.308. Claude Code normalizes paths to NFC first and stillsuit does not, so a path in NFD form with non-ASCII letters may map to another name.
+
+### `~/.claude.json`
+
+stillsuit writes a minimal file per run. Nothing is copied from the host. It holds:
+
+- `hasCompletedOnboarding: true`
+- `projects.<resolved path>.hasTrustDialogAccepted: true`
+
+Without them the welcome screen and the trust dialog appear. The project key must be the resolved path. On macOS `/tmp` only mounts as `/private/tmp`.
+
+The file is a single-file mount and must be writable. Claude Code writes a temp file and renames it. The rename fails with `EBUSY` and Claude Code falls back to an in-place write, which works. The keys are undocumented, so check them again on a new Claude Code version.
+
+### Managed settings
+
+A managed settings file overrides entries of the host `settings.json` that fail in the container.
+
+| Key | Value |
+| --- | --- |
+| `permissions.defaultMode` | `auto` |
+| `env.DISABLE_AUTOUPDATER` | `"1"`. This also turns off plugin marketplace auto-update |
+| `autoMemoryEnabled` | `false` |
+| `disableAllHooks` | `true`, only in the case below |
+
+Auto memory is off. Claude Code keys it on the git root, so hiding one `memory/` dir would miss subdirs and worktrees. The empty mount over `memory/` stays as a second layer.
+
+`disableAllHooks` is set when a hook command, the status line or the file suggestion command in the host `settings.json` references a host path. That means a word that starts with `/`, `~`, `$HOME` or `${HOME}`, or that contains the home path. Paths under `/dev/` do not count. A `settings.json` that does not parse also turns hooks off. stillsuit prints one stderr line when it does this. This also turns off the status line.
+
+Not detected:
+
+- commands that call a host tool by name
+- the helper settings `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`. `disableAllHooks` does not stop them.
+
+## Environment
+
+| Variable | Value |
+| --- | --- |
+| `HOME` | the host home path |
+| `CLAUDE_CODE_OAUTH_TOKEN` | the Claude token, see [credentials.md](credentials.md) |
+| `DISABLE_AUTOUPDATER` | `1` |
+| `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | `1` |
+| `STILLSUIT_GITHUB_PROXY` | the GitHub proxy URL with the session password |
+| `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` | git config, see below |
+| `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | from the host git config, each only if set |
+| `GIT_TERMINAL_PROMPT` | `0`, so git fails at once instead of asking for a password |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and lowercase | only if the host has a proxy, see below |
+
+Rules:
+
+- No other host variable passes. `GH_TOKEN` is not passed and no GitHub token is set.
+- Values reach podman through its own environment, so secrets do not show in the process list.
+- `AWS_PROFILE` is not set.
+- A package cannot set a variable that the container package owns (`HOME`, proxy variables, git identity, `GIT_TERMINAL_PROMPT`). That is an error.
+- The `env` block of the host Claude `settings.json` still applies inside Claude Code and can override these. See [overview.md](overview.md).
+
+### Git
+
+- Identity: `user.name` and `user.email` are read from the host git config as seen from the project dir. No other git config or dotfile is copied.
+- `GIT_CONFIG_*` entries, in this order:
+  - `http.https://github.com/.proxy` = the GitHub proxy URL
+  - `url.https://github.com/.insteadOf` = `git@github.com:`
+  - `url.https://github.com/.insteadOf` = `ssh://git@github.com/`
+- The `insteadOf` rules send SSH GitHub remotes through the GitHub proxy.
+
+## Network
+
+No egress lockdown. Only git and gh traffic to GitHub goes through the GitHub proxy. All other traffic keeps its normal path. So anything readable in the container can leak, see [overview.md](overview.md).
+
+The container reaches the host loopback through `host.containers.internal`. The GitHub proxy listens on `127.0.0.1` only.
+
+### Upstream proxy env
+
+`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` of the host are respected.
+
+- The container gets `HTTP_PROXY` and `HTTPS_PROXY` (both cases) for all non-GitHub traffic.
+- A loopback host in a proxy URL (`localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`) is rewritten to `host.containers.internal`. Whether the container can reach such a proxy is untested, see [../testing.md](../testing.md).
+- `NO_PROXY` and `no_proxy` get the same value. It comes from `NO_PROXY`, else `no_proxy`. The entries `github.com`, `api.github.com`, `.github.com` and `*.github.com` are removed, so git always uses the GitHub proxy. `host.containers.internal` is added.
+- Nothing is set when the host has no proxy variable. A host `NO_PROXY` alone is not passed.
+- If the upstream proxy inspects TLS, set `proxy_ca_file`, see [image.md](image.md).
+
+## Platforms
+
+| Topic | macOS | Linux |
+| --- | --- | --- |
+| Runtime | podman machine, which must share the home dir (the default) | rootless podman with pasta |
+| Reach the host loopback | `host.containers.internal` is forwarded to the host loopback by gvproxy | stillsuit adds the pasta mapping below |
+| Tested | yes | Ubuntu 26.04, podman 5.7, all integration tests pass. SELinux hosts are not supported |
+
+### macOS
+
+- Start `podman machine` first. The machine must share the home dir.
+- `--userns=keep-id` alone does not change the user on podman machine. The process still runs as root. That is why `--user UID:GID` is always set.
+- Do not use the bridge gateway IP or `--add-host ...:host-gateway`. Both fail.
+
+### Linux
+
+Default pasta does not reach a `127.0.0.1` listener on the host. `host.containers.internal` resolves to `169.254.1.2` and the connection is refused. So on Linux stillsuit always adds:
+
+```
+--network pasta:--map-host-loopback,169.254.1.2
+--add-host host.containers.internal:169.254.1.2
+```
+
+Rules:
+
+- The proxy still listens on `127.0.0.1` only. Binding it to a non-loopback address is ruled out.
+- Accepted risk: the container can reach every service on the host loopback, not only the stillsuit proxy. This is the same as on macOS. The proxy tunnel still refuses loopback targets.
+- Pasta is required. Podman fails with its own error if it is missing.
+- The first container start after an image rebuild is slow. Podman chowns the image for `keep-id` (`storage-chown-by-maps`). Later starts are fast. The delay is not measured yet.
+- Files created in the project dir belong to the developer, and `HOME` is writable. The container integration tests check both on Ubuntu.

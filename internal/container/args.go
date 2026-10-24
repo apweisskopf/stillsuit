@@ -1,0 +1,254 @@
+package container
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"stillsuit/internal/proxyenv"
+	"stillsuit/internal/session"
+)
+
+const hostName = proxyenv.HostName
+
+// Built is the result of BuildArgs.
+type Built struct {
+	// Args are the arguments for `podman`, starting with "run".
+	Args []string
+	// Env holds the values for the `--env KEY` args. Set them in the
+	// environment of the podman process.
+	Env map[string]string
+}
+
+// LabelSession is the label key on every container that has a session id.
+// The value is Spec.SessionID. The orphan sweep finds containers with
+// `podman ps -a --filter label=stillsuit.session`.
+const LabelSession = "stillsuit.session"
+
+// CheckPath reports whether p can be used in a -v or --mount value. It must
+// be absolute and must not contain ':' or ',', because those cannot be
+// written safely there. Call it early to refuse a bad path before any side
+// effects.
+func CheckPath(p string) error {
+	if !filepath.IsAbs(p) {
+		return fmt.Errorf("container: path %q is not absolute", p)
+	}
+	if strings.ContainsAny(p, ":,") {
+		return fmt.Errorf("container: path %q contains ':' or ',', which is not supported", p)
+	}
+	return nil
+}
+
+// BuildArgs builds the `podman run` args. It is pure. hostEnv is the host
+// environment in os.Environ form. tty says whether stdin and stdout are
+// terminals.
+//
+// Mounts use -v. Paths with ':' or ',' are rejected, because they cannot
+// be written safely in a -v value.
+func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
+	if spec.Image == "" {
+		return Built{}, errors.New("container: image is empty")
+	}
+	if !filepath.IsAbs(spec.Workdir) {
+		return Built{}, fmt.Errorf("container: workdir %q is not absolute", spec.Workdir)
+	}
+	if !filepath.IsAbs(spec.HomeDir) {
+		return Built{}, fmt.Errorf("container: home dir %q is not absolute", spec.HomeDir)
+	}
+	if spec.Name == "" {
+		return Built{}, errors.New("container: name is empty")
+	}
+
+	env, err := buildEnv(spec, hostEnv)
+	if err != nil {
+		return Built{}, err
+	}
+
+	// --init puts a small init at PID 1, so signals reach claude and
+	// zombies are reaped. --http-proxy=false stops podman from copying the
+	// host proxy vars, buildEnv is the only source of proxy env.
+	args := []string{"run", "--rm", "--init", "--userns=keep-id",
+		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--http-proxy=false",
+		"--name", spec.Name, "-i"}
+	if spec.SessionID != "" {
+		args = append(args, "--label", LabelSession+"="+spec.SessionID)
+	}
+	if tty {
+		args = append(args, "-t")
+	}
+	if spec.UID != 0 || spec.GID != 0 {
+		// Without --user the image default (root) wins over keep-id.
+		args = append(args, "--user", fmt.Sprintf("%d:%d", spec.UID, spec.GID))
+	}
+	args = append(args, NetworkArgs(spec.Platform)...)
+	args = append(args, "--workdir", spec.Workdir)
+
+	// HOME is the host path, which does not exist in the image. A tmpfs
+	// there, owned by the container user, makes it writable. Podman puts
+	// the nested mounts below on top of it.
+	if err := CheckPath(spec.HomeDir); err != nil {
+		return Built{}, err
+	}
+	args = append(args, "--mount", "type=tmpfs,destination="+spec.HomeDir+",tmpfs-mode=0700,U=true")
+
+	mounts := append([]session.Mount{{Host: spec.Workdir, Container: spec.Workdir}},
+		spec.Contribution.Mounts...)
+	for _, m := range mounts {
+		v, err := mountArg(m)
+		if err != nil {
+			return Built{}, err
+		}
+		args = append(args, "-v", v)
+	}
+
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		args = append(args, "--env", k)
+	}
+
+	args = append(args, spec.Image)
+	if len(spec.Command) > 0 {
+		args = append(args, spec.Command...)
+	} else {
+		args = append(args, "claude")
+	}
+	args = append(args, spec.ClaudeArgs...)
+	return Built{Args: args, Env: env}, nil
+}
+
+func mountArg(m session.Mount) (string, error) {
+	for _, p := range []string{m.Host, m.Container} {
+		if err := CheckPath(p); err != nil {
+			return "", err
+		}
+	}
+	v := m.Host + ":" + m.Container
+	if m.ReadOnly {
+		v += ":ro"
+	}
+	return v, nil
+}
+
+var proxyVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"}
+var noProxyVars = []string{"NO_PROXY", "no_proxy"}
+
+// ownedEnv are the keys that BuildArgs sets itself. A contribution must not
+// set them, because one of the two values would silently win.
+var ownedEnv = func() map[string]bool {
+	m := map[string]bool{"HOME": true}
+	for _, k := range append(append([]string{}, proxyVars...), noProxyVars...) {
+		m[k] = true
+	}
+	for _, k := range []string{
+		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+		"GIT_TERMINAL_PROMPT",
+	} {
+		m[k] = true
+	}
+	return m
+}()
+
+func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
+	env := map[string]string{}
+	for k, v := range spec.Contribution.Env {
+		if k == "" || strings.Contains(k, "=") {
+			return nil, fmt.Errorf("container: bad env var name %q", k)
+		}
+		if ownedEnv[k] {
+			return nil, fmt.Errorf("container: env var %s is set by the container package, a contribution must not set it", k)
+		}
+		env[k] = v
+	}
+	env["HOME"] = spec.HomeDir
+
+	host := map[string]string{}
+	for _, kv := range hostEnv {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			host[k] = v
+		}
+	}
+
+	// Host HTTP proxy.
+	anyProxy := false
+	for _, k := range proxyVars {
+		if v := host[k]; v != "" {
+			env[k] = proxyenv.RewriteProxyURL(v)
+			anyProxy = true
+		}
+	}
+	if anyProxy {
+		// Curl and git read the lowercase name first, Go tools the
+		// uppercase one. Both get the same value.
+		noProxy := host["NO_PROXY"]
+		if noProxy == "" {
+			noProxy = host["no_proxy"]
+		}
+		for _, k := range noProxyVars {
+			env[k] = fixNoProxy(noProxy)
+		}
+	}
+
+	// Git identity. HOME is an empty tmpfs, so there is no .gitconfig.
+	if spec.GitName != "" {
+		env["GIT_AUTHOR_NAME"] = spec.GitName
+		env["GIT_COMMITTER_NAME"] = spec.GitName
+	}
+	if spec.GitEmail != "" {
+		env["GIT_AUTHOR_EMAIL"] = spec.GitEmail
+		env["GIT_COMMITTER_EMAIL"] = spec.GitEmail
+	}
+	env["GIT_TERMINAL_PROMPT"] = "0"
+
+	// Git config through GIT_CONFIG_*, appended after any entries a
+	// contribution already set. This package owns the git wiring, the image
+	// has no git config. SSH remotes for GitHub are rewritten to HTTPS, so
+	// they go through the GitHub proxy. gh reads the proxy env var itself.
+	n := 0
+	if c := env["GIT_CONFIG_COUNT"]; c != "" {
+		var err error
+		n, err = strconv.Atoi(c)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("container: bad GIT_CONFIG_COUNT %q", c)
+		}
+	}
+	add := func(k, v string) {
+		env[fmt.Sprintf("GIT_CONFIG_KEY_%d", n)] = k
+		env[fmt.Sprintf("GIT_CONFIG_VALUE_%d", n)] = v
+		n++
+	}
+	if gp := env[session.EnvGitHubProxy]; gp != "" {
+		gp = proxyenv.RewriteProxyURL(gp)
+		env[session.EnvGitHubProxy] = gp
+		add("http.https://github.com/.proxy", gp)
+	}
+	add("url.https://github.com/.insteadOf", "git@github.com:")
+	add("url.https://github.com/.insteadOf", "ssh://git@github.com/")
+	env["GIT_CONFIG_COUNT"] = strconv.Itoa(n)
+	return env, nil
+}
+
+// fixNoProxy removes the GitHub entries, so git does not skip the GitHub
+// proxy (libcurl honors NO_PROXY even for git's per-URL http.proxy), and
+// adds host.containers.internal, so the GitHub proxy is reached directly.
+func fixNoProxy(s string) string {
+	var out []string
+	for _, e := range strings.Split(s, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		switch strings.ToLower(e) {
+		case "github.com", "api.github.com", ".github.com", "*.github.com":
+			continue
+		}
+		out = append(out, e)
+	}
+	return strings.Join(append(out, hostName), ",")
+}

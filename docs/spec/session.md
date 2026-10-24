@@ -1,0 +1,70 @@
+# Session
+
+A session is one container run. Its scope is fixed at start. When `claude` exits, everything stillsuit set up is removed.
+
+## Start
+
+Steps run in this order. The cheap checks come first, so a missing login fails before the slow image build.
+
+1. Refuse to run as root.
+2. Check the project dir, see [cli.md](cli.md).
+3. Open the session log.
+4. Preflight, see [cli.md](cli.md). Check `proxy_ca_file`.
+5. Remove containers and session dirs left by crashed runs (sweep, below).
+6. Create the session dir. Check that the project and home paths can be mounted.
+7. Get the GitHub token, then the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
+8. Load or create the CA, then make sure the image exists, see [image.md](image.md).
+9. Write the AWS credentials for each profile.
+10. Prepare the Claude dir, see [container.md](container.md).
+11. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
+12. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error.
+13. Start the container and wait for it.
+
+## Stop
+
+Runs when `claude` exits, on a signal, and after a failed start. In this order:
+
+1. Remove the container (`podman rm -f --ignore`). It is registered before the container starts, so a container that podman left behind after an error is removed too.
+2. Stop the proxy. It closes the listener and all open connections.
+3. Delete the session dir and release its lock.
+4. Close the log file. The log is kept.
+
+A failing step undoes only what was set up before it. A failing cleanup step does not stop the others. Its error is printed.
+
+Guarantee: after exit there is no container, no listening proxy and no session dir. This is checked by hand, see [../testing.md](../testing.md).
+
+## Signals
+
+- Before the container starts, Ctrl-C (SIGINT) aborts the start, cleans up and exits 130.
+- SIGTERM and SIGHUP end the session before and after the container started. The exit code is 128 plus the signal number. After the container exits, a second signal ends the process even while cleanup runs.
+- While the container runs, stillsuit ignores SIGINT. With a terminal, podman puts it in raw mode and Ctrl-C reaches claude as a key press. Without a terminal, podman gets the signal and forwards it.
+- SIGHUP is passed on to podman.
+- On SIGTERM stillsuit signals podman. If podman does not stop within 10 seconds, it is killed. The container is removed in the stop step.
+
+## Session dir
+
+- `~/.local/state/stillsuit/sessions/<random>`, mode 0700. The state dir is mode 0700 too.
+- It is under the home dir, not the system temp dir, because podman machine on macOS does not share the temp dir.
+- It holds the generated files: AWS credentials, `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
+- Deleted at exit.
+- A lock (`flock` on `.lock` in the dir) is held for the whole session. A dead process frees it, which marks the session as dead.
+
+## Sweep
+
+At every start, before the new session exists:
+
+1. Remove containers that carry the label `stillsuit.session=<id>` where the session of that id is dead.
+2. Remove session dirs that are dead.
+
+A session is dead when its dir is gone, its lock is free, or the dir has no lock file and is older than 1 minute. A live session in another project is never touched, because its lock is held. Sweep errors are only logged. On systems without file locks the sweep does nothing.
+
+If a run crashes (for example `kill -9`), the next run removes the leftover dir and container.
+
+## Logs
+
+- `~/.local/state/stillsuit/logs/<time>-<random>.log`, mode 0600, in a dir with mode 0700. One file per run.
+- It is outside the session dir, so it survives the cleanup.
+- On an error stillsuit prints the log path.
+- It holds the session steps, the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the AWS profile names with expiry times, the Claude dir notes, and the container start and exit.
+- It never holds a token, the proxy password or AWS secrets.
+- Logs are not rotated.

@@ -1,0 +1,165 @@
+# Architecture
+
+stillsuit is one Go binary. It runs on the host, starts a rootless podman container and serves that container. The spec files in [spec/](spec/overview.md) hold the rules per part. This page shows the whole and how the parts work together.
+
+## Components
+
+The parts below are packages inside the `stillsuit` binary. All of them run on the host, except the tools in the last row.
+
+| Component | What it does | Runs on |
+| --- | --- | --- |
+| GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to allowed ones. See [github-proxy.md](spec/github-proxy.md). | host |
+| CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
+| Image build | Builds the image from an embedded Containerfile. Bakes in the stillsuit CA, the optional upstream proxy CA and the `gh` wrapper. See [image.md](spec/image.md). | host (podman build) |
+| Claude dir prep | Builds the Claude config the container sees: read-only mounts of shared config, a generated `claude.json` and managed settings. See [container.md](spec/container.md). | host |
+| Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. See [credentials.md](spec/credentials.md). | host |
+| AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
+| Container run | Builds the podman arguments from the merged mounts and env and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
+| Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
+| Claude Code, git, gh, aws | The agent and its tools. They see only the mounts, the env and the proxy. | container |
+
+## Main flows
+
+### A git or gh request
+
+The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request.
+
+```
+container                      GitHub proxy (host)                 GitHub
+---------                      -------------------                 ------
+git / gh
+ placeholder token (gh only)
+ CONNECT github.com:443 ---->  check password
+ (with proxy password)         github.com or api.github.com?
+                                 yes: end TLS with a leaf
+                                      from the stillsuit CA
+ <---- TLS (stillsuit CA) ---->
+ GET /owner/repo/info/refs --> check the rules: host,
+                               method, path, query, body
+                                 deny:  403 to the container
+                                 allow: drop client auth,
+                                        add the real token ------>  real TLS,
+                                                                    verified
+ <---------------------------  stream the response <-------------
+```
+
+- git reaches the proxy through a per-URL `http.proxy` setting. SSH remotes are rewritten to HTTPS.
+- The `gh` wrapper in the image sets `HTTPS_PROXY` for `gh` only and a dummy `GH_TOKEN`.
+- Any other `CONNECT` target is a plain TCP tunnel. There is no TLS termination and no token.
+
+### Session start and stop
+
+The cheap checks come first, so a missing login fails before the slow image build. `internal/app` owns the order. See [session.md](spec/session.md) for the full list.
+
+```
+start                                       stop (also after a failed start)
+-----                                       ----
+1. checks: not root, project dir            1. remove the container
+2. open the log                             2. stop the GitHub proxy
+3. preflight, sweep dead sessions           3. delete the session dir
+4. create the session dir                   4. close the log
+5. GitHub token, Claude token
+6. load CA, ensure image
+7. AWS credentials
+8. Claude dir
+9. start the GitHub proxy
+10. merge the contributions
+11. run the container and wait
+```
+
+Each start step that sets something up registers its undo step. A failure undoes only what ran before it.
+
+### CA trust
+
+Two CAs matter. Each trust relation has one direction.
+
+```
+stillsuit CA                          upstream proxy CA (optional)
+  signs leaf certs                      file set by proxy_ca_file
+     |                                     |
+     v                                     +--> GitHub proxy trusts it
+  GitHub proxy presents a leaf              |    (TLS to GitHub, host)
+     |                                     +--> image trusts it
+     v                                          (build and run, container)
+  container trusts the CA
+  (public cert baked into the image)
+```
+
+- The container trusts the stillsuit CA, so it accepts the proxy leaf for `github.com` and `api.github.com`.
+- The GitHub proxy trusts the host system store plus the upstream proxy CA when talking to GitHub.
+- The container trusts the upstream proxy CA too, for traffic that goes through an inspecting upstream proxy.
+- The CA private key never leaves the host.
+
+### Upstream proxy chain
+
+Without an upstream proxy, the GitHub proxy dials GitHub directly. With one, it goes through the upstream proxy.
+
+```
+container
+   |
+   |-- git / gh to GitHub -------> GitHub proxy (host, 127.0.0.1)
+   |                                   |
+   |                                   |  HTTPS_PROXY / NO_PROXY of the host
+   |                                   v
+   |                               upstream proxy ----> GitHub
+   |
+   '-- all other traffic ---------> upstream proxy ----> internet
+       HTTP_PROXY / HTTPS_PROXY      (container env, from the host)
+```
+
+- GitHub entries are removed from `NO_PROXY` in the container, so git always uses the GitHub proxy.
+- Tunnels from the GitHub proxy go through the upstream proxy with their own `CONNECT`.
+- Without an upstream proxy, other traffic keeps its normal path.
+
+## Trust boundaries
+
+The container is the boundary. The agent is untrusted. See the threat model in [overview.md](spec/overview.md).
+
+```
+host (trusted)                          container (untrusted)
+--------------                          ---------------------
+GitHub token (memory only)              project dir (rw)
+CA private key                          proxy URL and password (env)
+SSO session, gh login data              AWS role credentials (ro mount)
+host Claude config, other projects      Claude token (env)
+GitHub proxy and its rules              stillsuit CA cert (public)
+session log                             shared Claude config (ro mounts)
+                                        transcripts of this project (rw)
+```
+
+- Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
+- Writes: the project dir, the transcripts of this project and its own tmpfs `HOME`. Shared Claude config and the AWS dir are read-only.
+- Reaches: the GitHub proxy, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
+- Stays on the host: the GitHub token, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
+
+The accepted risks that follow from this are in [overview.md](spec/overview.md).
+
+## Code structure
+
+Each component is a package under `internal/`. `cmd/stillsuit` parses arguments and calls `internal/app`.
+
+| Package | Component |
+| --- | --- |
+| `cmd/stillsuit` | entry point and argument parsing |
+| `internal/app` | start and stop order, preflight, project dir guard |
+| `internal/config` | optional config file |
+| `internal/session` | session dir, lock, log, sweep, shared types |
+| `internal/ghproxy` | GitHub proxy |
+| `internal/ghproxy/rules` | request rules, no I/O |
+| `internal/ghproxy/fakegithub` | fake GitHub for tests |
+| `internal/ca` | stillsuit CA |
+| `internal/image` | image build and embedded files |
+| `internal/claudedir` | Claude dir prep |
+| `internal/claudetoken` | Claude token |
+| `internal/awscreds` | AWS credential writer |
+| `internal/container` | container run |
+| `internal/proxyenv` | proxy URL helpers shared by `container` and `image` |
+
+Import rules:
+
+- `internal/session` imports no other stillsuit package. This keeps it free of import cycles.
+- Packages that add to the container return a `session.Contribution`.
+- `internal/app` owns the start and stop order. `cmd/stillsuit` only calls it.
+- `internal/ghproxy` may import `internal/ca`.
+- `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
+- `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.

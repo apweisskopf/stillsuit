@@ -1,0 +1,91 @@
+package session
+
+import (
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// lockName is the lock file inside each session dir.
+const lockName = ".lock"
+
+// graceAge is how old a session dir without a lock file must be before
+// Sweep removes it. A new dir has no lock file for a short moment.
+const graceAge = time.Minute
+
+// Sweep removes session dirs left by crashed runs. It removes a dir only
+// if its lock can be taken without blocking, so a live session in another
+// project is never touched. It returns the removed dirs. On systems
+// without file locks it removes nothing.
+func Sweep(homeDir string) ([]string, error) {
+	if !locksSupported {
+		return nil, nil
+	}
+	base := SessionsDir(homeDir)
+	entries, err := os.ReadDir(base)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	var firstErr error
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(base, e.Name())
+		lock, err := lockDirIfExists(dir)
+		if err != nil {
+			// Locked by a live session, or locking failed.
+			continue
+		}
+		if lock == nil {
+			// No lock file. Leave young dirs alone.
+			info, err := e.Info()
+			if err != nil || time.Since(info.ModTime()) < graceAge {
+				continue
+			}
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			removed = append(removed, dir)
+		}
+		if lock != nil {
+			lock.Close()
+		}
+	}
+	return removed, firstErr
+}
+
+// Orphaned reports whether the session dir with this id belongs to no live
+// session. That is the case if the dir is gone, if its lock is free or if it
+// has no lock file and is older than graceAge. The app uses it to decide
+// whether a labelled container is left over from a crashed run. id must be
+// one clean path element. On systems without file locks it returns false.
+func Orphaned(homeDir, id string) bool {
+	if !locksSupported || id == "" || id != filepath.Base(id) || id == "." || id == ".." {
+		return false
+	}
+	dir := filepath.Join(SessionsDir(homeDir), id)
+	info, err := os.Stat(dir)
+	if os.IsNotExist(err) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	lock, err := lockDirIfExists(dir)
+	if err != nil {
+		return false
+	}
+	if lock == nil {
+		return time.Since(info.ModTime()) >= graceAge
+	}
+	lock.Close()
+	return true
+}

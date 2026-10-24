@@ -1,0 +1,93 @@
+# stillsuit
+
+Runs Claude Code in a container. The agent works with GitHub and AWS without holding your real credentials.
+
+- GitHub: the token stays on the host. A proxy adds it to read-only requests.
+- AWS: the agent gets short-lived role credentials for the profiles you choose.
+- Your Claude settings, hooks and plugins cannot be changed from inside the container.
+
+## Install
+
+Needs:
+
+- podman, rootless. On Linux it needs pasta.
+- gh, logged in with `gh auth login`
+- the `claude` CLI
+- AWS CLI v2, only for AWS profiles
+
+[mise](https://mise.jdx.dev) installs Go and builds the binary:
+
+```
+mise install            # installs the Go version from mise.toml
+mise run build          # writes bin/stillsuit
+```
+
+Copy `bin/stillsuit` somewhere on your `PATH`, or run `go install ./cmd/stillsuit`.
+
+## First run
+
+Run `stillsuit` in a project dir. On the first run it does three things:
+
+- It creates a CA in `~/.config/stillsuit/ca`. The private key stays on the host.
+- It runs `claude setup-token`. Approve in the browser, then paste the token. It is stored in `~/.config/stillsuit/claude-token`, mode 0600.
+- It builds the container image. This takes a few minutes. Later runs reuse the image.
+
+On macOS, start `podman machine` first. The machine must share your home dir, which is the default.
+
+## Usage
+
+```
+stillsuit [--aws-profile NAME]... [--rebuild] [claude args...]
+```
+
+Examples:
+
+```
+stillsuit                              # like claude, in the current dir
+stillsuit -p "explain this repo"       # arguments go to claude
+stillsuit --resume
+stillsuit --aws-profile dev-readonly   # repeatable
+stillsuit --rebuild                    # rebuild the image, for a newer Claude Code
+```
+
+Every other argument goes to `claude` unchanged. A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
+
+`stillsuit` exits with the exit code of `claude`. When it stops, it removes the container, stops the proxy and deletes the session dir.
+
+## Config file
+
+`~/.config/stillsuit/config.json`. A missing file means defaults.
+
+```json
+{
+  "aws_profiles": ["dev-readonly"],
+  "proxy_ca_file": "/path/to/extra-ca.pem"
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
+| `proxy_ca_file` | Absolute path, or starting with `~/`, to a PEM file with extra CA certificates. Set it if an upstream proxy inspects TLS. |
+
+If you are behind an upstream proxy, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container as they are. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.
+
+## Limits
+
+- The `env` block in your Claude `settings.json` also applies inside the container. It can override variables that stillsuit sets, such as the proxy or auth variables, and break stillsuit.
+- Helpers in your Claude `settings.json` that use host paths fail in the container. This covers `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`. stillsuit does not turn them off.
+- A custom status line or hooks with host paths get turned off in the container. stillsuit prints one line when it does this.
+- Symlinked skills, agents, commands or plugins that point outside `~/.claude` do not work in the container. The link target is not mounted.
+
+## Logs
+
+- Session logs are in `~/.local/state/stillsuit/logs/`, one file per run. On an error, `stillsuit` prints the path.
+- Session dirs in `~/.local/state/stillsuit/sessions/` are deleted at exit. After a crash, the next run removes the leftovers.
+
+How it works: [docs/spec/overview.md](docs/spec/overview.md)
+
+## License
+
+Copyright (C) 2026 Andrea Weisskopf
+
+stillsuit is free software under the GNU Affero General Public License, version 3 or any later version (`AGPL-3.0-or-later`). See [LICENSE](LICENSE).

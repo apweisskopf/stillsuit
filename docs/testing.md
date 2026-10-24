@@ -1,0 +1,216 @@
+# Testing
+
+Tests check the behavior in [spec/](spec/overview.md). This file lists the build and test commands, the test levels and the manual checklist.
+
+## Build and test
+
+`mise.toml` lists the tools and all tasks. Run `mise tasks` to see them.
+
+```
+mise run build              # writes bin/stillsuit
+mise run vet                # go vet, also with -tags integration
+mise run lint-workflows     # zizmor --pedantic on .github/workflows
+mise run test               # go test ./...
+mise run test-integration   # go test -tags integration ./... (needs podman)
+mise run e2e-check          # runs scripts/e2e-check.sh in the live session of this dir
+STILLSUIT_REAL_GITHUB=1 mise run real-github-check  # manual, contacts real GitHub
+```
+
+Plain `go build ./...`, `go vet ./...` and `go test ./...` work too.
+
+Check scripts run inside a session. Start `stillsuit` in the repo, then run the task from a second terminal. `scripts/in-session.sh` finds the session container and runs the script there.
+
+Rules:
+
+- Automated tests use a fake GitHub on the host. Real GitHub checks are manual only. They never run in CI or in `go test`.
+- Tests that need podman, network or real credentials use the build tag `integration`.
+- Do not fake a check that needs a person or special hardware (a browser approval, real AWS profiles, a Linux host). List it in the checklist below.
+
+## Levels
+
+| Level | Command | Needs |
+| --- | --- | --- |
+| Unit | `mise run test` | nothing |
+| Integration | `mise run test-integration` | podman, network for the image build |
+| e2e-check | `mise run e2e-check` | a running session in this dir |
+| real-github-check | `STILLSUIT_REAL_GITHUB=1 mise run real-github-check` | a running session, a GitHub login, a person to run it |
+| Linux VM | the unit and integration commands on a Linux host | rootless podman with pasta |
+
+### Unit
+
+`go test ./...`. No podman, no network, no real credentials. External commands are replaced by fakes: a fake `podman`, `aws` or `gh` on `PATH`, or an unexported hook. Covered areas:
+
+- flag parsing, config loading, the project dir guard, preflight, the start and stop order with failing steps, signal exit codes
+- CA creation, modes and leaf certificates
+- GitHub rules (table tests with allowed and denied cases, GraphQL strictness) and the proxy (fake upstream)
+- the generated `podman run` and `podman build` args, the proxy env rewrite, the image tag
+- the Claude dir mounts, project dir name, `claude.json` and managed settings
+- the Claude token file and the AWS credential files, including refusal of long-lived profiles
+- session dir, lock and sweep
+
+### Integration
+
+`go test -tags integration ./...`. Needs podman. It builds the image, so it needs network access for the base image and the package repos. No test sends a request or a token to the real GitHub. The GitHub side is a fake (`internal/ghproxy/fakegithub`): a TLS server on the host that serves a local bare repo through `git http-backend`, `GET /user` and `POST /graphql`, and records every request. At the end of a test it checks that:
+
+- the requests the proxy log shows as allowed and the requests the fake saw are the same
+- every request carried the fake token and not the client's dummy header
+- no receive-pack request reached the fake
+
+| Test | Time | What it checks |
+| --- | --- | --- |
+| `internal/ghproxy` git, curl, gh | short | git and gh on the host through the proxy, push denied |
+| `internal/image` `TestEnsureAndTrust` | about 2 min | first build, second run reuses it, curl trusts a leaf, git has no certificate error, `gh`, `aws` and `claude` run, the wrapper refuses without its variable, `DISABLE_AUTOUPDATER=1` |
+| `internal/image` `TestProxyCATrust` | about 75 s | both CAs are in the store, curl trusts a leaf from the test proxy CA |
+| `internal/container` | about 75 s | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is writable, the exit code passes through, the container is gone, a missing image gives a podman error |
+| `internal/claudedir` `TestMountsInContainer` | short | host memory and other projects are hidden, `settings.json` is read-only, transcripts reach the host |
+| `internal/claudedir` `TestClaudeStartsWithoutPrompts` | short | no welcome screen, no trust dialog, auto mode on. Skipped without `STILLSUIT_TEST_CLAUDE_TOKEN` |
+| `internal/awscreds` `TestRealProfile` | short | `aws sts get-caller-identity` works with only the written files. Skipped without `STILLSUIT_TEST_AWS_PROFILE` |
+| `internal/app` `TestSessionIntegration` | about 90 s | a full session with a fake Claude token and the fake GitHub. See below |
+
+`TestSessionIntegration` checks in the container: `git ls-remote` of the fake repo, `gh api user`, `git push` fails with the proxy 403, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` is not writable, and a file in the project dir belongs to the developer. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
+
+Optional variables:
+
+- `STILLSUIT_TEST_CLAUDE_TOKEN`: a token from `claude setup-token`
+- `STILLSUIT_TEST_AWS_PROFILE`: a real profile name
+- `STILLSUIT_TEST_DUMP=1`: print the screen of the Claude start test
+
+### e2e-check
+
+`scripts/e2e-check.sh` is a POSIX sh script that runs inside a session. `scripts/in-session.sh` finds the session container by its label and workdir. Set `STILLSUIT_CONTAINER` to pick a container by name or id. Variables that start with `E2E_`, `REAL_GH_` or `STILLSUIT_REAL_GITHUB` are passed in. Asking the agent to run `sh scripts/e2e-check.sh` works too.
+
+It prints one PASS, FAIL or SKIP line per check and exits 1 on any FAIL. The only input is `E2E_AWS_PROFILES` (space separated, optional). Checks:
+
+- `env`, `~/.aws` and `~/.claude.json` hold no `gho_`, `ghp_`, `ghs_`, `ghu_`, `ghr_` or `github_pat_` string
+- no `~/.aws/sso` and no `sso_` keys under `~/.aws`
+- `aws sts get-caller-identity --profile <p>` works for each profile, and `aws configure list-profiles` lists exactly those. Skipped without `E2E_AWS_PROFILES`.
+- appending to `~/.claude/settings.json` and `~/.aws/credentials` fails. Each is skipped if the file does not exist.
+- `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` is set, and the managed settings have `autoMemoryEnabled: false` and `permissions.defaultMode: auto`
+
+The script does not contact GitHub.
+
+### real-github-check
+
+`scripts/real-github-check.sh` checks the real `gh` and `git` read path against real GitHub and that writes are blocked. The developer runs it by hand in a session, from the project dir:
+
+```
+STILLSUIT_REAL_GITHUB=1 mise run real-github-check
+```
+
+It refuses to run without `STILLSUIT_REAL_GITHUB=1` and prints a warning that it contacts real GitHub.
+
+Inputs:
+
+- `REAL_GH_REPO`, optional. Default: the owner/repo of the origin remote (https, scp-style ssh and `ssh://` URLs). Exit 2 if there is no GitHub origin.
+- `REAL_GH_PR`, optional. Default: the newest PR in any state. If there is none, the `gh pr view` case is skipped.
+
+Read cases, each must succeed:
+
+- `git ls-remote` and a shallow `git clone`
+- `gh pr list` and `gh pr view <n>`
+- `gh repo view`
+- `gh issue list`
+- `gh api graphql --input <file>` with a read-only query
+
+Write cases must be denied by the proxy. They target the real repo, but each also fails at GitHub if the proxy let it through:
+
+- `git push --dry-run` of a new branch ref `refs/heads/stillsuit-check-never-created`. A dry run never sends a pack.
+- GraphQL mutations through `gh api graphql` with fake node ids: `addComment`, `mergePullRequest`, `closePullRequest` and `createIssue`
+- a REST `POST` of a comment to `repos/<repo>/issues/999999999/comments`
+
+A write case passes only if the output has `denied by GitHub proxy`. A GitHub 404 or 401 means the proxy let it through and is a FAIL.
+
+Bypass case: with the proxy env unset, `curl https://api.github.com/user` gets 401. It sends no token.
+
+The script prints one PASS, FAIL or SKIP line per case and exits 1 on any FAIL.
+
+After the run, read the session log:
+
+- each read case has `allow` lines and no `deny` line
+- each write case has a `deny` line
+- a `deny` for a read case is a rule bug. Fix the rules and add the captured query to the rules tests.
+
+### Linux VM
+
+Run the unit and integration commands on a Linux host, for example in a VM with rootless podman and pasta. Then run the manual checklist on a Linux row.
+
+## Manual checklist
+
+Open items only. Tick a box when it was done and the result matched. Put new facts into the spec.
+
+### Host rows
+
+Run the numbered steps below on each row.
+
+- [ ] macOS, direct internet
+- [ ] macOS, behind an upstream proxy
+- [ ] Linux, direct internet
+- [ ] Linux, behind an upstream proxy
+
+The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection. For the inspection proxy, set `proxy_ca_file` in the config.
+
+### Steps
+
+1. [ ] e2e-check in a real session. In a project dir run `stillsuit`, then `mise run e2e-check` from a second terminal in the same dir. For AWS set `E2E_AWS_PROFILES="<p1> <p2>"` and start `stillsuit --aws-profile <p1> --aws-profile <p2>`. Pass: no FAIL. Have a `~/.claude/settings.json` on the host, or that write check is skipped.
+2. [ ] Claude starts with no prompts, in auto mode, with a real token. Run `stillsuit`. Pass: the first screen is the prompt box with no login, trust or permission dialog, and the mode line says auto. Also run `stillsuit -p "..."` and `stillsuit --resume`. Fail: any dialog before the prompt box.
+3. [ ] `--resume`, host to container. In a project dir run `claude`, say something, exit. Run `stillsuit --resume` and pick that session. Pass: the earlier turns show.
+4. [ ] `--resume`, container to host. Run `stillsuit`, say something, exit. Run `claude --resume` on the host and pick that session.
+5. [ ] Nothing is left after exit. Run it after step 2 and after a failed start (for example with the Claude token file moved away). Pass: all three are clean within 10 s of the exit.
+   - `podman ps -a --filter name=stillsuit` shows no container
+   - `lsof -iTCP -sTCP:LISTEN -P | grep stillsuit` shows nothing
+   - `ls ~/.local/state/stillsuit/sessions/` is empty
+6. [ ] Ctrl-C and terminal. This covers the terminal and signal checks. In a session, start an agent turn that runs at least 30 s, for example ask it to run `sleep 60`. Press Ctrl-C. Pass: the turn stops within 5 s, `stillsuit` stays up and the next prompt works. Exit claude normally and run step 5. Then press Ctrl-C while the image builds (`stillsuit --rebuild`). Pass: exit code 130 within 10 s and step 5 is clean. Also send SIGTERM to `stillsuit` in a session. Pass: the container is gone within 10 s and step 5 is clean.
+7. [ ] Two sessions at once. Start `stillsuit` in two terminals, in two project dirs. Both must work. Exit one. Pass: the other keeps working and its session dir stays (`ls ~/.local/state/stillsuit/sessions/`). Exit the other and run step 5.
+8. [ ] `kill -9`. Start `stillsuit`, then `kill -9` the `stillsuit` process from another terminal. Pass: within 10 s no stillsuit container is running (`podman ps -a --filter name=stillsuit`). A container that survives is a FAIL and a bug in the cleanup. Run `stillsuit` again and exit. Pass: the sweep removed the old session dir and any orphan container, and step 5 is clean. Remove a leftover container with `podman rm -f <name>`.
+9. [ ] Proxy rows. Set `HTTPS_PROXY` to a proxy on `localhost`, then to a proxy with TLS inspection (with `proxy_ca_file`). Run steps 1 and 2 each time, plus `curl https://example.com` in the session. Pass: all three work. For the `localhost` proxy, a failure is a FAIL. Record the error text and update [spec/container.md](spec/container.md). For the inspection proxy, `claude`, `gh`, `git`, `curl`, `aws` and the image build must all trust the proxy CA. This also verifies that Claude Code and the AWS CLI read the system store, which is assumed and not yet checked.
+10. [ ] Linux rows. Pass:
+    - `stillsuit` starts with rootless podman
+    - a file created in the project dir is owned by the developer (`stat -c %U`)
+    - `host.containers.internal` reaches the GitHub proxy, so steps 1 and 2 pass
+
+    A failure of any item is a FAIL.
+11. [ ] Preflight messages. Run `stillsuit` once for each case: podman machine stopped, `gh` logged out, `aws` not on `PATH` with `--aws-profile` set, and the `claude` CLI not on `PATH` with no token file. Pass: each case exits non-zero within 10 s, prints one clear line that names the problem, and step 5 is clean.
+12. [ ] First-run token flow. Move `~/.config/stillsuit/claude-token` away and run `stillsuit`. Approve in the browser and paste the token. Pass: the file has mode 0600 and a creation date, and the session starts with no prompt. Also check that the paste step is readable when `claude setup-token` draws a TUI (the token may scroll away or wrap over lines).
+13. [ ] Expired SSO. Run `aws sso logout`, then `stillsuit --aws-profile <p>`. Pass: `aws sso login` starts once, the session starts, and `aws sts get-caller-identity --profile <p>` works. If no login starts, record the stderr text of `aws configure export-credentials`, since the matcher uses fixed phrases that the AWS CLI may change.
+14. [ ] Image build behind a proxy. Proxy rows only. Remove the image (`podman rmi`), then run `stillsuit`. Pass: the build finishes. Run `stillsuit --rebuild`. Pass: the build finishes again. A plain `stillsuit` after that prints no build output. Also build once with a fake `HTTPS_PROXY` that has a password, for example `http://user:secret@proxy.example:3128`. Pass: `podman history --no-trunc <image>` does not show `secret`.
+15. [ ] Secrets are not visible. Pass for each item:
+    - In a session, `~/.config/stillsuit`, `~/.config/gh` and `~/.ssh` do not exist, and `find ~ -name 'ca-key.pem'` finds nothing.
+    - On the host, after the session, the session log holds none of the output of `gh auth token`, the Claude token or the proxy password. Compare on the host with `grep -c`, never inside the container.
+    - The session log has mode 0600, its dir is 0700, and the session dir was 0700 while the session ran.
+16. [ ] The proxy itself. Pass for each item:
+    - During a session, `lsof -iTCP -sTCP:LISTEN -P | grep stillsuit` shows `127.0.0.1` only.
+    - A request to that port without the password gets 407.
+    - In the session, a tunnel through the proxy to a listener on host loopback is refused, and the log has the deny line.
+    - With `NO_PROXY=github.com` set on the host, `echo $NO_PROXY` in the session has no `github.com` entry.
+17. [ ] Project path cases. Run `stillsuit` in each case and exit. Pass is as written:
+    - a symlinked dir: starts, and `pwd` in the session shows the resolved path
+    - a dir with a space in its path: starts, and a created file is owned by the developer
+    - a dir outside `$HOME` (macOS, podman machine shares only home): non-zero exit, an error that names the path, no container left
+    - a dir with `:` in its path: non-zero exit, an error that says the path is not supported, no container left
+18. [ ] Plugins. Put a minimal plugin into `~/.claude/plugins/` on the host. Run `stillsuit`. Pass: Claude Code starts and the plugin loads. If it fails, mount a copy or an overlay in the session dir instead.
+19. [ ] Host `NO_PROXY` without a proxy. On the host set `NO_PROXY=github.com` and no `HTTP_PROXY` or `HTTPS_PROXY`. Run `stillsuit`. Pass: `git ls-remote` on a private repo works in the session, and `stillsuit` is the only source of proxy variables in `env`. On macOS, run it with a podman machine that was started with a proxy set, since the machine may keep the old values.
+20. [ ] Resume in a symlinked project dir. Make a symlink to a project dir. Run `claude` in the symlink on the host, say something, exit. Run `stillsuit --resume` in the symlink. Pass: the earlier turns show.
+21. [ ] SSH remotes use HTTPS. In a session, in a repo whose `origin` is `git@github.com:<owner>/<repo>.git` and in a `ssh://git@github.com/<owner>/<repo>.git` form, run `git ls-remote origin`. Pass: it succeeds through the GitHub proxy and the session log shows an `allow` line for `info/refs`. Also run `git config --get-regexp 'url\..*insteadof'` and check that both rewrite rules are listed. Use a public or fake repo, never a push.
+
+### Single checks
+
+- [ ] Real Claude start test. Run `STILLSUIT_TEST_CLAUDE_TOKEN=<token from claude setup-token> go test -tags integration -run TestClaudeStartsWithoutPrompts -v ./internal/claudedir/`. Add `STILLSUIT_TEST_DUMP=1` to see the screen. Record the Claude Code version here and in [spec/container.md](spec/container.md), since the `~/.claude.json` keys are undocumented.
+- [ ] Real AWS profile test. Run `STILLSUIT_TEST_AWS_PROFILE=<name> go test -tags integration ./internal/awscreds`. It runs `aws sts get-caller-identity` with only the written files and `HOME` pointed at an empty dir.
+- [ ] Linux first start. Measure the first container start after an image rebuild. Podman chowns the image for `keep-id`. Record the time in [spec/container.md](spec/container.md).
+
+### Real GitHub
+
+Run `scripts/real-github-check.sh` in a real session on macOS and on Linux, see the level above.
+
+- [ ] Run the script on macOS. The script has not run against real GitHub yet.
+- [ ] Check that `gh api graphql --input` sets a `Content-Type`. If it does not, the proxy returns 403 because it requires `application/json`. That is a FAIL of the rule. Record the header gh sent and fix the rules.
+- [ ] Capture the real queries of `gh pr view` and `gh pr list`, and of `gh issue view` and `gh repo view` if the agent needs them, for example from the session log or a local logging proxy. Add them to the rules tests (`TestCheck`). The current `gh pr view` test query is not captured from a real run, so it may differ from what gh sends.
+- [ ] Check the query string and path form that real git clients send through the proxy (`git clone`). The rule denies any extra query key.
+
+## Test gaps
+
+Known gaps in the automated tests:
+
+- `TestSessionIntegration` has no fake `aws` with one profile. A real profile test exists only as the manual `TestRealProfile`.
+- The git and gh script in `TestSessionIntegration` runs without an upstream proxy. A test-only upstream proxy on the host would cover that path.
+- The image build behind an inspecting proxy cannot be shown by an automated test. The CA is in the store before the first download, and the store check shows it is there.

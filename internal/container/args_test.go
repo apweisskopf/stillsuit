@@ -1,0 +1,325 @@
+package container
+
+import (
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"stillsuit/internal/session"
+)
+
+func baseSpec() Spec {
+	return Spec{
+		Image:     "stillsuit:abc",
+		Workdir:   "/home/u/proj",
+		HomeDir:   "/home/u",
+		Name:      "stillsuit-test",
+		SessionID: "sess1",
+		UID:       501,
+		GID:       20,
+		Contribution: session.Contribution{
+			Mounts: []session.Mount{{Host: "/tmp/aws", Container: "/home/u/.aws", ReadOnly: true}},
+			Env:    map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "secret", "B": "2"},
+		},
+		ClaudeArgs: []string{"-p", "hello world", "--flag=x"},
+	}
+}
+
+func TestBuildArgs(t *testing.T) {
+	b, err := BuildArgs(baseSpec(), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"run", "--rm", "--init", "--userns=keep-id",
+		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--http-proxy=false",
+		"--name", "stillsuit-test", "-i", "--label", "stillsuit.session=sess1", "-t",
+		"--user", "501:20", "--workdir", "/home/u/proj",
+		"--mount", "type=tmpfs,destination=/home/u,tmpfs-mode=0700,U=true",
+		"-v", "/home/u/proj:/home/u/proj",
+		"-v", "/tmp/aws:/home/u/.aws:ro",
+		"--env", "B", "--env", "CLAUDE_CODE_OAUTH_TOKEN",
+		"--env", "GIT_CONFIG_COUNT", "--env", "GIT_CONFIG_KEY_0", "--env", "GIT_CONFIG_KEY_1",
+		"--env", "GIT_CONFIG_VALUE_0", "--env", "GIT_CONFIG_VALUE_1",
+		"--env", "GIT_TERMINAL_PROMPT", "--env", "HOME",
+		"stillsuit:abc", "claude", "-p", "hello world", "--flag=x",
+	}
+	if !reflect.DeepEqual(b.Args, want) {
+		t.Errorf("args:\n got %q\nwant %q", b.Args, want)
+	}
+	if b.Env["HOME"] != "/home/u" || b.Env["CLAUDE_CODE_OAUTH_TOKEN"] != "secret" {
+		t.Errorf("env: %v", b.Env)
+	}
+	for _, a := range b.Args {
+		if strings.Contains(a, "secret") {
+			t.Errorf("secret in args: %q", a)
+		}
+	}
+}
+
+func TestBuildArgsNoTTYAndCommand(t *testing.T) {
+	s := baseSpec()
+	s.Command = []string{"sh", "-c"}
+	s.ClaudeArgs = []string{"id"}
+	s.SessionID = ""
+	b, err := BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range b.Args {
+		if a == "-t" {
+			t.Error("-t without a tty")
+		}
+	}
+	for _, a := range b.Args {
+		if a == "--label" {
+			t.Error("label without a session id")
+		}
+	}
+	tail := b.Args[len(b.Args)-4:]
+	if !reflect.DeepEqual(tail, []string{"stillsuit:abc", "sh", "-c", "id"}) {
+		t.Errorf("tail: %q", tail)
+	}
+}
+
+func TestBuildArgsErrors(t *testing.T) {
+	for name, mod := range map[string]func(*Spec){
+		"colon in mount": func(s *Spec) { s.Contribution.Mounts[0].Host = "/a:b" },
+		"comma in mount": func(s *Spec) { s.Contribution.Mounts[0].Container = "/a,b" },
+		"colon in home":  func(s *Spec) { s.HomeDir = "/a:b" },
+		"colon in work":  func(s *Spec) { s.Workdir = "/a:b" },
+		"relative mount": func(s *Spec) { s.Contribution.Mounts[0].Host = "rel" },
+		"no image":       func(s *Spec) { s.Image = "" },
+		"relative home":  func(s *Spec) { s.HomeDir = "home" },
+		"no name":        func(s *Spec) { s.Name = "" },
+		"bad env name":   func(s *Spec) { s.Contribution.Env["A=B"] = "x" },
+		"bad git count": func(s *Spec) {
+			s.Contribution.Env["GIT_CONFIG_COUNT"] = "x"
+			s.Contribution.Env[session.EnvGitHubProxy] = "http://p"
+		},
+		"owned HOME":     func(s *Spec) { s.Contribution.Env["HOME"] = "/x" },
+		"owned proxy":    func(s *Spec) { s.Contribution.Env["https_proxy"] = "http://x" },
+		"owned no_proxy": func(s *Spec) { s.Contribution.Env["no_proxy"] = "x" },
+		"owned git name": func(s *Spec) { s.Contribution.Env["GIT_AUTHOR_NAME"] = "x" },
+		"owned prompt":   func(s *Spec) { s.Contribution.Env["GIT_TERMINAL_PROMPT"] = "1" },
+		"negative count": func(s *Spec) {
+			s.Contribution.Env["GIT_CONFIG_COUNT"] = "-1"
+			s.Contribution.Env[session.EnvGitHubProxy] = "http://p"
+		},
+	} {
+		s := baseSpec()
+		s.Contribution.Mounts = append([]session.Mount(nil), s.Contribution.Mounts...)
+		mod(&s)
+		if _, err := BuildArgs(s, nil, false); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestGitHubProxyWiring(t *testing.T) {
+	s := baseSpec()
+	s.Contribution.Env[session.EnvGitHubProxy] = "http://user:pw@host.containers.internal:1234"
+	b, err := BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"GIT_CONFIG_COUNT":   "3",
+		"GIT_CONFIG_KEY_0":   "http.https://github.com/.proxy",
+		"GIT_CONFIG_VALUE_0": "http://user:pw@host.containers.internal:1234",
+		"GIT_CONFIG_KEY_1":   "url.https://github.com/.insteadOf",
+		"GIT_CONFIG_VALUE_1": "git@github.com:",
+		"GIT_CONFIG_KEY_2":   "url.https://github.com/.insteadOf",
+		"GIT_CONFIG_VALUE_2": "ssh://git@github.com/",
+	}
+	for k, v := range want {
+		if b.Env[k] != v {
+			t.Errorf("%s = %q, want %q", k, b.Env[k], v)
+		}
+	}
+
+	// Existing git config entries are kept.
+	s = baseSpec()
+	s.Contribution.Env[session.EnvGitHubProxy] = "http://p:1"
+	s.Contribution.Env["GIT_CONFIG_COUNT"] = "2"
+	s.Contribution.Env["GIT_CONFIG_KEY_0"] = "a.b"
+	s.Contribution.Env["GIT_CONFIG_VALUE_0"] = "1"
+	s.Contribution.Env["GIT_CONFIG_KEY_1"] = "c.d"
+	s.Contribution.Env["GIT_CONFIG_VALUE_1"] = "2"
+	b, err = BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Env["GIT_CONFIG_COUNT"] != "5" || b.Env["GIT_CONFIG_KEY_2"] != "http.https://github.com/.proxy" ||
+		b.Env["GIT_CONFIG_VALUE_2"] != "http://p:1" || b.Env["GIT_CONFIG_KEY_1"] != "c.d" {
+		t.Errorf("append: %v", b.Env)
+	}
+
+	// No GitHub proxy: only the SSH rewrite.
+	b, _ = BuildArgs(baseSpec(), nil, false)
+	if b.Env["GIT_CONFIG_COUNT"] != "2" || b.Env["GIT_CONFIG_VALUE_0"] != "git@github.com:" {
+		t.Errorf("no proxy: %v", b.Env)
+	}
+	if _, ok := b.Env[session.EnvGitHubProxy]; ok {
+		t.Error("GitHub proxy var set without a proxy")
+	}
+}
+
+func TestGitIdentity(t *testing.T) {
+	s := baseSpec()
+	s.GitName, s.GitEmail = "Ada Lovelace", "ada@example.com"
+	b, err := BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"GIT_AUTHOR_NAME": "Ada Lovelace", "GIT_COMMITTER_NAME": "Ada Lovelace",
+		"GIT_AUTHOR_EMAIL": "ada@example.com", "GIT_COMMITTER_EMAIL": "ada@example.com",
+		"GIT_TERMINAL_PROMPT": "0",
+	} {
+		if b.Env[k] != v {
+			t.Errorf("%s = %q, want %q", k, b.Env[k], v)
+		}
+	}
+
+	// Unset identity: no identity vars, but prompts stay off.
+	b, _ = BuildArgs(baseSpec(), nil, false)
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
+		if _, ok := b.Env[k]; ok {
+			t.Errorf("%s set without an identity", k)
+		}
+	}
+	if b.Env["GIT_TERMINAL_PROMPT"] != "0" {
+		t.Error("GIT_TERMINAL_PROMPT not 0")
+	}
+}
+
+func TestOnlyExpectedEnvPasses(t *testing.T) {
+	host := []string{
+		"AWS_SECRET_ACCESS_KEY=a", "GH_TOKEN=b", "ANTHROPIC_API_KEY=c", "GITHUB_TOKEN=d", "HOME=/evil",
+	}
+	b, err := BuildArgs(baseSpec(), host, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"AWS_SECRET_ACCESS_KEY", "GH_TOKEN", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"} {
+		if _, ok := b.Env[k]; ok {
+			t.Errorf("host %s passed", k)
+		}
+	}
+	if b.Env["HOME"] != "/home/u" {
+		t.Errorf("HOME = %q", b.Env["HOME"])
+	}
+	// Every env key has a matching "--env KEY" and no value in the args.
+	var flagged []string
+	for i, a := range b.Args {
+		if a == "--env" {
+			flagged = append(flagged, b.Args[i+1])
+		}
+		if strings.Contains(a, "=") && i > 0 && b.Args[i-1] == "--env" {
+			t.Errorf("--env with a value: %q", a)
+		}
+	}
+	sort.Strings(flagged)
+	var keys []string
+	for k := range b.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if !reflect.DeepEqual(flagged, keys) {
+		t.Errorf("--env keys %v, env keys %v", flagged, keys)
+	}
+}
+
+func TestMountOrder(t *testing.T) {
+	s := baseSpec()
+	s.Contribution.Mounts = []session.Mount{{Host: "/h/claude", Container: "/home/u/.claude"}}
+	b, _ := BuildArgs(s, nil, false)
+	tmpfs, nested := -1, -1
+	for i, a := range b.Args {
+		if strings.HasPrefix(a, "type=tmpfs") {
+			tmpfs = i
+		}
+		if a == "/h/claude:/home/u/.claude" {
+			nested = i
+		}
+	}
+	if tmpfs < 0 || nested < 0 || tmpfs > nested {
+		t.Errorf("tmpfs at %d, nested mount at %d", tmpfs, nested)
+	}
+}
+
+func TestCheckPath(t *testing.T) {
+	for p, ok := range map[string]bool{"/a/b": true, "rel": false, "/a:b": false, "/a,b": false, "": false} {
+		if err := CheckPath(p); (err == nil) != ok {
+			t.Errorf("CheckPath(%q) = %v", p, err)
+		}
+	}
+}
+
+func TestHostProxyEnv(t *testing.T) {
+	host := []string{
+		"HTTP_PROXY=http://127.0.0.1:3128",
+		"https_proxy=http://proxy.example.com:3128",
+		"NO_PROXY=localhost, github.com,.github.com,*.github.com,API.github.com,example.com,10.0.0.0/8",
+		"PATH=/bin",
+	}
+	b, err := BuildArgs(baseSpec(), host, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"HTTP_PROXY":  "http://host.containers.internal:3128",
+		"https_proxy": "http://proxy.example.com:3128",
+		"NO_PROXY":    "localhost,example.com,10.0.0.0/8,host.containers.internal",
+		"no_proxy":    "localhost,example.com,10.0.0.0/8,host.containers.internal",
+	}
+	for k, v := range want {
+		if b.Env[k] != v {
+			t.Errorf("%s = %q, want %q", k, b.Env[k], v)
+		}
+	}
+	for _, k := range []string{"HTTPS_PROXY", "http_proxy", "PATH"} {
+		if _, ok := b.Env[k]; ok {
+			t.Errorf("%s should not be set", k)
+		}
+	}
+
+	// No host proxy: no proxy vars at all.
+	b, _ = BuildArgs(baseSpec(), []string{"NO_PROXY=x"}, false)
+	for _, k := range []string{"NO_PROXY", "no_proxy", "HTTP_PROXY"} {
+		if _, ok := b.Env[k]; ok {
+			t.Errorf("%s set without a host proxy", k)
+		}
+	}
+}
+
+func TestNoProxyVariants(t *testing.T) {
+	p := "HTTPS_PROXY=http://proxy.example.com:1"
+	for name, c := range map[string]struct {
+		host []string
+		want string
+	}{
+		"lowercase only": {[]string{p, "no_proxy=a.com,github.com"}, "a.com,host.containers.internal"},
+		"both set":       {[]string{p, "NO_PROXY=up.com", "no_proxy=low.com"}, "up.com,host.containers.internal"},
+		"star":           {[]string{p, "NO_PROXY=*"}, "*,host.containers.internal"},
+		"empty":          {[]string{p}, "host.containers.internal"},
+	} {
+		b, err := BuildArgs(baseSpec(), c.host, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.Env["NO_PROXY"] != c.want || b.Env["no_proxy"] != c.want {
+			t.Errorf("%s: NO_PROXY=%q no_proxy=%q, want %q", name, b.Env["NO_PROXY"], b.Env["no_proxy"], c.want)
+		}
+	}
+
+	// An empty proxy value counts as unset.
+	b, _ := BuildArgs(baseSpec(), []string{"HTTP_PROXY=", "NO_PROXY=x"}, false)
+	for _, k := range []string{"HTTP_PROXY", "NO_PROXY", "no_proxy"} {
+		if _, ok := b.Env[k]; ok {
+			t.Errorf("%s set for an empty proxy", k)
+		}
+	}
+}

@@ -1,0 +1,64 @@
+FROM docker.io/library/debian:bookworm-slim
+
+# Proxy build args (HTTP_PROXY and friends) are predefined and need no ARG line.
+
+# Upstream proxy CA, empty when not set. Copied first, so apt, curl and the
+# AWS CLI download trust it. The ca-certificates install picks it up.
+COPY proxy-ca.crt /tmp/proxy-ca.crt
+RUN if [ -s /tmp/proxy-ca.crt ]; then \
+        install -D -m 0644 /tmp/proxy-ca.crt /usr/local/share/ca-certificates/proxy-ca.crt; \
+    fi \
+    && rm -f /tmp/proxy-ca.crt
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates curl git gnupg openssh-client unzip less jq ripgrep \
+    && update-ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# GitHub CLI from the official apt repo. The real binary is /usr/bin/gh.
+RUN install -d -m 0755 /etc/apt/keyrings \
+    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+
+# Claude Code from the official apt repo (stable channel). It is a native
+# binary in /usr/bin and needs no Node.js.
+RUN curl -fsSL https://downloads.claude.ai/keys/claude-code.asc \
+        -o /etc/apt/keyrings/claude-code.asc \
+    && echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main" \
+        > /etc/apt/sources.list.d/claude-code.list \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends claude-code \
+    && rm -rf /var/lib/apt/lists/*
+
+# AWS CLI v2, installed under /usr/local.
+RUN case "$(uname -m)" in \
+        x86_64) arch=x86_64 ;; \
+        aarch64) arch=aarch64 ;; \
+        *) echo "unsupported arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" -o /tmp/awscli.zip \
+    && unzip -q /tmp/awscli.zip -d /tmp \
+    && /tmp/aws/install \
+    && rm -rf /tmp/aws /tmp/awscli.zip
+
+# No USER line, so root is the image default. stillsuit always starts the
+# container with --user, never run it without.
+
+# Claude Code never updates itself. Use stillsuit --rebuild instead.
+ENV DISABLE_AUTOUPDATER=1
+
+# gh wrapper. /usr/local/bin comes before /usr/bin in PATH.
+COPY gh-wrapper.sh /usr/local/bin/gh
+RUN chmod 0755 /usr/local/bin/gh
+
+# Last, so a new CA only rebuilds the layers below. update-ca-certificates
+# trusts this one and the upstream proxy CA.
+COPY ca.crt /usr/local/share/ca-certificates/stillsuit-ca.crt
+RUN chmod 0644 /usr/local/share/ca-certificates/stillsuit-ca.crt \
+    && update-ca-certificates

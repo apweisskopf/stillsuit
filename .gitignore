@@ -1,0 +1,10 @@
+# Build output
+/bin/
+/stillsuit
+*.exe
+
+# Test output
+*.test
+*.out
+coverage.*
+/.claude/worktrees/

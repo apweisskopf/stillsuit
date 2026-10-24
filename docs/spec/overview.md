@@ -1,0 +1,111 @@
+# Overview
+
+stillsuit runs Claude Code in a rootless podman container on a developer machine. The agent works with GitHub and AWS without holding real credentials. A Dune stillsuit keeps every drop of water in. This one keeps the credentials in.
+
+The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Run it in a project dir and it starts a container with Claude Code inside.
+
+## Goals
+
+- GitHub: broad read-only access to every repo the host token can read
+- AWS: role credentials for chosen profiles
+- Claude Code: works with a regular Anthropic subscription
+- Works with and without an upstream proxy
+- macOS and Linux hosts, podman only (no docker)
+
+Requirements behind the design:
+
+- Narrow: the agent gets only the access the task needs
+- Short-lived: access ends with the session
+- Not extractable: the agent cannot read or leak a long-lived credential
+- Universal: works without an org admin and on repos you do not own
+- Not brittle: allowlists that deny anything unknown, no filters that must catch every bad request
+
+## How it fits together
+
+One Go binary on the host does everything. It starts the container and serves it. [../architecture.md](../architecture.md) shows the components and flows.
+
+The host needs podman, gh, the `claude` CLI and, for AWS profiles, AWS CLI v2.
+
+Details are in [cli.md](cli.md), [github-proxy.md](github-proxy.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
+
+## Threat model
+
+The agent is untrusted. A prompt injection can make it act against the developer. The container is the boundary. Claude Code auto mode adds a second layer, but it is not a security control.
+
+What stillsuit protects:
+
+- The GitHub token never enters the container. The proxy on the host adds it to allowed requests.
+- The CA private key, the SSO session and the `gh` login data stay on the host.
+- Host files outside the mounts are not visible.
+- The sandbox cannot change how `claude` behaves on the host (settings, hooks, plugins, MCP servers).
+
+What stillsuit does not protect:
+
+- Anything the container can read can be sent out. Egress is open.
+- Credentials that the container holds (AWS role credentials, Claude token) can be copied.
+- Anything the agent writes to the project dir.
+
+Rule: nothing long-lived goes into the container, except the Claude token.
+
+## Requirements and status
+
+| Requirement | GitHub | AWS | Claude |
+| --- | --- | --- | --- |
+| Narrow | no, reads every repo the token reads | as narrow as the chosen profile | inference only |
+| Short-lived | yes, no credential in the container | until the credentials expire (1 to 12 hours) | no, the token lives 1 year |
+| Not extractable | yes | no, readable and copyable | no, readable and copyable |
+| Universal | yes | yes | yes |
+| Not brittle | yes, the proxy denies anything unknown | yes | yes |
+
+## Accepted risks
+
+These are project decisions. Do not raise them again without new facts.
+
+| Risk | Why accepted |
+| --- | --- |
+| Writable project dir. A malicious or injected agent can plant code that runs on the host later, for example in `.git/config`, `.git/hooks`, `.claude/settings*.json`, `.mcp.json` or a `Makefile`. | The agent must write the project to be useful. Review the diff before running git, claude or make on the host. A possible guard for later: snapshot those files at start and warn on change at exit. |
+| Shared transcripts. `projects/<this project>/` is mounted read-write. The agent can read every earlier host session of this project. Old transcripts may hold pasted secrets or env dumps. | Resume in both directions depends on it. |
+| Readable private data. The token cannot leak, but anything it can read can be read and sent out. | Network restrictions are out of scope for now. A narrowly scoped token limits the damage. Later: a network allowlist. |
+| Host loopback and instance metadata. The container reaches every service on the host loopback and, on cloud VMs, the metadata service. | This comes from gvproxy (macOS) and pasta (Linux). On Linux stillsuit maps the host loopback on purpose, see [container.md](container.md). The proxy tunnel itself refuses loopback targets. Binding the proxy to a non-loopback address is ruled out. |
+| Any process in the container can use the GitHub proxy. | The rules are the limit, not the choice of `git` and `gh`. The proxy password only keeps out host processes and other containers. |
+| Proxy URLs with a user name and password are passed into the container as they are. | Proxy credentials in the URL are a user choice. The README tells users to keep them out of the URL. |
+| The Claude token is an env var, so every child process of the agent inherits it. | It cannot be stripped. Revoke and replace instead, see [credentials.md](credentials.md). |
+| AWS credentials outlive the session until they expire and cannot be revoked early. | They expire with the permission set session duration. The developer picks a narrow profile. |
+| The `env` block of the host Claude `settings.json` also applies in the container. It can override variables that stillsuit sets and break it. | stillsuit does not warn. The agent can change its own env anyway, so pinning gains nothing. |
+| Symlinks inside `skills/`, `agents/`, `commands/` or `plugins/` that point outside `~/.claude` are dead in the container. | No warning. Mounting link targets can come later with an opt-in file list. |
+| GraphQL queries can use up the developer's GitHub rate limit. | Rare. |
+| Session logs are mode 0600 and never rotated. | The log is on the developer's own machine. A retention rule can come later. |
+| Tunnels through an upstream proxy skip the loopback check, because the upstream proxy resolves the name. | Loopback IP literals and `localhost` never go through the upstream proxy. |
+| Tunnel clients that half-close a connection may hang until the idle timeout. | Tunnel clients are TLS clients that do not half-close. |
+| Races between two first runs. | The CA file is created with `O_EXCL`, so one start wins. |
+
+## Rejected ideas
+
+These were evaluated and dropped. Do not propose them again without new facts.
+
+| Idea | Why not |
+| --- | --- |
+| CA name constraints for the GitHub hosts | The CA is regenerated often and can be rotated if it leaks. Not worth the code. |
+| Credential injection that swaps placeholders anywhere in a request | The agent can send the placeholder to an echo service and read the real token back. It also does not limit what the token can do. The proxy sets the header itself and never swaps a placeholder. |
+| `gh auth login --scopes` | Only classic scopes. The minimum for private repos is `repo`, which is full access, with no expiry. |
+| Fine-grained personal access tokens | Manual browser creation, org admins can block them, and they cannot contribute to public repos you are not a member of. |
+| GitHub App installation tokens | An org owner or the maintainers must install the App. Actions show up as the App, not as you. |
+| Token minting tools and secret engines | None fits: no per-token scoping, CI-only, an OIDC identity needed, or a server needed. |
+| GitHub MCP server on the host | No repo scoping, no `git fetch`, and the agent would use MCP tools instead of `gh` and `git`. |
+| Route all container traffic through the GitHub proxy | If the proxy breaks, everything breaks. Behind an upstream proxy it adds a second proxy to every request. |
+| Bind the GitHub proxy to `0.0.0.0` or another non-loopback address | It would expose the proxy to the LAN. |
+| Reach the proxy through the bridge gateway IP or `--add-host ...:host-gateway` | Both fail on podman machine. |
+| Docker as a runtime | Podman is the only supported runtime. |
+| Allowlist of owners or repos for git and REST | Cheap, but GraphQL stays broad, so it only slows a determined leak. |
+| Mount `.git/hooks`, `.git/config`, `.claude/` and `.mcp.json` read-only | Blocks the worst paths but breaks git commands that write config. |
+| Refuse to start when the proxy URL holds a user name and password | Proxy credentials in the URL are a user choice. |
+| Pin or blank the host settings `env` in the managed settings | No security gain, the agent can change its own env anyway. |
+| A warning for dead symlinks in `~/.claude` | Dead links are rare. |
+| A fixed agent git identity, or a generic dotfile copy | The host `user.name` and `user.email` are used. Nothing else is copied. |
+| STS session policies and a second `sts:AssumeRole` hop | The permission set is already narrow. |
+| A host credential endpoint or daemon for AWS | Rewriting the file covers refresh. |
+| Mounting a single AWS file, or replacing files by atomic rename | A rename breaks a single-file mount and leaves a gap on directory mounts. Mount the dir and write in place. |
+| Capturing the token from the `claude setup-token` output | It may draw a TUI and would need a pty. The developer pastes the token. |
+| An OS keyring for the Claude token | Out of scope. |
+| `CLAUDE_CONFIG_DIR` instead of the single-file `~/.claude.json` mount | It changes where Claude Code looks for everything else. Revisit only if the in-place fallback goes away. |
+| The undocumented `CLAUDE_CODE_SANDBOXED` variable | Undocumented, so stillsuit does not use it. |

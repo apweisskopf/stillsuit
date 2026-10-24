@@ -1,0 +1,380 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"stillsuit/internal/container"
+	"stillsuit/internal/ghproxy"
+	"stillsuit/internal/session"
+)
+
+func TestCheckProjectDir(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	cfg := filepath.Join(home, ".config", "stillsuit")
+	dirs := []string{
+		cfg,
+		filepath.Join(cfg, "ca"),
+		filepath.Join(home, ".config", "gh"),
+		filepath.Join(home, ".ssh"),
+		filepath.Join(home, ".aws", "sso"),
+		filepath.Join(home, ".claude", "projects"),
+		filepath.Join(home, ".local", "state", "stillsuit", "sessions"),
+		filepath.Join(home, "work", "proj"),
+		filepath.Join(home, ".config", "other"),
+		filepath.Join(root, "elsewhere"),
+	}
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "homelink")
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
+	}
+	// Resolved, because t.TempDir may sit behind a symlink.
+	real, _ := filepath.EvalSymlinks(root)
+	home = filepath.Join(real, "home")
+
+	tests := []struct {
+		name    string
+		project string
+		ok      bool
+	}{
+		{"root", "/", false},
+		{"home", home, false},
+		{"home by symlink", link, false},
+		{"parent of home", real, false},
+		{"dot config", filepath.Join(home, ".config"), false},
+		{"stillsuit config", cfg, false},
+		{"inside stillsuit config", filepath.Join(cfg, "ca"), false},
+		{"state dir", filepath.Join(home, ".local", "state", "stillsuit"), false},
+		{"inside state dir", filepath.Join(home, ".local", "state", "stillsuit", "sessions"), false},
+		{"parent of state dir", filepath.Join(home, ".local"), false},
+		{"ssh", filepath.Join(home, ".ssh"), false},
+		{"inside aws", filepath.Join(home, ".aws", "sso"), false},
+		{"gh config", filepath.Join(home, ".config", "gh"), false},
+		{"inside claude", filepath.Join(home, ".claude", "projects"), false},
+		{"project in home", filepath.Join(home, "work", "proj"), true},
+		{"other dot config dir", filepath.Join(home, ".config", "other"), true},
+		{"outside home", filepath.Join(real, "elsewhere"), true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkProjectDir(tc.project, home, cfg)
+			if (err == nil) != tc.ok {
+				t.Errorf("checkProjectDir(%s) = %v, want ok=%v", tc.project, err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestRunRefusesBadProjectBeforeAnyStep(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	code, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: r.home,
+	})
+	if err == nil || code != 2 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if len(r.events) != 0 {
+		t.Errorf("events: %v", r.events)
+	}
+}
+
+func TestRunRefusesBadPathForPodman(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	proj := filepath.Join(t.TempDir(), "a:b")
+	if err := os.Mkdir(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: proj,
+	})
+	if err == nil || code == 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if contains(r.events, "ghtoken") || contains(r.events, "run") {
+		t.Errorf("events: %v", r.events)
+	}
+}
+
+func TestSignalExitCodeBeforeContainer(t *testing.T) {
+	tests := []struct {
+		name  string
+		cause error
+		want  int
+	}{
+		{"SIGTERM", &SignalError{syscall.SIGTERM}, 143},
+		{"SIGHUP", &SignalError{syscall.SIGHUP}, 129},
+		{"SIGINT", &SignalError{syscall.SIGINT}, 130},
+		{"plain cancel", context.Canceled, 130},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// SIGTERM comes through ctx, the parent of startCtx.
+			ctx, cancel := context.WithCancelCause(t.Context())
+			startCtx, stop := context.WithCancel(ctx)
+			defer stop()
+			r := &recorder{}
+			r.home = t.TempDir()
+			st := r.steps(t, newCA(t))
+			st.ghToken = func(context.Context) (string, error) {
+				cancel(tc.cause)
+				return "", context.Cause(ctx)
+			}
+			code, err := run(ctx, startCtx, st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir()})
+			if code != tc.want || !errors.Is(err, errInterrupted) {
+				t.Fatalf("code=%d err=%v", code, err)
+			}
+			if contains(r.events, "run") {
+				t.Errorf("container started: %v", r.events)
+			}
+		})
+	}
+}
+
+func TestSignalBetweenProxyAndContainer(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	st.startProxy = func(context.Context, ghproxy.Config) (proxy, error) {
+		cancel(&SignalError{syscall.SIGTERM})
+		return fakeProxy{r}, nil
+	}
+	code, err := run(ctx, ctx, st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir()})
+	if code != 143 || !errors.Is(err, errInterrupted) {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if contains(r.events, "run") || !contains(r.events, "close proxy") {
+		t.Errorf("events: %v", r.events)
+	}
+}
+
+func TestNotifyContextCause(t *testing.T) {
+	ctx, stop := NotifyContext(t.Context(), syscall.SIGUSR1)
+	defer stop()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("not cancelled")
+	}
+	var se *SignalError
+	if !errors.As(context.Cause(ctx), &se) || se.ExitCode() != 128+int(syscall.SIGUSR1) {
+		t.Errorf("cause = %v", context.Cause(ctx))
+	}
+}
+
+func TestReleaseCalledAfterContainer(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	released := false
+	_, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(),
+		Release: func() { released = contains(r.events, "run") && !contains(r.events, "close proxy") },
+	})
+	if err != nil || !released {
+		t.Errorf("err=%v released=%v events=%v", err, released, r.events)
+	}
+}
+
+func TestPanicInStepStillCleansUp(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	st.runContainer = func(context.Context, container.Spec) (int, error) { panic("boom") }
+	func() {
+		defer func() { recover() }()
+		run(t.Context(), t.Context(), st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir()})
+	}()
+	for _, want := range []string{"rm stillsuit-test", "close proxy", "close log"} {
+		if !contains(r.events, want) {
+			t.Errorf("missing %q in %v", want, r.events)
+		}
+	}
+	if _, err := os.Stat(r.session.Dir); !os.IsNotExist(err) {
+		t.Error("session dir still exists")
+	}
+}
+
+func TestPreflight(t *testing.T) {
+	ok := env{
+		lookPath: func(string) (string, error) { return "/bin/x", nil },
+		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
+		stat:     func(string) (os.FileInfo, error) { return nil, nil },
+	}
+	missing := func(names ...string) func(string) (string, error) {
+		return func(n string) (string, error) {
+			for _, m := range names {
+				if m == n {
+					return "", exec.ErrNotFound
+				}
+			}
+			return "/bin/" + n, nil
+		}
+	}
+	failing := func(cmd string) func(context.Context, string, ...string) (string, error) {
+		return func(_ context.Context, name string, _ ...string) (string, error) {
+			if name == cmd {
+				return "some\nlast line\n", errors.New("exit 1")
+			}
+			return "", nil
+		}
+	}
+	tests := []struct {
+		name string
+		mod  func(e *env)
+		o    Options
+		want []string
+	}{
+		{"all fine", func(*env) {}, Options{}, nil},
+		{"no podman", func(e *env) { e.lookPath = missing("podman") }, Options{}, []string{"podman not found"}},
+		{"podman down", func(e *env) { e.run = failing("podman") }, Options{}, []string{"podman is not usable", "last line"}},
+		{"no gh", func(e *env) { e.lookPath = missing("gh") }, Options{}, []string{"gh not found"}},
+		{"gh logged out", func(e *env) { e.run = failing("gh") }, Options{}, []string{"gh auth login"}},
+		{"no aws, no profiles", func(e *env) { e.lookPath = missing("aws") }, Options{}, nil},
+		{"no aws", func(e *env) { e.lookPath = missing("aws") }, Options{AWSProfiles: []string{"p"}}, []string{"aws not found"}},
+		{"no claude, token exists", func(e *env) { e.lookPath = missing("claude") }, Options{}, nil},
+		{"no claude, no token", func(e *env) {
+			e.lookPath = missing("claude")
+			e.stat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+		}, Options{}, []string{"claude not found"}},
+		{"bad CA file", func(e *env) {
+			e.stat = func(p string) (os.FileInfo, error) {
+				if strings.HasSuffix(p, "ca.pem") {
+					return nil, os.ErrNotExist
+				}
+				return nil, nil
+			}
+		}, Options{ProxyCAFile: "/x/ca.pem"}, []string{"proxy_ca_file /x/ca.pem"}},
+		{"two problems, two lines", func(e *env) { e.lookPath = missing("podman", "gh") }, Options{}, []string{"podman not found", "\n", "gh not found"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := ok
+			tc.mod(&e)
+			err := preflight(t.Context(), e, tc.o)
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("err = %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+func TestParsePs(t *testing.T) {
+	got := parsePs("c1 abc\n\nc2 def\njunk\nc3\n")
+	want := []labelled{{"c1", "abc"}, {"c2", "def"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestRemoveOrphans(t *testing.T) {
+	home := t.TempDir()
+	live, err := session.New(t.TempDir(), home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	dead := filepath.Join(session.SessionsDir(home), "dead")
+	if err := os.MkdirAll(dead, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dead, ".lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs := []labelled{
+		{"live-c", filepath.Base(live.Dir)},
+		{"dead-c", "dead"},
+		{"gone-c", "gone"},
+		{"bad-c", "x"},
+	}
+	var rm []string
+	removed, err := removeOrphans(home, cs, func(n string) error {
+		rm = append(rm, n)
+		if n == "bad-c" {
+			return errors.New("rm failed")
+		}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "rm failed") {
+		t.Errorf("err = %v", err)
+	}
+	if want := []string{"dead-c", "gone-c"}; !reflect.DeepEqual(removed, want) {
+		t.Errorf("removed %v, want %v", removed, want)
+	}
+	if contains(rm, "live-c") {
+		t.Error("container of a live session was removed")
+	}
+}
+
+func TestRootRefusedBeforeOpenLog(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	st.geteuid = func() int { return 0 }
+	code, err := run(t.Context(), t.Context(), st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "must not run as root") || code == 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if len(r.events) != 0 {
+		t.Errorf("steps ran: %v", r.events)
+	}
+}
+
+func TestReleaseCalledOnceAfterFailedStart(t *testing.T) {
+	r := &recorder{failAt: "ghtoken"}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	n := 0
+	_, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(),
+		Release: func() { n++ },
+	})
+	if err == nil || n != 1 {
+		t.Errorf("err=%v released %d times", err, n)
+	}
+}
+
+func TestSignalExitCodeAfterContainerStarted(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	st.runContainer = func(context.Context, container.Spec) (int, error) {
+		cancel(&SignalError{syscall.SIGTERM})
+		return 0, nil
+	}
+	code, _ := run(ctx, t.Context(), st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir()})
+	if code != 143 {
+		t.Errorf("code = %d, want 143", code)
+	}
+}

@@ -1,0 +1,238 @@
+// Package image builds the container image from the embedded
+// Containerfile.
+package image
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"embed"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"stillsuit/internal/proxyenv"
+)
+
+//go:embed files
+var files embed.FS
+
+// Options is the input to Ensure.
+type Options struct {
+	// CACertPEM is the public CA certificate to bake in.
+	CACertPEM []byte
+	// ProxyCAPEM is the optional upstream proxy CA. The build and the
+	// image trust it too.
+	ProxyCAPEM []byte
+	// Rebuild forces a rebuild, for --rebuild.
+	Rebuild bool
+	// Out gets the build output.
+	Out io.Writer
+}
+
+// proxyVars are passed to the build as build args when set on the host.
+// The values travel in the environment of the podman process, so they do
+// not show in the process list.
+var proxyVars = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+	"http_proxy", "https_proxy", "no_proxy",
+}
+
+// LoadProxyCA reads the upstream proxy CA file and checks that it holds at
+// least one PEM certificate.
+func LoadProxyCA(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("image: read proxy_ca_file: %w", err)
+	}
+	for rest := data; ; {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			return nil, fmt.Errorf("image: no certificate in proxy_ca_file %s", path)
+		}
+		if b.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(b.Bytes); err != nil {
+			return nil, fmt.Errorf("image: bad certificate in proxy_ca_file %s: %w", path, err)
+		}
+		return data, nil
+	}
+}
+
+// Tag returns the image tag for the embedded files and the CA certificates.
+// proxyCAPEM may be empty.
+func Tag(caCertPEM, proxyCAPEM []byte) (string, error) {
+	return tag(files, caCertPEM, proxyCAPEM)
+}
+
+func tag(fsys fs.FS, caCertPEM, proxyCAPEM []byte) (string, error) {
+	h := sha256.New()
+	var names []string
+	err := fs.WalkDir(fsys, "files", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			names = append(names, p)
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		data, err := fs.ReadFile(fsys, n)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", n, len(data))
+		h.Write(data)
+	}
+	fmt.Fprintf(h, "ca\x00%d\x00", len(caCertPEM))
+	h.Write(caCertPEM)
+	// Without a proxy CA nothing is added, so the tag is the same as
+	// before the option existed.
+	if len(proxyCAPEM) > 0 {
+		fmt.Fprintf(h, "proxyca\x00%d\x00", len(proxyCAPEM))
+		h.Write(proxyCAPEM)
+	}
+	return "stillsuit:" + hex.EncodeToString(h.Sum(nil))[:12], nil
+}
+
+// Ensure builds the image if it is missing and returns its tag. The tag is
+// a hash of the Containerfile, the embedded files and the CA certificates.
+func Ensure(ctx context.Context, opts Options) (string, error) {
+	if len(opts.CACertPEM) == 0 {
+		return "", errors.New("image: CA certificate is empty")
+	}
+	tag, err := Tag(opts.CACertPEM, opts.ProxyCAPEM)
+	if err != nil {
+		return "", err
+	}
+	if !opts.Rebuild {
+		var stderr bytes.Buffer
+		cmd := exec.CommandContext(ctx, "podman", "image", "exists", tag)
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		if err == nil {
+			return tag, nil
+		}
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			return "", fmt.Errorf("image: podman image exists: %w%s", err, outputSuffix(stderr.String()))
+		}
+	}
+	if err := build(ctx, tag, opts); err != nil {
+		return "", err
+	}
+	return tag, nil
+}
+
+func build(ctx context.Context, tag string, opts Options) error {
+	dir, err := os.MkdirTemp("", "stillsuit-build-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	err = fs.WalkDir(files, "files", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := files.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, filepath.Base(p)), data, 0o644)
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), opts.CACertPEM, 0o644); err != nil {
+		return err
+	}
+	// Always written, empty without a proxy CA, so the COPY never fails.
+	if err := os.WriteFile(filepath.Join(dir, "proxy-ca.crt"), opts.ProxyCAPEM, 0o644); err != nil {
+		return err
+	}
+	args, env := buildArgs(dir, tag, opts.Rebuild, os.Environ())
+	cmd := exec.CommandContext(ctx, "podman", args...)
+	cmd.Env = env
+	// The tail of the output goes into the error, so it is not lost when
+	// Out is nil or the terminal scrolled.
+	tail := &tailWriter{max: 2048}
+	var w io.Writer = tail
+	if opts.Out != nil {
+		w = io.MultiWriter(opts.Out, tail)
+	}
+	cmd.Stdout = w
+	cmd.Stderr = w
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("image: podman build: %w%s", err, outputSuffix(tail.String()))
+	}
+	return nil
+}
+
+// buildArgs returns the `podman build` args and the environment for the
+// process. A proxy var is passed as `--build-arg KEY` and the value is only
+// in the environment. A loopback proxy host is rewritten, because the build
+// runs in a container where the host is not 127.0.0.1.
+func buildArgs(dir, tag string, rebuild bool, hostEnv []string) (args, env []string) {
+	args = []string{"build", "-t", tag, "-f", filepath.Join(dir, "Containerfile")}
+	if rebuild {
+		// --pull=newer also refreshes the base image.
+		args = append(args, "--no-cache", "--pull=newer")
+	}
+	env = hostEnv
+	host := map[string]string{}
+	for _, kv := range hostEnv {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			host[k] = v
+		}
+	}
+	for _, k := range proxyVars {
+		v := host[k]
+		if v == "" {
+			continue
+		}
+		if k != "NO_PROXY" && k != "no_proxy" {
+			v = proxyenv.RewriteProxyURL(v)
+		}
+		args = append(args, "--build-arg", k)
+		env = append(env, k+"="+v)
+	}
+	return append(args, dir), env
+}
+
+// outputSuffix formats command output for the end of an error message.
+func outputSuffix(out string) string {
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return ""
+	}
+	return ":\n" + out
+}
+
+// tailWriter keeps the last max bytes written to it.
+type tailWriter struct {
+	max int
+	buf []byte
+}
+
+func (w *tailWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	if len(w.buf) > w.max {
+		w.buf = w.buf[len(w.buf)-w.max:]
+	}
+	return len(p), nil
+}
+
+func (w *tailWriter) String() string { return string(w.buf) }

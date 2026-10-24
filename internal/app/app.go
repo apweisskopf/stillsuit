@@ -1,0 +1,428 @@
+// Package app wires the packages into one session. It owns the start
+// and stop order.
+//
+// Start: project dir guard, log, preflight, container sweep, dir sweep,
+// session, GitHub token, Claude token, CA, image, AWS credentials, Claude
+// dir, GitHub proxy, container. The cheap checks come first, so a missing
+// login fails before the slow image build. Stop, in reverse and also after
+// a failed start: container, proxy, session dir, log file.
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"stillsuit/internal/awscreds"
+	"stillsuit/internal/ca"
+	"stillsuit/internal/claudedir"
+	"stillsuit/internal/claudetoken"
+	"stillsuit/internal/container"
+	"stillsuit/internal/ghproxy"
+	"stillsuit/internal/image"
+	"stillsuit/internal/session"
+)
+
+// Options is the input to Run.
+type Options struct {
+	// ConfigDir holds the CA, the Claude token and the config file.
+	ConfigDir string
+	// Home is the host home path. Empty means os.UserHomeDir.
+	Home string
+	// ProjectDir is mounted read-write. Symlinks are resolved.
+	ProjectDir string
+	// AWSProfiles get credentials in the session.
+	AWSProfiles []string
+	// ProxyCAFile is passed to the GitHub proxy as ExtraCAFile and to the
+	// image build.
+	ProxyCAFile string
+	// Rebuild forces an image rebuild.
+	Rebuild bool
+	// ClaudeArgs go to claude unchanged.
+	ClaudeArgs []string
+	// Release is called when the container has exited. The caller uses it
+	// to stop its signal handling, so a second signal ends the process
+	// while the cleanup runs.
+	Release func()
+
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+
+	// command replaces claude, for tests.
+	command []string
+}
+
+// proxy is the part of ghproxy.Proxy that app uses.
+type proxy interface {
+	Contribution() session.Contribution
+	Close() error
+}
+
+// steps are the actions of a session. Tests replace them.
+type steps struct {
+	geteuid         func() int
+	openLog         func(home string) (io.WriteCloser, string, error)
+	preflight       func(ctx context.Context, o Options) error
+	sweepContainers func(home string) ([]string, error)
+	sweep           func(home string) ([]string, error)
+	newSession      func(project, home string, log io.Writer) (*session.Session, error)
+	claudeToken     func(ctx context.Context, configDir string) (session.Contribution, error)
+	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, error)
+	claudeDir       func(ctx context.Context, s *session.Session) (session.Contribution, error)
+	loadCA          func(dir string) (*ca.CA, error)
+	ensureImage     func(ctx context.Context, o image.Options) (string, error)
+	ghToken         func(ctx context.Context) (string, error)
+	startProxy      func(ctx context.Context, c ghproxy.Config) (proxy, error)
+	newName         func() string
+	runContainer    func(ctx context.Context, spec container.Spec) (int, error)
+	removeContainer func(name string) error
+}
+
+func realSteps() steps {
+	return steps{
+		geteuid:         os.Geteuid,
+		openLog:         openLog,
+		preflight:       realPreflight,
+		sweepContainers: sweepContainers,
+		sweep:           session.Sweep,
+		newSession:      session.New,
+		claudeToken:     claudetoken.Get,
+		awsCreds:        awscreds.Write,
+		claudeDir:       claudedir.Prepare,
+		loadCA:          ca.LoadOrCreate,
+		ensureImage:     image.Ensure,
+		ghToken:         ghproxy.TokenFromGH,
+		startProxy: func(ctx context.Context, c ghproxy.Config) (proxy, error) {
+			return ghproxy.Start(ctx, c)
+		},
+		newName:         container.NewName,
+		runContainer:    container.Run,
+		removeContainer: removeContainer,
+	}
+}
+
+// Run runs one session and returns the exit code of claude. The returned
+// error is set when the session could not run. Everything is cleaned up
+// when Run returns, so the caller can call os.Exit.
+//
+// ctx should be cancelled by SIGTERM and SIGHUP, with NotifyContext so the
+// exit code can follow the signal. Run handles SIGINT itself: before the
+// container starts it aborts the start. After that, container.Run ignores it
+// so Ctrl-C reaches claude.
+func Run(ctx context.Context, o Options) (int, error) {
+	startCtx, stop := NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	release := o.Release
+	o.Release = func() {
+		stop()
+		if release != nil {
+			release()
+		}
+	}
+	return run(ctx, startCtx, realSteps(), o)
+}
+
+// SignalError is the cause of a context that NotifyContext cancelled.
+type SignalError struct {
+	Signal syscall.Signal
+}
+
+func (e *SignalError) Error() string { return "interrupted by signal " + e.Signal.String() }
+
+// ExitCode is 128 plus the signal number, as shells do.
+func (e *SignalError) ExitCode() int { return 128 + int(e.Signal) }
+
+// NotifyContext is like signal.NotifyContext, but the cause of the
+// cancellation is a *SignalError. The returned stop function restores the
+// default signal behaviour.
+func NotifyContext(parent context.Context, sigs ...os.Signal) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(parent)
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, sigs...)
+	go func() {
+		select {
+		case sig := <-ch:
+			if n, ok := sig.(syscall.Signal); ok {
+				cancel(&SignalError{n})
+			} else {
+				cancel(context.Canceled)
+			}
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() {
+		signal.Stop(ch)
+		cancel(context.Canceled)
+	}
+}
+
+// errInterrupted is returned when a signal ends the start.
+var errInterrupted = errors.New("interrupted")
+
+// interrupted returns the exit code and error for a start that a signal
+// ended. A signal gives 128 plus its number, anything else 130.
+func interrupted(ctx context.Context) (int, error) {
+	var se *SignalError
+	if errors.As(context.Cause(ctx), &se) {
+		return se.ExitCode(), errInterrupted
+	}
+	return 130, errInterrupted
+}
+
+// run is Run with replaceable steps. startCtx is used for every step before
+// the container. ctx is used for the container.
+func run(ctx, startCtx context.Context, st steps, o Options) (code int, err error) {
+	if o.Stdout == nil {
+		o.Stdout = io.Discard
+	}
+	if o.Stderr == nil {
+		o.Stderr = io.Discard
+	}
+	// Release runs once, on every return. After the container it runs
+	// early, so a second signal ends the process while the cleanup runs.
+	var releaseOnce sync.Once
+	release := func() {
+		if o.Release != nil {
+			releaseOnce.Do(o.Release)
+		}
+	}
+	var cl cleanup
+	logPath := ""
+	defer func() {
+		release()
+		if cerr := cl.run(); cerr != nil {
+			fmt.Fprintf(o.Stderr, "stillsuit: cleanup: %v\n", cerr)
+		}
+		if err != nil && logPath != "" {
+			fmt.Fprintf(o.Stderr, "stillsuit: log: %s\n", logPath)
+		}
+	}()
+	fail := func(err error) (int, error) {
+		if startCtx.Err() != nil {
+			return interrupted(startCtx)
+		}
+		return 1, err
+	}
+
+	home := o.Home
+	if home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return 1, err
+		}
+		home = h
+	}
+
+	// The container runs as the host user. For uid 0 that is the image
+	// default (root), which the user mapping is built to avoid. This comes
+	// before openLog, so a root run creates nothing.
+	if st.geteuid() == 0 {
+		return 1, errors.New("stillsuit must not run as root")
+	}
+
+	// Before any side effect.
+	if err := checkProjectDir(o.ProjectDir, home, o.ConfigDir); err != nil {
+		return 2, err
+	}
+
+	logFile, path, err := st.openLog(home)
+	if err != nil {
+		return 1, fmt.Errorf("open log: %w", err)
+	}
+	logPath = path
+	cl.add("close log", func() error { return logFile.Close() })
+
+	if err := st.preflight(startCtx, o); err != nil {
+		return fail(err)
+	}
+	var proxyCA []byte
+	if o.ProxyCAFile != "" {
+		if proxyCA, err = image.LoadProxyCA(o.ProxyCAFile); err != nil {
+			return fail(err)
+		}
+	}
+
+	// Containers first, while the lock of the session dir is still there as
+	// proof that the session is dead.
+	if removed, err := st.sweepContainers(home); err != nil {
+		fmt.Fprintf(logFile, "container sweep: %v\n", err)
+	} else if len(removed) > 0 {
+		fmt.Fprintf(logFile, "container sweep: removed %d leftover containers\n", len(removed))
+	}
+	if removed, err := st.sweep(home); err != nil {
+		fmt.Fprintf(logFile, "sweep: %v\n", err)
+	} else if len(removed) > 0 {
+		fmt.Fprintf(logFile, "sweep: removed %d leftover session dirs\n", len(removed))
+	}
+
+	s, err := st.newSession(o.ProjectDir, home, logFile)
+	if err != nil {
+		return fail(fmt.Errorf("create session: %w", err))
+	}
+	cl.add("remove session dir", s.Close)
+	s.Logf("session start dir=%s project=%s", s.Dir, s.ProjectPath)
+	for _, p := range []string{s.ProjectPath, home} {
+		if err := container.CheckPath(p); err != nil {
+			return fail(err)
+		}
+	}
+
+	ghTok, err := st.ghToken(startCtx)
+	if err != nil {
+		return fail(fmt.Errorf("github token: %w", err))
+	}
+	tokenC, err := st.claudeToken(startCtx, o.ConfigDir)
+	if err != nil {
+		return fail(fmt.Errorf("claude token: %w", err))
+	}
+
+	authority, err := st.loadCA(filepath.Join(o.ConfigDir, "ca"))
+	if err != nil {
+		return fail(fmt.Errorf("CA: %w", err))
+	}
+	tag, err := st.ensureImage(startCtx, image.Options{
+		CACertPEM:  authority.CertPEM(),
+		ProxyCAPEM: proxyCA,
+		Rebuild:    o.Rebuild,
+		Out:        o.Stderr,
+	})
+	if err != nil {
+		return fail(fmt.Errorf("image: %w", err))
+	}
+
+	awsC, err := st.awsCreds(startCtx, s, o.AWSProfiles)
+	if err != nil {
+		return fail(fmt.Errorf("aws credentials: %w", err))
+	}
+	dirC, err := st.claudeDir(startCtx, s)
+	if err != nil {
+		return fail(fmt.Errorf("claude dir: %w", err))
+	}
+
+	// The proxy outlives startCtx. It stops through Close.
+	px, err := st.startProxy(context.Background(), ghproxy.Config{
+		CA:          authority,
+		Token:       ghTok,
+		Log:         s.Log,
+		ExtraCAFile: o.ProxyCAFile,
+	})
+	if err != nil {
+		return fail(fmt.Errorf("github proxy: %w", err))
+	}
+	cl.add("stop proxy", px.Close)
+
+	merged, err := session.Merge(tokenC, awsC, dirC, px.Contribution())
+	if err != nil {
+		return fail(fmt.Errorf("merge: %w", err))
+	}
+
+	if startCtx.Err() != nil {
+		return interrupted(startCtx)
+	}
+	name := st.newName()
+	// Registered before the run, so a container that podman left behind
+	// after an error is removed too.
+	cl.add("remove container", func() error { return st.removeContainer(name) })
+	s.Logf("container start name=%s image=%s", name, tag)
+	code, err = st.runContainer(ctx, container.Spec{
+		Image:        tag,
+		Workdir:      s.ProjectPath,
+		HomeDir:      home,
+		Name:         name,
+		SessionID:    filepath.Base(s.Dir),
+		ClaudeArgs:   o.ClaudeArgs,
+		Command:      o.command,
+		Contribution: merged,
+		Stdin:        o.Stdin,
+		Stdout:       o.Stdout,
+		Stderr:       o.Stderr,
+	})
+	release()
+	s.Logf("container exit code=%d err=%v", code, err)
+	if err != nil && code == 0 {
+		code = 1
+	}
+	// A signal that ended the run gives its code, not what podman returned.
+	var se *SignalError
+	if ctx.Err() != nil && errors.As(context.Cause(ctx), &se) {
+		code = se.ExitCode()
+	}
+	return code, err
+}
+
+// cleanup is a stack of undo functions.
+type cleanup struct {
+	names []string
+	fns   []func() error
+}
+
+func (c *cleanup) add(name string, fn func() error) {
+	c.names = append(c.names, name)
+	c.fns = append(c.fns, fn)
+}
+
+// run calls the functions in reverse order. A failing function does not
+// stop the others. It returns the errors joined.
+func (c *cleanup) run() error {
+	var errs []error
+	for i := len(c.fns) - 1; i >= 0; i-- {
+		if err := c.fns[i](); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", c.names[i], err))
+		}
+	}
+	c.names, c.fns = nil, nil
+	return errors.Join(errs...)
+}
+
+// logDir returns the dir for session logs. It is outside the session dir,
+// so logs survive the cleanup.
+func logDir(home string) string {
+	return filepath.Join(session.StateDir(home), "logs")
+}
+
+// openLog creates a new session log file, mode 0600, in a dir with mode
+// 0700. It returns the file and its path.
+func openLog(home string) (io.WriteCloser, string, error) {
+	dir := logDir(home)
+	if err := session.EnsurePrivateDir(dir); err != nil {
+		return nil, "", err
+	}
+	if err := os.Chmod(session.StateDir(home), 0o700); err != nil {
+		return nil, "", err
+	}
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return nil, "", err
+	}
+	name := time.Now().Format("20060102T150405") + "-" + hex.EncodeToString(b) + ".log"
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, "", err
+	}
+	return f, path, nil
+}
+
+// removeContainer runs `podman rm -f` and ignores a container that does
+// not exist.
+func removeContainer(name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "podman", "rm", "-f", "--ignore", name).CombinedOutput()
+	if err != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
+		return fmt.Errorf("podman rm -f %s: %v: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
