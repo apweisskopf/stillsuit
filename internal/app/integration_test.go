@@ -20,6 +20,7 @@ import (
 	"stillsuit/internal/claudedir"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/fakegithub"
+	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
 )
@@ -28,36 +29,17 @@ import (
 // of claude. It needs podman and network for the image build. It builds the
 // image. No real Claude token is used. GitHub is a fake on the host, with a
 // fake token. Nothing reaches the real GitHub.
+//
+// It runs one session per GitHub config: a read rule, a write rule and no
+// github section. The image is built once and reused.
 func TestSessionIntegration(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fake := fakegithub.New(t)
-
-	// podman machine shares the home dir, not /tmp.
-	base := filepath.Join(home, ".cache", "stillsuit-test")
-	if err := os.MkdirAll(base, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	proj, err := os.MkdirTemp(base, "app-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(proj) })
-	resolved, err := filepath.EvalSymlinks(proj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Prepare creates the transcript dir for the project in the real
-	// ~/.claude. Remove it again.
-	t.Cleanup(func() {
-		os.RemoveAll(filepath.Join(home, ".claude", "projects", claudedir.ProjectDirName(resolved)))
-	})
 
 	// Temp config dir with a fake Claude token in the claudetoken format.
 	cfgDir := t.TempDir()
-	const fakeClaudeToken = "sk-ant-oat01-fake-token-for-the-app-test"
 	tokenFile, _ := json.Marshal(map[string]any{
 		"token":   fakeClaudeToken,
 		"created": time.Now().UTC().Format(time.RFC3339),
@@ -65,57 +47,18 @@ func TestSessionIntegration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "claude-token"), tokenFile, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	// Wrap steps to learn what the run created.
-	st := realSteps()
-	// The real preflight asks gh for its login and the real container
-	// sweep touches the developer's containers. Neither belongs in this test.
-	st.preflight = func(context.Context, Options) error { return nil }
-	st.sweepContainers = func(string) ([]string, error) { return nil, nil }
-	var logPath, sessionDir, name, proxyURL string
 	var imageTag string
-	openLogReal := st.openLog
-	st.openLog = func(h string) (io.WriteCloser, string, error) {
-		f, p, err := openLogReal(h)
-		logPath = p
-		return f, p, err
-	}
-	newSessionReal := st.newSession
-	st.newSession = func(p, h string, l io.Writer) (*session.Session, error) {
-		s, err := newSessionReal(p, h, l)
-		if s != nil {
-			sessionDir = s.Dir
-		}
-		return s, err
-	}
-	ensureReal := st.ensureImage
-	st.ensureImage = func(ctx context.Context, o image.Options) (string, error) {
-		tag, err := ensureReal(ctx, o)
-		imageTag = tag
-		return tag, err
-	}
-	st.ghToken = func(context.Context) (string, error) { return fakegithub.Token, nil }
-	startProxyReal := st.startProxy
-	st.startProxy = func(ctx context.Context, c ghproxy.Config) (proxy, error) {
-		ghproxy.UseTestUpstream(&c, fake.Addr, fake.Roots)
-		p, err := startProxyReal(ctx, c)
-		if p != nil {
-			proxyURL = p.Contribution().Env[session.EnvGitHubProxy]
-		}
-		return p, err
-	}
-	newNameReal := st.newName
-	st.newName = func() string { name = newNameReal(); return name }
 	t.Cleanup(func() {
-		if name != "" {
-			exec.Command("podman", "rm", "-f", "--ignore", name).Run()
-		}
 		if imageTag != "" {
 			exec.Command("podman", "rmi", "-f", imageTag).Run()
 		}
 	})
+	h := &sessionHarness{home: home, cfgDir: cfgDir, imageTag: &imageTag}
 
-	script := `
+	t.Run("read", func(t *testing.T) {
+		fake := fakegithub.New(t)
+		rc := rules.Config{HasSection: true, Rules: []rules.Rule{{Match: fakegithub.Repo, Permission: rules.PermRead}}}
+		script := `
 echo "== lsremote"
 git ls-remote ` + fakegithub.RepoURL + ` HEAD && echo LSREMOTE_OK
 echo "== gh"
@@ -138,64 +81,209 @@ fi
 [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && echo oauth_token_set
 touch "$PWD/created-in-container" && echo project_write_ok
 `
-	hostSettings := filepath.Join(home, ".claude", "settings.json")
-	settingsBefore, settingsErr := os.ReadFile(hostSettings)
+		hostSettings := filepath.Join(home, ".claude", "settings.json")
+		settingsBefore, settingsErr := os.ReadFile(hostSettings)
+		out, logData, proj := h.run(t, fake, rc, script)
+
+		for _, want := range []string{
+			"LSREMOTE_OK", fake.Head + "\tHEAD", "login=" + fakegithub.Login, "claudejson_exists",
+			"oauth_token_set", "project_write_ok",
+			"denied by GitHub proxy", "needs permission write", "push_exit=128",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q", want)
+			}
+		}
+		if strings.Contains(out, "push_exit=0") {
+			t.Error("git push worked")
+		}
+		if !strings.Contains(out, "403") {
+			t.Error("push output has no 403")
+		}
+		if fake.Ref(t, "refs/heads/t") != "" {
+			t.Error("the push reached the fake repo")
+		}
+		if strings.Contains(out, "GITHUB_TOKEN=") {
+			t.Error("GITHUB_TOKEN is set")
+		}
+		// The container gets a copy of settings.json. Replacing it by rename
+		// works and never reaches the host file.
+		if settingsErr == nil {
+			if !strings.Contains(out, "settings_replaced=yes") {
+				t.Error("settings.json cannot be replaced in the container")
+			}
+			if after, _ := os.ReadFile(hostSettings); !bytes.Equal(after, settingsBefore) {
+				t.Error("host settings.json changed")
+			}
+		}
+
+		// The file from the container belongs to the developer.
+		st2, err := os.Stat(filepath.Join(proj, "created-in-container"))
+		if err != nil {
+			t.Fatalf("file not created: %v", err)
+		}
+		if uid := st2.Sys().(*syscall.Stat_t).Uid; int(uid) != os.Getuid() {
+			t.Errorf("file owner uid = %d, want %d", uid, os.Getuid())
+		}
+		if !strings.Contains(logData, "allow GET api.github.com /user") {
+			t.Error("gh request did not go through the proxy")
+		}
+	})
+
+	t.Run("write", func(t *testing.T) {
+		fake := fakegithub.NewWrite(t)
+		rc := rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "fake-owner/*", Permission: rules.PermWrite}}}
+		script := `
+git ls-remote ` + fakegithub.RepoURL + ` HEAD && echo LSREMOTE_OK
+mkdir -p "$HOME/pushtest" && cd "$HOME/pushtest" && git init -q . &&
+  git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m t &&
+  echo "pushed=$(git rev-parse HEAD)" &&
+  git push ` + fakegithub.RepoURL + ` HEAD:refs/heads/t 2>&1
+echo "push_exit=$?"
+`
+		out, logData, _ := h.run(t, fake, rc, script)
+
+		for _, want := range []string{"LSREMOTE_OK", "push_exit=0"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q", want)
+			}
+		}
+		_, pushed, _ := strings.Cut(out, "pushed=")
+		pushed, _, _ = strings.Cut(pushed, "\n")
+		if got := fake.Ref(t, "refs/heads/t"); got == "" || got != pushed {
+			t.Errorf("pushed branch in the fake repo = %q, want %q", got, pushed)
+		}
+		if len(fake.ReceivePack()) == 0 {
+			t.Error("no receive-pack request reached the fake")
+		}
+		if !strings.Contains(logData, "allow POST github.com /"+fakegithub.Repo+".git/git-receive-pack") {
+			t.Error("the push did not go through the proxy")
+		}
+	})
+
+	t.Run("no section", func(t *testing.T) {
+		fake := fakegithub.New(t)
+		script := `
+git ls-remote ` + fakegithub.RepoURL + ` HEAD 2>&1
+echo "lsremote_exit=$?"
+gh api user >/dev/null 2>&1
+echo "gh_exit=$?"
+`
+		out, _, _ := h.run(t, fake, rules.Config{}, script)
+
+		for _, want := range []string{"denied by GitHub proxy", "no github section in the config"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q", want)
+			}
+		}
+		if strings.Contains(out, "lsremote_exit=0") || strings.Contains(out, "gh_exit=0") {
+			t.Error("a GitHub request worked without a github section")
+		}
+		if reqs := fake.Requests(); len(reqs) != 0 {
+			t.Errorf("the fake GitHub got %d requests", len(reqs))
+		}
+	})
+}
+
+const fakeClaudeToken = "sk-ant-oat01-fake-token-for-the-app-test"
+
+// sessionHarness runs sessions that share the config dir and the image.
+type sessionHarness struct {
+	home     string
+	cfgDir   string
+	imageTag *string
+}
+
+// run runs one session with the fake GitHub, the rules and the script in
+// place of claude. It checks what every session must leave behind and
+// returns the output, the session log and the project dir.
+func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Config, script string) (string, string, string) {
+	t.Helper()
+	home := h.home
+	// podman machine shares the home dir, not /tmp.
+	base := filepath.Join(home, ".cache", "stillsuit-test")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proj, err := os.MkdirTemp(base, "app-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(proj) })
+	resolved, err := filepath.EvalSymlinks(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Prepare creates the transcript dir for the project in the real
+	// ~/.claude. Remove it again.
+	t.Cleanup(func() {
+		os.RemoveAll(filepath.Join(home, ".claude", "projects", claudedir.ProjectDirName(resolved)))
+	})
+
+	// Wrap steps to learn what the run created.
+	st := realSteps()
+	// The real preflight asks gh for its login and the real container
+	// sweep touches the developer's containers. Neither belongs in this test.
+	st.preflight = func(context.Context, Options) error { return nil }
+	st.sweepContainers = func(string) ([]string, error) { return nil, nil }
+	var logPath, sessionDir, name, proxyURL string
+	openLogReal := st.openLog
+	st.openLog = func(h string) (io.WriteCloser, string, error) {
+		f, p, err := openLogReal(h)
+		logPath = p
+		return f, p, err
+	}
+	newSessionReal := st.newSession
+	st.newSession = func(p, h string, l io.Writer) (*session.Session, error) {
+		s, err := newSessionReal(p, h, l)
+		if s != nil {
+			sessionDir = s.Dir
+		}
+		return s, err
+	}
+	ensureReal := st.ensureImage
+	st.ensureImage = func(ctx context.Context, o image.Options) (string, error) {
+		tag, err := ensureReal(ctx, o)
+		*h.imageTag = tag
+		return tag, err
+	}
+	st.ghToken = func(context.Context) (string, error) { return fakegithub.Token, nil }
+	startProxyReal := st.startProxy
+	st.startProxy = func(ctx context.Context, c ghproxy.Config) (proxy, error) {
+		ghproxy.UseTestUpstream(&c, fake.Addr, fake.Roots)
+		p, err := startProxyReal(ctx, c)
+		if p != nil {
+			proxyURL = p.Contribution().Env[session.EnvGitHubProxy]
+		}
+		return p, err
+	}
+	newNameReal := st.newName
+	st.newName = func() string { name = newNameReal(); return name }
+	t.Cleanup(func() {
+		if name != "" {
+			exec.Command("podman", "rm", "-f", "--ignore", name).Run()
+		}
+	})
+
 	var stdout, stderr bytes.Buffer
 	code, err := run(t.Context(), t.Context(), st, Options{
-		ConfigDir:  cfgDir,
-		Home:       home,
-		ProjectDir: proj,
-		ClaudeArgs: []string{script},
-		Stdin:      strings.NewReader(""),
-		Stdout:     &stdout,
-		Stderr:     &stderr,
-		command:    []string{"sh", "-c"},
+		ConfigDir:   h.cfgDir,
+		Home:        home,
+		ProjectDir:  proj,
+		GitHubRules: rc,
+		ClaudeArgs:  []string{script},
+		Stdin:       strings.NewReader(""),
+		Stdout:      &stdout,
+		Stderr:      &stderr,
+		command:     []string{"sh", "-c"},
 	})
 	out := stdout.String()
 	t.Logf("stdout:\n%s", out)
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v\nstderr:\n%s", code, err, tail(stderr.String()))
 	}
-
-	for _, want := range []string{
-		"LSREMOTE_OK", fake.Head + "\tHEAD", "login=" + fakegithub.Login, "claudejson_exists",
-		"oauth_token_set", "project_write_ok",
-		"denied by GitHub proxy", "push_exit=128",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q", want)
-		}
-	}
-	if strings.Contains(out, "push_exit=0") {
-		t.Error("git push worked")
-	}
-	if !strings.Contains(out, "403") {
-		t.Error("push output has no 403")
-	}
-	if strings.Contains(out, "GITHUB_TOKEN=") {
-		t.Error("GITHUB_TOKEN is set")
-	}
 	if strings.Contains(out, fakegithub.Token) {
 		t.Error("GitHub token in the output")
-	}
-	// The container gets a copy of settings.json. Replacing it by rename
-	// works and never reaches the host file.
-	if settingsErr == nil {
-		if !strings.Contains(out, "settings_replaced=yes") {
-			t.Error("settings.json cannot be replaced in the container")
-		}
-		if after, _ := os.ReadFile(hostSettings); !bytes.Equal(after, settingsBefore) {
-			t.Error("host settings.json changed")
-		}
-	}
-
-	// The file from the container belongs to the developer.
-	st2, err := os.Stat(filepath.Join(proj, "created-in-container"))
-	if err != nil {
-		t.Fatalf("file not created: %v", err)
-	}
-	if uid := st2.Sys().(*syscall.Stat_t).Uid; int(uid) != os.Getuid() {
-		t.Errorf("file owner uid = %d, want %d", uid, os.Getuid())
 	}
 
 	// After the run.
@@ -230,12 +318,10 @@ touch "$PWD/created-in-container" && echo project_write_ok
 		t.Error("log is empty")
 	}
 	// The proxy logs to the session log. Every allowed request must have
-	// reached the fake GitHub, and receive-pack never.
+	// reached the fake GitHub, and in read mode no write.
 	fake.Verify(t, string(logData))
-	if !strings.Contains(string(logData), "allow GET api.github.com /user") {
-		t.Error("gh request did not go through the proxy")
-	}
 	os.Remove(logPath)
+	return out, string(logData), proj
 }
 
 func tail(s string) string {

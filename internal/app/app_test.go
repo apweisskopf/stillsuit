@@ -14,6 +14,7 @@ import (
 	"stillsuit/internal/ca"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
+	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
 )
@@ -340,5 +341,34 @@ func TestProxyCAWithoutCertificateStopsBeforeBuild(t *testing.T) {
 		if e == "image" || e == "session" {
 			t.Errorf("step %q ran", e)
 		}
+	}
+}
+
+func TestRulesAndTokenReachProxy(t *testing.T) {
+	want := rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "o/*", Permission: rules.PermWrite}}}
+	for name, rc := range map[string]rules.Config{"with section": want, "no section": {}} {
+		t.Run(name, func(t *testing.T) {
+			r := &recorder{}
+			r.home = t.TempDir()
+			st := r.steps(t, newCA(t))
+			var got ghproxy.Config
+			st.startProxy = func(_ context.Context, c ghproxy.Config) (proxy, error) {
+				got = c
+				return fakeProxy{r}, nil
+			}
+			_, err := run(t.Context(), t.Context(), st, Options{
+				ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(), GitHubRules: rc,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Rules, rc) {
+				t.Errorf("rules = %+v, want %+v", got.Rules, rc)
+			}
+			// The token is read for every config, also without a section.
+			if got.Token != "tok" || !contains(r.events, "ghtoken") {
+				t.Errorf("token = %q, events %v", got.Token, r.events)
+			}
+		})
 	}
 }

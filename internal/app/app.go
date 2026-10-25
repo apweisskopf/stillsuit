@@ -30,6 +30,7 @@ import (
 	"stillsuit/internal/claudetoken"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
+	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
 )
@@ -47,6 +48,9 @@ type Options struct {
 	// ProxyCAFile is passed to the GitHub proxy as ExtraCAFile and to the
 	// image build.
 	ProxyCAFile string
+	// GitHubRules are the access rules for the GitHub proxy, from
+	// ghproxy.RulesFromConfig. The zero value denies all GitHub access.
+	GitHubRules rules.Config
 	// Rebuild forces an image rebuild.
 	Rebuild bool
 	// ClaudeArgs go to claude unchanged.
@@ -316,6 +320,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		CA:          authority,
 		Token:       ghTok,
 		Log:         s.Log,
+		Rules:       o.GitHubRules,
 		ExtraCAFile: o.ProxyCAFile,
 	})
 	if err != nil {

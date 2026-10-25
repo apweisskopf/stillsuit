@@ -13,12 +13,12 @@ mise run lint-workflows     # zizmor --pedantic on .github/workflows
 mise run test               # go test ./...
 mise run test-integration   # go test -tags integration ./... (needs podman)
 mise run e2e-check          # runs scripts/e2e-check.sh in the live session of this dir
-STILLSUIT_REAL_GITHUB=1 mise run real-github-check  # manual, contacts real GitHub
+STILLSUIT_REAL_GITHUB=1 mise run real-github-check  # manual, starts its own sessions, contacts real GitHub
 ```
 
 Plain `go build ./...`, `go vet ./...` and `go test ./...` work too.
 
-Check scripts run inside a session. Start `stillsuit` in the repo, then run the task from a second terminal. `scripts/in-session.sh` finds the session container and runs the script there.
+The e2e-check script runs inside a session. Start `stillsuit` in the repo, then run the task from a second terminal. `scripts/in-session.sh` finds the session container and runs the script there. The real-github-check script starts its own sessions, see below.
 
 Rules:
 
@@ -33,7 +33,7 @@ Rules:
 | Unit | `mise run test` | nothing |
 | Integration | `mise run test-integration` | podman, network for the image build |
 | e2e-check | `mise run e2e-check` | a running session in this dir |
-| real-github-check | `STILLSUIT_REAL_GITHUB=1 mise run real-github-check` | a running session, a GitHub login, a person to run it |
+| real-github-check | `STILLSUIT_REAL_GITHUB=1 mise run real-github-check` | no running session in this dir, a GitHub login, a Claude token file, a person to run it |
 | Linux VM | the unit and integration commands on a Linux host | rootless podman with pasta |
 
 ### Unit
@@ -67,7 +67,7 @@ Rules:
 | `internal/awscreds` `TestRealProfile` | short | `aws sts get-caller-identity` works with only the written files. Skipped without `STILLSUIT_TEST_AWS_PROFILE` |
 | `internal/app` `TestSessionIntegration` | about 90 s | a full session with a fake Claude token and the fake GitHub. See below |
 
-`TestSessionIntegration` checks in the container: `git ls-remote` of the fake repo, `gh api user`, with a read config `git push` fails with the proxy 403 and with a write config it lands in the bare repo, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir belongs to the developer. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
+`TestSessionIntegration` runs three sessions: one with a `read` rule, one with a `write` rule and one with no `github` section. It checks in the container: `git ls-remote` of the fake repo, `gh api user`, with a read config `git push` fails with the proxy 403 and with a write config it lands in the bare repo, with no section `git ls-remote` and `gh api user` fail with `no github section` and the fake gets no request, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir belongs to the developer. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
 
 Optional variables:
 
@@ -91,18 +91,19 @@ The script does not contact GitHub.
 
 ### real-github-check
 
-`scripts/real-github-check.sh` checks the real `gh` and `git` read path against real GitHub and that writes are blocked. The developer runs it by hand from the project dir:
+`scripts/real-github-check.sh` checks the real `gh` and `git` read path against real GitHub, and which writes the `read` and `write` rules let through. The developer runs it by hand from the project dir:
 
 ```
 STILLSUIT_REAL_GITHUB=1 mise run real-github-check
 ```
 
-It refuses to run without `STILLSUIT_REAL_GITHUB=1` and prints a warning that it contacts real GitHub.
+It refuses to run without `STILLSUIT_REAL_GITHUB=1` and prints a warning that it contacts real GitHub. The mise task builds `bin/stillsuit` first and uses it. Run `stillsuit` once by hand before, so the Claude token file and the image exist.
 
 Inputs:
 
 - `REAL_GH_REPO`, optional. Default: the owner/repo of the origin remote (https, scp-style ssh and `ssh://` URLs). Exit 2 if there is no GitHub origin.
 - `REAL_GH_PR`, optional. Default: the newest PR in any state. If there is none, the `gh pr view` case is skipped.
+- `STILLSUIT_BIN`, optional. Default: `stillsuit` on `PATH`. The mise task sets it to `bin/stillsuit`.
 
 Read cases, each must succeed:
 
@@ -112,7 +113,7 @@ Read cases, each must succeed:
 - `gh issue list`
 - `gh api graphql --input <file>` with a read-only query
 
-The script runs from the host, not inside a session. It writes a temporary config with one rule for `REAL_GH_REPO` and starts a session for each mode with `stillsuit --config <temp file>`. Reads need a rule too, so the read cases above run with the `read` rule and again with the `write` rule. Each write case has its own pass condition. A GitHub 404 or 401 on a case that should be denied means the proxy let it through and is a FAIL.
+The script runs from the host, not inside a session. It writes a temporary config with one rule for `REAL_GH_REPO` and starts a session for each mode with `stillsuit --config <temp file>`. It runs `stillsuit` under `script`, so claude gets a terminal, waits for the container, runs the cases of that mode in it through `scripts/in-session.sh`, and then ends the session with a hangup. Reads need a rule too, so the read cases above run with the `read` rule and again with the `write` rule. Each write case has its own pass condition. A GitHub 404 or 401 on a case that should be denied means the proxy let it through and is a FAIL.
 
 With a `read` rule:
 
@@ -132,11 +133,11 @@ With a `write` rule:
 | a REST `DELETE` on `repos/<repo>/issues/999999999/comments/1` | the output has `denied by GitHub proxy` and `is never allowed` |
 | a REST `POST` of a comment, as in the read case | the output has `denied by GitHub proxy` and `no rule allows` |
 
-Bypass case: with the proxy env unset, `curl https://api.github.com/user` gets 401. It sends no token.
+Bypass case, in the `read` session: with the proxy env unset, `curl https://api.github.com/user` gets 401. It sends no token.
 
 The script prints one PASS, FAIL or SKIP line per case and exits 1 on any FAIL.
 
-After the run, read the session log:
+After the run, read the two session logs, the newest files in `~/.local/state/stillsuit/logs`:
 
 - each read case has `allow` lines and no `deny` line
 - each write case has a `deny` line
@@ -212,7 +213,7 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
 
 ### Real GitHub
 
-Run `scripts/real-github-check.sh` in a real session on macOS and on Linux, see the level above.
+Run `scripts/real-github-check.sh` from the host on macOS and on Linux, see the level above.
 
 - [ ] Run the script on macOS. The script has not run against real GitHub yet.
 - [ ] Check that `gh api graphql --input` sets a `Content-Type`. If it does not, the proxy returns 403 because it requires `application/json`. That is a FAIL of the rule. Record the header gh sent and fix the rules.

@@ -23,8 +23,9 @@ description = "Run scripts/e2e-check.sh in the running session of this dir"
 run = "scripts/in-session.sh sh scripts/e2e-check.sh"
 
 [tasks.real-github-check]
-description = "Run scripts/real-github-check.sh in the running session, contacts real GitHub, needs STILLSUIT_REAL_GITHUB=1"
-run = "scripts/in-session.sh sh scripts/real-github-check.sh"
+description = "Run scripts/real-github-check.sh, starts its own sessions, contacts real GitHub, needs STILLSUIT_REAL_GITHUB=1"
+depends = ["build"]
+run = 'STILLSUIT_BIN="{{config_root}}/bin/stillsuit" sh scripts/real-github-check.sh'
 
 [tasks.lint-workflows]
 description = "Check the GitHub workflows with zizmor"

@@ -9,6 +9,7 @@ import (
 
 	"stillsuit/internal/app"
 	"stillsuit/internal/config"
+	"stillsuit/internal/ghproxy"
 )
 
 // version is set at release build time with -ldflags "-X main.version=...".
@@ -54,6 +55,7 @@ func run(argv []string) int {
 		ProjectDir:  project,
 		AWSProfiles: resolveProfiles(cfg.AWSProfiles, args.AWSProfiles),
 		ProxyCAFile: cfg.ProxyCAFile,
+		GitHubRules: ghproxy.RulesFromConfig(cfg),
 		Rebuild:     args.Rebuild,
 		ClaudeArgs:  args.ClaudeArgs,
 		Stdin:       os.Stdin,

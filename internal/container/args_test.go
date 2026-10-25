@@ -262,7 +262,7 @@ func TestHostProxyEnv(t *testing.T) {
 	host := []string{
 		"HTTP_PROXY=http://127.0.0.1:3128",
 		"https_proxy=http://proxy.example.com:3128",
-		"NO_PROXY=localhost, github.com,.github.com,*.github.com,API.github.com,example.com,10.0.0.0/8",
+		"NO_PROXY=localhost, github.com,.github.com,*.github.com,API.github.com,uploads.github.com,example.com,10.0.0.0/8",
 		"PATH=/bin",
 	}
 	b, err := BuildArgs(baseSpec(), host, false)

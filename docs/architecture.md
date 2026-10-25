@@ -22,7 +22,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 
 ### A git or gh request
 
-The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request.
+The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules come from the `github` section of the config. Without it, every GitHub request is denied.
 
 ```
 container                      GitHub proxy (host)                 GitHub
@@ -30,12 +30,15 @@ container                      GitHub proxy (host)                 GitHub
 git / gh
  placeholder token (gh only)
  CONNECT github.com:443 ---->  check password
- (with proxy password)         github.com or api.github.com?
+ (with proxy password)         github.com, api.github.com
+                               or uploads.github.com?
                                  yes: end TLS with a leaf
                                       from the stillsuit CA
  <---- TLS (stillsuit CA) ---->
  GET /owner/repo/info/refs --> check the rules: host,
-                               method, path, query, body
+                               method, path, query, body,
+                               then the repo rule and
+                               its permission
                                  deny:  403 to the container
                                  allow: drop client auth,
                                         add the real token ------>  real TLS,
@@ -46,6 +49,16 @@ git / gh
 - git reaches the proxy through a per-URL `http.proxy` setting. SSH remotes are rewritten to HTTPS.
 - The `gh` wrapper in the image sets `HTTPS_PROXY` for `gh` only and a dummy `GH_TOKEN`.
 - Any other `CONNECT` target is a plain TCP tunnel. There is no TLS termination and no token.
+
+### A write
+
+Writes take the same path. They need a repo rule with `write`.
+
+- git push: the proxy reads the ref commands at the start of the receive-pack body. It refuses ref deletes, moved tags and refs outside branches and tags, then streams the pack. A force push of a branch cannot be detected and passes.
+- Release: `gh release create` creates the release on `api.github.com` and uploads assets to `uploads.github.com`.
+- GraphQL mutation: the body names a node id, not a repo. The proxy asks GitHub which repo the node belongs to, then checks the rule for that repo. It caches the answer only for Repository and PullRequest ids.
+
+See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
 ### Session start and stop
 

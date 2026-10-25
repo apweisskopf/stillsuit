@@ -245,7 +245,7 @@ func fixNoProxy(s string) string {
 			continue
 		}
 		switch strings.ToLower(e) {
-		case "github.com", "api.github.com", ".github.com", "*.github.com":
+		case "github.com", "api.github.com", "uploads.github.com", ".github.com", "*.github.com":
 			continue
 		}
 		out = append(out, e)
