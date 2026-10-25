@@ -251,7 +251,8 @@ func parseRule(item json.RawMessage) (GitHubRule, error) {
 }
 
 // checkMatch accepts "owner/repo" with two non-empty parts made of letters,
-// digits, "-", "_", "." and "*".
+// digits, "-", "_", "." and "*". The owner part has no ".", because GitHub
+// owner names never contain one. Such a rule would match nothing.
 func checkMatch(m string) error {
 	owner, repo, ok := strings.Cut(m, "/")
 	if !ok || strings.Contains(repo, "/") {
@@ -259,6 +260,9 @@ func checkMatch(m string) error {
 	}
 	if owner == "" || repo == "" {
 		return fmt.Errorf("match %q has an empty part", m)
+	}
+	if strings.Contains(owner, ".") {
+		return fmt.Errorf("match %q has a . in the owner part, owner names have no dots", m)
 	}
 	for _, ch := range owner + repo {
 		switch {

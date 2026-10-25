@@ -50,6 +50,7 @@ The `github` section of the config file (`~/.config/stillsuit/config.json`, or t
 ```
 
 - `match` is `owner/repo`. A `*` stands for any run of characters, also none, inside one name. It never crosses the `/`. Matching ignores case.
+- A `match` with a `.` in the owner part is a config error, because owner names have no dots, see [cli.md](cli.md).
 - The first rule that matches the repo wins. Later rules are not looked at, even if they grant more. So a narrow rule can sit in front of a wide one.
 - A repo that matches no rule is denied entirely, reads included. Read access must be written explicitly.
 - No `github` section, or an empty list, denies all GitHub access.
@@ -111,8 +112,9 @@ The inner `Host` header must equal the `CONNECT` host, case-insensitive, with an
 - git paths must be `/{owner}/{repo}` plus `.git` optional, then `info/refs`, `git-upload-pack` or `git-receive-pack`.
   - `info/refs` needs a query of exactly `service=git-upload-pack` or `service=git-receive-pack`. Any other or duplicate key is denied.
   - No `%` is allowed in git paths.
-- Name rules apply to every owner and repo segment, in git paths and in `/repos/{owner}/{repo}` REST paths:
-  - Names use letters, digits, `-`, `_` and `.`. A repo name may start with one dot (`.github`). An owner may not. Names of only dots or starting with `..` are denied.
+- Name rules apply to every owner and repo segment, in git paths, in `/repos/{owner}/{repo}` REST paths and in the repo name returned by a node lookup:
+  - Repo names use letters, digits, `-`, `_` and `.`. A repo name may start with one dot (`.github`). Repo names of only dots or starting with `..` are denied.
+  - Owner names use letters, digits, `-` and `_`. They have no dots. GitHub owner names never contain one, so `secret.` cannot stand in for the owner `secret`.
   - After removing one optional lowercase `.git` suffix (git paths only), the repo name must not end in `.git`, `.wiki` or `.`, in any case. So `secret.git`, `secret.GIT`, `secret.` and `secret.wiki` are denied. `{owner}/{repo}.wiki.git` is a separate repo that no rule can match, and wikis are not supported.
   - This stops a path that GitHub resolves to `secret` from getting the permission of a different rule.
   - The denial rule is `git` for git paths and `repo-unknown` for REST.
@@ -160,13 +162,13 @@ Details:
 
 ### Never allowed
 
-These are denied even with `write`. The rule name is `never`. The list is for the deny message and for tests. The list is not what protects. The protection is that anything not in the tables above is denied.
+These are denied even with `write`. The rule name is `never`. The list applies after the request checks of step 1 in the [decision order](#deny-messages). So a request that fails those checks gets their rule instead, for example `DELETE /graphql` gets `graphql` and `DELETE /api/x` gets `rest`. The list is for the deny message and for tests. The list is not what protects. The protection is that anything not in the tables above is denied.
 
 Every row applies to methods other than `GET` and `HEAD`. Reads on the same paths follow `rest-read`, so `gh run list` works. In the paths, `**` means any further segments, also none, and `{o}`, `{r}` and `{b}` are single segments.
 
 | Method | Path | Why |
 | --- | --- | --- |
-| `DELETE` | any path, on every host | no deletes of any kind |
+| `DELETE` | any path that passes the request checks, on every host | no deletes of any kind |
 | `PATCH` | `/repos/{o}/{r}` | repo settings |
 | any | `/repos/{o}/{r}/branches/{b}/protection/**`, `/repos/{o}/{r}/rulesets/**`, `/repos/{o}/{r}/pages/**`, `/repos/{o}/{r}/environments/**` | branch protection, rulesets, pages, environments |
 | `POST` | `/user/repos`, `/orgs/{o}/repos`, `/repos/{o}/{r}/transfer`, `/repos/{o}/{r}/forks` | repo create, transfer and fork |
@@ -259,7 +261,7 @@ stillsuit: denied by GitHub proxy: POST /o/r.git/git-receive-pack is never allow
   6. the permission (`needs permission`)
   7. body checks of a push (`is never allowed: <reason>`), because the body is read last
 
-  So a `DELETE` on a repo with no rule gets `is never allowed`.
+  So a `DELETE` on a repo with no rule gets `is never allowed`. A `DELETE` that fails a request check, such as `DELETE /graphql`, gets the rule of that check.
 - A reason can follow after a colon, for example `git push deletes a ref`.
 
 Method and path in the text are printable ASCII and cut at 200 bytes. The path has no query, like the log line. An empty `github` list gets the same `no github rule matches` text as a repo with no matching rule.

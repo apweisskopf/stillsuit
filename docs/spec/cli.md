@@ -44,7 +44,7 @@ The file is read strictly. These are errors, and the message names the file:
 - an empty or duplicated profile name
 - a relative `proxy_ca_file` after `~/` expansion
 - a `github` rule with unknown keys, a missing `match` or `permissions`, or an unknown permission name
-- a `github` match that is not `owner/repo`, that has an empty part, or that has a character other than letters, digits, `-`, `_`, `.` and `*`
+- a `github` match that is not `owner/repo`, that has an empty part, that has a character other than letters, digits, `-`, `_`, `.` and `*`, or that has a `.` in the owner part. GitHub owner names have no dots.
 
 ### The `github` section
 

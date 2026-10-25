@@ -81,7 +81,7 @@ func TestLoadGitHub(t *testing.T) {
 		{"match":"myorg/secret-repo","permissions":"read"},
 		{"match":"my-org/*","permissions":"write"},
 		{"match":"*/*","permissions":"read"},
-		{"match":"A_b.c/x*y.Z9","permissions":"read"}
+		{"match":"A_bc/x*y.Z9","permissions":"read"}
 	]}`)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestLoadGitHub(t *testing.T) {
 		{Match: "myorg/secret-repo", Permissions: PermRead},
 		{Match: "my-org/*", Permissions: PermWrite},
 		{Match: "*/*", Permissions: PermRead},
-		{Match: "A_b.c/x*y.Z9", Permissions: PermRead},
+		{Match: "A_bc/x*y.Z9", Permissions: PermRead},
 	}
 	if !c.HasGitHub || !reflect.DeepEqual(c.GitHub, want) {
 		t.Fatalf("got %+v", c)
@@ -136,6 +136,9 @@ func TestLoadGitHubRejects(t *testing.T) {
 		"question mark":   {`{"github":[{"match":"a/b?","permissions":"read"}]}`, "character"},
 		"non ascii":       {`{"github":[{"match":"a/é","permissions":"read"}]}`, "character"},
 		"backslash":       {`{"github":[{"match":"a\\b/c","permissions":"read"}]}`, "character"},
+		"owner dot":       {`{"github":[{"match":"a/b","permissions":"read"},{"match":"secret./*","permissions":"write"}]}`, "rule 2"},
+		"owner inner dot": {`{"github":[{"match":"se.cret/b","permissions":"read"}]}`, "owner part"},
+		"owner dot star":  {`{"github":[{"match":"*.*/b","permissions":"read"}]}`, "owner part"},
 	} {
 		_, err := loadString(t, tc.body)
 		if err == nil || !strings.Contains(err.Error(), "config.json") || !strings.Contains(err.Error(), tc.msg) {
