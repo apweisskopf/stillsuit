@@ -10,11 +10,13 @@ Larger changes go through these steps:
 
 1. Spec. A sub agent describes the behavior in `docs/spec/`.
 2. Spec review. A fresh sub agent checks the spec for gaps and conflicts. Open questions go to the maintainer.
-3. Implement. The coordinator splits the work into packages. Each sub agent works on its own branch, for example in a git worktree, and commits there. The coordinator merges with `--no-ff` and removes the worktree.
+3. Implement. The coordinator splits the work into packages. Each sub agent works on its own branch, for example in a git worktree, and commits there. The coordinator squashes each package into one commit on the feature branch and removes the worktree.
 4. Code review. After each merge, a fresh sub agent reviews the package against the spec.
 5. Fix and check. Fixes go through the same review again.
 
 Small fixes skip steps 1 and 2. They still get a review.
+
+A feature ships as one PR: spec, code and fixes. Review fixes go into the commit of their package, so the PR has one clean commit per step.
 
 - The coordinator keeps its own context small. Sub agents do the reading and report back briefly.
 - Use a strong model for judgement calls, for example security rules, spec review and triage. A faster model is fine for the rest.
