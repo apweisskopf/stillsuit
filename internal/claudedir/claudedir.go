@@ -6,6 +6,7 @@
 package claudedir
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -24,11 +27,11 @@ import (
 // ManagedSettingsPath is where Claude Code reads managed settings on Linux.
 const ManagedSettingsPath = "/etc/claude-code/managed-settings.json"
 
-// stderr is where the notice about disabled hooks goes.
+// stderr is where the notices about removed hooks go.
 var stderr io.Writer = os.Stderr
 
 // readOnlyEntries are the parts of ~/.claude shared read-only.
-var readOnlyEntries = []string{"settings.json", "plugins", "skills", "agents", "commands", "CLAUDE.md"}
+var readOnlyEntries = []string{"plugins", "skills", "agents", "commands", "CLAUDE.md"}
 
 // Prepare writes ~/.claude.json and the managed settings into the session
 // dir and returns the mounts for the parts of ~/.claude to share.
@@ -67,12 +70,30 @@ func Prepare(ctx context.Context, s *session.Session) (session.Contribution, err
 		return session.Contribution{}, err
 	}
 
-	disableHooks, reason := hooksNeedDisabling(filepath.Join(claudeDir, "settings.json"), s.HomeDir)
-	if disableHooks {
-		s.Logf("claudedir: hooks and status line off: %s", reason)
-		fmt.Fprintf(stderr, "stillsuit: hooks and status line are off in the container: %s\n", reason)
+	// The container gets a writable copy of settings.json inside base. A
+	// bind mount of the file itself would make Claude Code fail with
+	// EBUSY, because a rename cannot replace a mount point. The host file
+	// is never modified.
+	var scripts []script
+	hostSettings := filepath.Join(claudeDir, "settings.json")
+	raw, err := os.ReadFile(hostSettings)
+	if err == nil {
+		out, found, removed, perr := processSettings(raw, s.HomeDir)
+		if perr != nil {
+			return session.Contribution{}, fmt.Errorf("parse %s: %w", hostSettings, perr)
+		}
+		scripts = found
+		for _, r := range removed {
+			s.Logf("claudedir: removed %s", r)
+			fmt.Fprintf(stderr, "stillsuit: removed %s\n", r)
+		}
+		if err := os.WriteFile(filepath.Join(base, "settings.json"), out, 0o600); err != nil {
+			return session.Contribution{}, err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return session.Contribution{}, fmt.Errorf("read %s: %w", hostSettings, err)
 	}
-	managed, err := managedSettings(disableHooks)
+	managed, err := managedSettings()
 	if err != nil {
 		return session.Contribution{}, err
 	}
@@ -115,6 +136,21 @@ func Prepare(ctx context.Context, s *session.Session) (session.Contribution, err
 		session.Mount{Host: hostProj, Container: projDir},
 		session.Mount{Host: emptyMem, Container: memDir},
 	)
+	// Hook and status line files come last. They may sit in a dir that is
+	// mounted above, so they must follow that mount.
+	for _, sc := range scripts {
+		if sc.mounted {
+			continue
+		}
+		rel, err := filepath.Rel(claudeDir, sc.container)
+		if err != nil {
+			return session.Contribution{}, err
+		}
+		if err := makeTarget(filepath.Join(base, rel), sc.host); err != nil {
+			return session.Contribution{}, err
+		}
+		mounts = append(mounts, session.Mount{Host: sc.host, Container: sc.container, ReadOnly: true})
+	}
 	s.Logf("claudedir: project dir %s", projDir)
 
 	return session.Contribution{
@@ -211,15 +247,11 @@ func claudeJSON(projectPath string) ([]byte, error) {
 // Auto memory is off. The empty mount over projects/<this>/memory/ is a
 // second layer. Claude Code keys auto memory on the git root, so the mount
 // alone misses subdirs and worktrees.
-func managedSettings(disableHooks bool) ([]byte, error) {
+func managedSettings() ([]byte, error) {
 	m := map[string]any{
 		"permissions":       map[string]any{"defaultMode": "auto"},
 		"env":               map[string]any{"DISABLE_AUTOUPDATER": "1"},
 		"autoMemoryEnabled": false,
-	}
-	if disableHooks {
-		// Also turns off the status line and the file suggestion command.
-		m["disableAllHooks"] = true
 	}
 	return marshal(m)
 }
@@ -232,96 +264,418 @@ func marshal(v any) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// hostSettings is the part of settings.json that runs commands.
-type hostSettings struct {
-	Hooks map[string][]struct {
-		Hooks []command `json:"hooks"`
-	} `json:"hooks"`
-	StatusLine     *command `json:"statusLine"`
-	FileSuggestion *command `json:"fileSuggestion"`
+// script is a hook or status line file under ~/.claude that is mounted
+// read-only at the same path.
+type script struct {
+	host      string
+	container string
+	// mounted is true if the file sits in a dir of ~/.claude that is
+	// already mounted read-only, so it needs no mount of its own.
+	mounted bool
 }
 
-type command struct {
-	Type    string `json:"type"`
-	Command string `json:"command"`
+// interpreters may come before the script in a command. These are the ones
+// that exist in the image.
+var interpreters = []string{"bash", "sh"}
+
+// deniedEntries are the entries of ~/.claude that never mount as a script.
+// They hold credentials, history, other projects, the memory that is hidden
+// from the container and session state. The settings*.json files are
+// denied too.
+var deniedEntries = []string{
+	".credentials.json", "history.jsonl", "projects", "todos", "shell-snapshots",
+	".claude.json", "ide", "file-history", "session-env", "debug",
 }
 
-// hooksNeedDisabling reports whether a hook, the status line or the file
-// suggestion command in the host settings.json references a host path. Such commands fail in the
-// container. Only paths are detected. Commands that call a host tool by
-// name are not. A missing file needs nothing. A file that
-// does not parse turns hooks off to be safe.
-func hooksNeedDisabling(settingsPath, home string) (bool, string) {
-	b, err := os.ReadFile(settingsPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, ""
+// denied reports whether a path relative to ~/.claude is not allowed as a
+// script. The match ignores case, because macOS file systems do.
+func denied(rel string) bool {
+	rel = strings.ToLower(rel)
+	first, _, _ := strings.Cut(rel, "/")
+	if slices.Contains(deniedEntries, first) {
+		return true
 	}
-	if err != nil {
-		return true, "cannot read settings.json"
-	}
-	var hs hostSettings
-	if err := json.Unmarshal(b, &hs); err != nil {
-		return true, "cannot parse settings.json"
-	}
-	for event, groups := range hs.Hooks {
-		for _, g := range groups {
-			for _, c := range g.Hooks {
-				if c.Type == "command" && referencesHostPath(c.Command, home) {
-					return true, "a " + event + " hook references a host path"
-				}
+	ok, _ := filepath.Match("settings*.json", rel)
+	return ok
+}
+
+// sameAsDenied reports whether fi is a hard link to a file that exists as a
+// denied entry of the resolved claudeDir. Only the top-level entries are
+// compared.
+func sameAsDenied(fi os.FileInfo, claudeDir string) bool {
+	names := slices.Clone(deniedEntries)
+	if entries, err := os.ReadDir(claudeDir); err == nil {
+		for _, e := range entries {
+			if ok, _ := filepath.Match("settings*.json", strings.ToLower(e.Name())); ok {
+				names = append(names, e.Name())
 			}
 		}
 	}
-	if c := hs.StatusLine; c != nil && referencesHostPath(c.Command, home) {
-		return true, "the status line references a host path"
-	}
-	if c := hs.FileSuggestion; c != nil && referencesHostPath(c.Command, home) {
-		return true, "the file suggestion command references a host path"
-	}
-	return false, ""
-}
-
-// referencesHostPath reports whether a shell command names an absolute path
-// or a path in the home dir. It is a rough check on words, not a parser.
-func referencesHostPath(cmd, home string) bool {
-	if hasPathPrefix(cmd, home) {
-		return true
-	}
-	for _, w := range strings.FieldsFunc(cmd, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '\n' || r == '"' || r == '\'' || r == '=' || r == ';' || r == '|' || r == '&' || r == '(' || r == ')' || r == '<' || r == '>' || r == '`'
-	}) {
-		// /dev/null and friends exist in the container.
-		if w == "/dev" || strings.HasPrefix(w, "/dev/") {
-			continue
-		}
-		if strings.HasPrefix(w, "/") || strings.HasPrefix(w, "~") ||
-			strings.HasPrefix(w, "$HOME") || strings.HasPrefix(w, "${HOME}") {
+	for _, n := range names {
+		if d, err := os.Stat(filepath.Join(claudeDir, n)); err == nil && os.SameFile(fi, d) {
 			return true
 		}
 	}
 	return false
 }
 
-// hasPathPrefix reports whether cmd contains the dir home as a whole path,
-// so /home/dev matches /home/dev/x but not /home/devops.
-func hasPathPrefix(cmd, home string) bool {
-	if home == "" || home == "/" {
-		return false
+// processSettings returns the settings.json copy for the container.
+//
+// A command is supported if its first word is a file under ~/.claude, or if
+// its first word is an interpreter and the next word is such a file. Every
+// other hook command, an unsupported status line and an unsupported file
+// suggestion command are removed. So is an entry with an odd structure.
+// removed holds one line for each. Unknown keys stay as they are. An error
+// means the file is not valid JSON. An empty file, or one with only white
+// space, counts as {}.
+func processSettings(raw []byte, home string) (out []byte, scripts []script, removed []string, err error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		raw = []byte("{}")
 	}
-	home = strings.TrimSuffix(home, "/")
-	for i := 0; ; {
-		j := strings.Index(cmd[i:], home)
-		if j < 0 {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, nil, nil, err
+	}
+	if top == nil {
+		return nil, nil, nil, errors.New("the top level is not an object")
+	}
+	seen := map[string]bool{}
+	drop := func(what, why string) {
+		removed = append(removed, fmt.Sprintf("%s: %s", what, why))
+	}
+	// keep reports whether a command stays. It records the script to mount.
+	keep := func(cmd, what string) bool {
+		sc, reason := supportedScript(cmd, home)
+		if reason != "" {
+			drop(fmt.Sprintf("%s %q", what, describe(cmd)), reason)
 			return false
 		}
-		end := i + j + len(home)
-		if end == len(cmd) || cmd[end] == '/' || !isNameChar(cmd[end]) {
-			return true
+		if !seen[sc.container] {
+			seen[sc.container] = true
+			scripts = append(scripts, sc)
 		}
-		i += j + 1
+		return true
 	}
+
+	for _, key := range []struct{ name, what string }{
+		{"statusLine", "status line"},
+		{"fileSuggestion", "file suggestion command"},
+	} {
+		v, ok := top[key.name]
+		if !ok || string(v) == "null" {
+			continue
+		}
+		var c map[string]json.RawMessage
+		if json.Unmarshal(v, &c) != nil || c == nil {
+			drop(key.what, "the entry is not an object")
+			delete(top, key.name)
+			continue
+		}
+		cmd, isCmd, ok := commandOf(c)
+		if !ok {
+			drop(key.what, "the command is not a string")
+			delete(top, key.name)
+		} else if isCmd && !keep(cmd, key.what) {
+			delete(top, key.name)
+		}
+	}
+
+	if v, ok := top["hooks"]; ok && string(v) != "null" {
+		hooks := filterHooks(v, keep, drop)
+		if hooks == nil {
+			delete(top, "hooks")
+		} else {
+			top["hooks"] = hooks
+		}
+	}
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(top); err != nil {
+		return nil, nil, nil, err
+	}
+	sort.Strings(removed)
+	return buf.Bytes(), scripts, removed, nil
 }
 
-func isNameChar(c byte) bool {
-	return isAlnum(c) || c == '-' || c == '_' || c == '.'
+// encode returns the compact JSON of v. HTML characters are not escaped.
+func encode(v any) (json.RawMessage, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// filterHooks drops the hook commands for which keep returns false, odd
+// entries, and the groups and events that become empty. Every drop is
+// reported through drop. It returns nil if nothing is left.
+func filterHooks(v json.RawMessage, keep func(cmd, what string) bool, drop func(what, why string)) json.RawMessage {
+	var events map[string]json.RawMessage
+	if json.Unmarshal(v, &events) != nil || events == nil {
+		drop("hooks", "the entry is not an object")
+		return nil
+	}
+	for event, ev := range events {
+		what := event + " hook"
+		var groups []json.RawMessage
+		if json.Unmarshal(ev, &groups) != nil {
+			drop(what, "the event is not a list of groups")
+			delete(events, event)
+			continue
+		}
+		if len(groups) == 0 {
+			drop(what, "the event has no groups")
+			delete(events, event)
+			continue
+		}
+		keptGroups := []json.RawMessage{}
+		for _, gv := range groups {
+			var g map[string]json.RawMessage
+			var entries []json.RawMessage
+			if json.Unmarshal(gv, &g) != nil || g == nil {
+				drop(what, "the group is not an object")
+				continue
+			}
+			if json.Unmarshal(g["hooks"], &entries) != nil {
+				drop(what, "the group has no hooks list")
+				continue
+			}
+			if len(entries) == 0 {
+				drop(what, "the group has no hooks")
+				continue
+			}
+			kept := []json.RawMessage{}
+			for _, hv := range entries {
+				var h map[string]json.RawMessage
+				if json.Unmarshal(hv, &h) != nil || h == nil {
+					drop(what, "the entry is not an object")
+					continue
+				}
+				cmd, isCmd, ok := commandOf(h)
+				if !ok {
+					drop(what, "the command is not a string")
+					continue
+				}
+				if isCmd && !keep(cmd, what) {
+					continue
+				}
+				kept = append(kept, hv)
+			}
+			if len(kept) == 0 {
+				// Each entry was reported when it was removed.
+				continue
+			}
+			b, err := encode(kept)
+			if err != nil {
+				drop(what, "cannot encode the hooks of a group")
+				continue
+			}
+			g["hooks"] = b
+			if b, err = encode(g); err != nil {
+				drop(what, "cannot encode a group")
+				continue
+			}
+			keptGroups = append(keptGroups, b)
+		}
+		if len(keptGroups) == 0 {
+			delete(events, event)
+			continue
+		}
+		b, err := encode(keptGroups)
+		if err != nil {
+			drop(what, "cannot encode the groups")
+			delete(events, event)
+			continue
+		}
+		events[event] = b
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	b, err := encode(events)
+	if err != nil {
+		drop("hooks", "cannot encode the hooks")
+		return nil
+	}
+	return b
+}
+
+// commandOf returns the command of a hook or status line entry. isCmd is
+// false for entries of another type, which stay untouched. ok is false if
+// the type or the command is not a string.
+func commandOf(e map[string]json.RawMessage) (cmd string, isCmd, ok bool) {
+	var typ string
+	if t, has := e["type"]; has {
+		if json.Unmarshal(t, &typ) != nil {
+			return "", false, false
+		}
+	}
+	if typ != "command" {
+		return "", false, true
+	}
+	if c, has := e["command"]; has {
+		if json.Unmarshal(c, &cmd) != nil {
+			return "", true, false
+		}
+	}
+	return cmd, true, true
+}
+
+// supportedScript checks the first word of a command, or the word after an
+// interpreter. It returns the file to mount, or the reason why the command
+// is not supported.
+//
+// The file must resolve to a path inside the resolved ~/.claude, and neither
+// the path nor the resolved path may be a denied entry.
+func supportedScript(cmd, home string) (script, string) {
+	const (
+		noFile     = "not a file under ~/.claude, also not an interpreter (bash, sh) with such a file"
+		deniedFile = "this file of ~/.claude is never mounted"
+	)
+	w, rest, quote, ok := nextWord(cmd)
+	if !ok {
+		return script{}, "the command has a broken quote"
+	}
+	if slices.Contains(interpreters, w) {
+		if w, _, quote, ok = nextWord(rest); !ok {
+			return script{}, "the command has a broken quote"
+		}
+	}
+	p, ok := expandPath(w, quote, home)
+	claudeDir := filepath.Join(home, ".claude")
+	rel, inside := strings.CutPrefix(p, claudeDir+"/")
+	if !ok || !inside {
+		return script{}, noFile
+	}
+	if denied(rel) {
+		return script{}, deniedFile
+	}
+	host, err := filepath.EvalSymlinks(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return script{}, "the file does not exist"
+	}
+	if err != nil {
+		return script{}, "the path cannot be resolved, for example because of a symlink loop"
+	}
+	realClaude, err := filepath.EvalSymlinks(claudeDir)
+	if err != nil {
+		return script{}, "~/.claude cannot be resolved"
+	}
+	hostRel, inside := strings.CutPrefix(host, realClaude+"/")
+	if !inside {
+		return script{}, "the file is a link to a path outside ~/.claude"
+	}
+	if denied(hostRel) {
+		return script{}, deniedFile
+	}
+	fi, err := os.Stat(host)
+	if err != nil || !fi.Mode().IsRegular() {
+		return script{}, "not a regular file"
+	}
+	if sameAsDenied(fi, realClaude) {
+		return script{}, deniedFile
+	}
+	// A file in a dir that is mounted read-only needs no mount, if the
+	// file is really in that dir. A link to another place would be dead
+	// there, and a mount point cannot be added inside a read-only mount.
+	mounted := false
+	for _, name := range readOnlyEntries {
+		e := filepath.Join(claudeDir, name)
+		if !hasDirPrefixFold(p, e) {
+			continue
+		}
+		re, err := filepath.EvalSymlinks(e)
+		if err != nil {
+			continue
+		}
+		if !hasDirPrefixFold(host, re) {
+			return script{}, "the file is a link out of a dir that is mounted read-only"
+		}
+		mounted = true
+	}
+	return script{host: host, container: p, mounted: mounted}, ""
+}
+
+// hasDirPrefixFold reports whether path is dir or inside dir. Each path
+// element is compared without regard to case, as denied does.
+func hasDirPrefixFold(path, dir string) bool {
+	p := strings.Split(path, "/")
+	d := strings.Split(dir, "/")
+	if len(p) < len(d) {
+		return false
+	}
+	for i := range d {
+		if !strings.EqualFold(p[i], d[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// describe returns the command words that matter for a message: the first
+// word, and the next one after an interpreter. A command with a broken
+// quote is returned whole.
+func describe(cmd string) string {
+	w, rest, _, ok := nextWord(cmd)
+	if !ok {
+		return strings.TrimSpace(cmd)
+	}
+	if slices.Contains(interpreters, w) {
+		if next, _, _, ok := nextWord(rest); ok && next != "" {
+			return w + " " + next
+		}
+	}
+	return w
+}
+
+// nextWord returns the first word of a shell command, the rest and the
+// quote char of the word, or 0. A word may be in single or double quotes.
+// ok is false for a quote that is not closed, a quote glued to other text,
+// and a quote inside an unquoted word.
+func nextWord(cmd string) (word, rest string, quote byte, ok bool) {
+	cmd = strings.TrimLeft(cmd, " \t\n")
+	if cmd != "" && (cmd[0] == '"' || cmd[0] == '\'') {
+		end := strings.IndexByte(cmd[1:], cmd[0])
+		if end < 0 {
+			return "", "", 0, false
+		}
+		rest = cmd[end+2:]
+		if rest != "" && !strings.ContainsRune(" \t\n", rune(rest[0])) {
+			return "", "", 0, false
+		}
+		return cmd[1 : end+1], rest, cmd[0], true
+	}
+	word = cmd
+	if i := strings.IndexAny(cmd, " \t\n"); i >= 0 {
+		word, rest = cmd[:i], cmd[i:]
+	}
+	if strings.ContainsAny(word, `"'`) {
+		return "", "", 0, false
+	}
+	return word, rest, 0, true
+}
+
+// expandPath resolves ~, $HOME and ${HOME} at the start of a word, as the
+// shell does. The shell does not expand ~ inside quotes, and does not
+// expand $HOME inside single quotes. It returns false for a word that is
+// not an absolute path after that.
+func expandPath(w string, quote byte, home string) (string, bool) {
+	for _, pre := range []string{"~", "${HOME}", "$HOME"} {
+		if rest, ok := strings.CutPrefix(w, pre); ok && (rest == "" || rest[0] == '/') {
+			if quote != 0 && pre == "~" || quote == '\'' {
+				return "", false
+			}
+			w = home + rest
+			break
+		}
+	}
+	if !strings.HasPrefix(w, "/") || strings.ContainsAny(w, "$`") {
+		return "", false
+	}
+	return filepath.Clean(w), true
 }

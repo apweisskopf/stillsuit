@@ -51,7 +51,7 @@ The file is read strictly. These are errors, and the message names the file:
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, token, image, proxy, container), running as root, config or home dir error |
+| 1 | startup failed (preflight, token, image, proxy, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON |
 | 2 | bad arguments, `--bare`, or a refused project dir (list below) |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |

@@ -62,12 +62,12 @@ Rules:
 | `internal/image` `TestEnsureAndTrust` | about 2 min | first build, second run reuses it, curl trusts a leaf, git has no certificate error, `gh`, `aws` and `claude` run, the wrapper refuses without its variable, `DISABLE_AUTOUPDATER=1` |
 | `internal/image` `TestProxyCATrust` | about 75 s | both CAs are in the store, curl trusts a leaf from the test proxy CA |
 | `internal/container` | about 75 s | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is writable, the exit code passes through, the container is gone, a missing image gives a podman error |
-| `internal/claudedir` `TestMountsInContainer` | short | host memory and other projects are hidden, `settings.json` is read-only, transcripts reach the host |
+| `internal/claudedir` `TestMountsInContainer` | short | host memory and other projects are hidden, `settings.json` is a replaceable copy, status line files are read-only, transcripts reach the host |
 | `internal/claudedir` `TestClaudeStartsWithoutPrompts` | short | no welcome screen, no trust dialog, auto mode on. Skipped without `STILLSUIT_TEST_CLAUDE_TOKEN` |
 | `internal/awscreds` `TestRealProfile` | short | `aws sts get-caller-identity` works with only the written files. Skipped without `STILLSUIT_TEST_AWS_PROFILE` |
 | `internal/app` `TestSessionIntegration` | about 90 s | a full session with a fake Claude token and the fake GitHub. See below |
 
-`TestSessionIntegration` checks in the container: `git ls-remote` of the fake repo, `gh api user`, `git push` fails with the proxy 403, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` is not writable, and a file in the project dir belongs to the developer. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
+`TestSessionIntegration` checks in the container: `git ls-remote` of the fake repo, `gh api user`, `git push` fails with the proxy 403, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir belongs to the developer. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
 
 Optional variables:
 
@@ -84,7 +84,7 @@ It prints one PASS, FAIL or SKIP line per check and exits 1 on any FAIL. The onl
 - `env`, `~/.aws` and `~/.claude.json` hold no `gho_`, `ghp_`, `ghs_`, `ghu_`, `ghr_` or `github_pat_` string
 - no `~/.aws/sso` and no `sso_` keys under `~/.aws`
 - `aws sts get-caller-identity --profile <p>` works for each profile, and `aws configure list-profiles` lists exactly those. Skipped without `E2E_AWS_PROFILES`.
-- appending to `~/.claude/settings.json` and `~/.aws/credentials` fails. Each is skipped if the file does not exist.
+- replacing `~/.claude/settings.json` by rename works, and appending to `~/.aws/credentials` fails. Each is skipped if the file does not exist.
 - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` is set, and the managed settings have `autoMemoryEnabled: false` and `permissions.defaultMode: auto`
 
 The script does not contact GitHub.

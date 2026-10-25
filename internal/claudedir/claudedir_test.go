@@ -50,70 +50,428 @@ func TestClaudeJSON(t *testing.T) {
 }
 
 func TestManagedSettings(t *testing.T) {
-	for _, disable := range []bool{false, true} {
-		b, err := managedSettings(disable)
-		if err != nil {
+	b, err := managedSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"permissions":       map[string]any{"defaultMode": "auto"},
+		"env":               map[string]any{"DISABLE_AUTOUPDATER": "1"},
+		"autoMemoryEnabled": false,
+	}
+	if !jsonEqual(got, want) {
+		t.Errorf("got %s", b)
+	}
+}
+
+func TestProcessSettings(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(filepath.Join(claudeDir, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"status.sh", "bin/hook.sh", "dir name.sh"} {
+		if err := os.WriteFile(filepath.Join(claudeDir, f), []byte("#!/bin/sh\n"), 0o700); err != nil {
 			t.Fatal(err)
+		}
+	}
+	// A file outside ~/.claude, a denied file, and links to both.
+	outside := filepath.Join(home, "outside.sh")
+	if err := os.WriteFile(outside, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(claudeDir, ".credentials.json"), filepath.Join(claudeDir, "hard.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(claudeDir, "link-out.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(claudeDir, ".credentials.json"), filepath.Join(claudeDir, "link-cred.sh")); err != nil {
+		t.Fatal(err)
+	}
+	hook := func(event, cmd string) string {
+		return `{"hooks":{"` + event + `":[{"matcher":"","hooks":[{"type":"command","command":"` + cmd + `"}]}]}}`
+	}
+	status := func(cmd string) string {
+		return `{"statusLine":{"type":"command","command":"` + cmd + `"}}`
+	}
+	tests := []struct {
+		name     string
+		settings string
+		kept     bool     // the command stays in the copy
+		mounts   []string // paths under ~/.claude, in order
+	}{
+		{"status line tilde", status("~/.claude/status.sh"), true, []string{"status.sh"}},
+		{"status line HOME", status("$HOME/.claude/status.sh --x"), true, []string{"status.sh"}},
+		{"status line braced HOME", status("${HOME}/.claude/status.sh"), true, []string{"status.sh"}},
+		{"status line absolute", status(home + "/.claude/status.sh"), true, []string{"status.sh"}},
+		{"status line quoted", status(`\"$HOME/.claude/dir name.sh\" x`), true, []string{"dir name.sh"}},
+		{"status line pipe", status("~/.claude/status.sh | tee x"), true, []string{"status.sh"}},
+		{"hook in subdir", hook("Stop", "~/.claude/bin/hook.sh"), true, []string{"bin/hook.sh"}},
+		{"status line tool by name", status("echo hi"), false, nil},
+		{"status line via bash", status("bash ~/.claude/status.sh"), true, []string{"status.sh"}},
+		{"status line via sh and HOME", status(`sh \"${HOME}/.claude/status.sh\" --x`), true, []string{"status.sh"}},
+		{"status line via sh and absolute", status("sh " + home + "/.claude/status.sh"), true, []string{"status.sh"}},
+		{"interpreter with option first", status("bash -c ~/.claude/status.sh"), false, nil},
+		{"interpreter with outside file", status("bash ~/bin/status.sh"), false, nil},
+		{"interpreter alone", status("bash"), false, nil},
+		{"other interpreter", status("node ~/.claude/status.sh"), false, nil},
+		{"python3 is not in the image", status("python3 ~/.claude/status.sh"), false, nil},
+		{"zsh is not in the image", status("zsh ~/.claude/status.sh"), false, nil},
+		{"hard link to denied file", status("~/.claude/hard.sh"), false, nil},
+		{"hard link to denied file with bash", status("bash ~/.claude/hard.sh"), false, nil},
+		{"status line missing file", status("~/.claude/nope.sh"), false, nil},
+		{"status line outside claude dir", status("~/bin/status.sh"), false, nil},
+		{"status line escapes claude dir", status("~/.claude/../bin/x"), false, nil},
+		{"status line other home", status("/home/other/.claude/status.sh"), false, nil},
+		{"status line directory", status("~/.claude/bin"), false, nil},
+		{"status line relative", status("status.sh"), false, nil},
+		{"hook tool by name", hook("Stop", "osascript -e done"), false, nil},
+		{"hook absolute outside", hook("PreToolUse", "/opt/tool/check"), false, nil},
+		{"hook redirect", hook("Stop", "echo x > /dev/null"), false, nil},
+		{"quoted tilde is not expanded", status(`\"~/.claude/status.sh\"`), false, nil},
+		{"single quoted HOME is not expanded", status(`'$HOME/.claude/status.sh'`), false, nil},
+		{"unterminated quote", status(`\"$HOME/.claude/status.sh`), false, nil},
+		{"quote glued to text", status(`\"$HOME/.claude/status.sh\"x`), false, nil},
+		{"quote inside word", status(`~/.claude/sta\"tus\".sh`), false, nil},
+		{"denied credentials", status("~/.claude/.credentials.json"), false, nil},
+		{"denied history", status("~/.claude/history.jsonl"), false, nil},
+		{"denied projects", status("~/.claude/projects/x/memory/MEMORY.md"), false, nil},
+		{"denied todos", status("~/.claude/todos/x"), false, nil},
+		{"denied shell snapshots", hook("Stop", "~/.claude/shell-snapshots/x.sh"), false, nil},
+		{"denied settings", status("~/.claude/settings.json"), false, nil},
+		{"denied settings local", status("~/.claude/settings.local.json"), false, nil},
+		{"denied claude json", status("~/.claude/.claude.json"), false, nil},
+		{"denied with bash", status("bash ~/.claude/.credentials.json"), false, nil},
+		{"denied with sh", status("sh ~/.claude/projects/x"), false, nil},
+		{"denied through dotdot", status("~/.claude/bin/../.credentials.json"), false, nil},
+		{"link to outside", status("~/.claude/link-out.sh"), false, nil},
+		{"link to outside with sh", status("sh ~/.claude/link-out.sh"), false, nil},
+		{"link to denied file", status("~/.claude/link-cred.sh"), false, nil},
+		{"link to denied file with bash", status("bash ~/.claude/link-cred.sh"), false, nil},
+	}
+	for _, tt := range tests {
+		out, scripts, removed, err := processSettings([]byte(tt.settings), home)
+		if err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+			continue
 		}
 		var got map[string]any
-		if err := json.Unmarshal(b, &got); err != nil {
-			t.Fatal(err)
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Errorf("%s: output is not json: %v", tt.name, err)
+			continue
 		}
-		want := map[string]any{
-			"permissions":       map[string]any{"defaultMode": "auto"},
-			"env":               map[string]any{"DISABLE_AUTOUPDATER": "1"},
-			"autoMemoryEnabled": false,
+		if len(got) == 0 != !tt.kept {
+			t.Errorf("%s: kept=%v, output %s", tt.name, !(len(got) == 0), out)
 		}
-		if disable {
-			want["disableAllHooks"] = true
+		if tt.kept && len(removed) != 0 || !tt.kept && len(removed) != 1 {
+			t.Errorf("%s: removed = %q", tt.name, removed)
 		}
-		if !jsonEqual(got, want) {
-			t.Errorf("disable=%v: got %s", disable, b)
+		var paths []string
+		for _, sc := range scripts {
+			rel, _ := filepath.Rel(claudeDir, sc.container)
+			paths = append(paths, rel)
+			if sc.host != sc.container && !strings.HasSuffix(sc.host, rel) {
+				t.Errorf("%s: host %s, container %s", tt.name, sc.host, sc.container)
+			}
+		}
+		if strings.Join(paths, ",") != strings.Join(tt.mounts, ",") {
+			t.Errorf("%s: scripts %v, want %v", tt.name, paths, tt.mounts)
 		}
 	}
 }
 
-func TestHooksNeedDisabling(t *testing.T) {
-	home := "/home/dev"
-	tests := []struct {
-		name     string
-		settings string
-		want     bool
-	}{
-		{"no file", "", false},
-		{"no hooks", `{"permissions":{"allow":[]}}`, false},
-		{"hook without path", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done > \"$CLAUDE_ENV_FILE\""}]}]}}`, false},
-		{"hook with home var", `{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"bash $HOME/bin/x.sh"}]}]}}`, true},
-		{"hook with absolute path", `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/opt/tool/check"}]}]}}`, true},
-		{"status line with tilde", `{"statusLine":{"type":"command","command":"~/.claude/status.sh"}}`, true},
-		{"status line with braced home", `{"statusLine":{"type":"command","command":"bash \"${HOME}/s.sh\""}}`, true},
-		{"status line with literal home", `{"statusLine":{"type":"command","command":"bash x/home/dev/s.sh"}}`, true},
-		{"status line without path", `{"statusLine":{"type":"command","command":"echo hi"}}`, false},
-		{"file suggestion", `{"fileSuggestion":{"type":"command","command":"/usr/local/bin/fd"}}`, true},
-		{"broken json", `{"hooks":`, true},
-		{"dev null redirect", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo x > /dev/null 2>&1"}]}]}}`, false},
-		{"dev stderr", `{"statusLine":{"type":"command","command":"echo hi >/dev/stderr"}}`, false},
-		{"dev null and real path", `{"statusLine":{"type":"command","command":"cat /dev/null /opt/x"}}`, true},
-		{"home prefix of other dir", `{"statusLine":{"type":"command","command":"echo x/home/devops/y"}}`, false},
-		{"home at end", `{"statusLine":{"type":"command","command":"echo x/home/dev"}}`, true},
-		{"home before quote", `{"statusLine":{"type":"command","command":"echo 'x/home/dev'"}}`, true},
-		{"apiKeyHelper path is not checked", `{"apiKeyHelper":"/usr/local/bin/key"}`, false},
-		{"apiKeyHelper no path", `{"apiKeyHelper":"mykey"}`, false},
-		{"awsAuthRefresh path is not checked", `{"awsAuthRefresh":"~/bin/login"}`, false},
-		{"awsCredentialExport path is not checked", `{"awsCredentialExport":"bash $HOME/c.sh"}`, false},
-		{"otelHeadersHelper path is not checked", `{"otelHeadersHelper":"/opt/h"}`, false},
-		{"tool by name is not detected", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"osascript -e done"}]}]}}`, false},
+func TestProcessSettingsKeepsUnknownKeys(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		p := filepath.Join(t.TempDir(), "settings.json")
-		if tt.settings != "" {
-			if err := os.WriteFile(p, []byte(tt.settings), 0o600); err != nil {
-				t.Fatal(err)
+	if err := os.WriteFile(filepath.Join(claudeDir, "ok.sh"), []byte("x\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	in := `{
+  "model": "opus",
+  "future": {"a": [1, 2.50, null], "b": "<&>"},
+  "statusLine": {"type": "command", "command": "tool --x", "padding": 2},
+  "fileSuggestion": {"type": "command", "command": "~/.claude/ok.sh"},
+  "hooks": {
+    "Stop": [
+      {"matcher": "m<&>x",
+       "hooks": [{"type": "command", "command": "~/.claude/ok.sh", "timeout": 5},
+                 {"type": "command", "command": "notify-send done"},
+                 {"type": "prompt", "prompt": "check <&>"}],
+       "extra": true}
+    ],
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "other"}]}
+    ]
+  }
+}`
+	out, scripts, removed, err := processSettings([]byte(in), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "model": "opus",
+  "future": {"a": [1, 2.50, null], "b": "<&>"},
+  "fileSuggestion": {"type": "command", "command": "~/.claude/ok.sh"},
+  "hooks": {
+    "Stop": [
+      {"matcher": "m<&>x",
+       "hooks": [{"type": "command", "command": "~/.claude/ok.sh", "timeout": 5},
+                 {"type": "prompt", "prompt": "check <&>"}],
+       "extra": true}
+    ]
+  }
+}`
+	var g, w map[string]any
+	if err := json.Unmarshal(out, &g); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatal(err)
+	}
+	if !jsonEqual(g, w) {
+		t.Errorf("got %s", out)
+	}
+	// HTML characters stay as they are, also inside the hooks.
+	if !strings.Contains(string(out), "2.50") || !strings.Contains(string(out), `"b": "<&>"`) ||
+		!strings.Contains(string(out), "m<&>x") || !strings.Contains(string(out), "check <&>") {
+		t.Errorf("values were rewritten: %s", out)
+	}
+	if len(scripts) != 1 {
+		t.Errorf("scripts = %+v", scripts)
+	}
+	if len(removed) != 3 {
+		t.Errorf("removed = %q", removed)
+	}
+	for _, r := range removed {
+		if !strings.Contains(r, "not a file under ~/.claude") {
+			t.Errorf("no reason in %q", r)
+		}
+	}
+}
+
+// TestProcessSettingsDenied creates every denied file under its real name,
+// also in other cases, so the removal can only come from the deny list. It
+// checks the reason of the removal.
+func TestProcessSettingsDenied(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	write := func(rel string) {
+		p := filepath.Join(claudeDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func(cmd string) string {
+		return `{"statusLine":{"type":"command","command":"` + cmd + `"}}`
+	}
+	// Each name is a real file. The upper case ones differ from the deny
+	// list in case only. A case-sensitive host has both kinds as
+	// different files.
+	files := []string{
+		".credentials.json", "history.jsonl", "projects/x/memory/MEMORY.md", "todos/x",
+		"shell-snapshots/x.sh", "ide/x", "file-history/x", "session-env/x", "debug/x",
+		".claude.json", "settings.json", "settings.local.json", "settings-extra.json",
+		"Projects/y", ".Credentials.JSON", "HISTORY.jsonl", "Settings.Local.JSON",
+		"IDE/y", "Debug/y", "File-History/y", "Session-Env/y", "TODOS/y", "Shell-Snapshots/y.sh",
+		".CLAUDE.json", "SETTINGS.json",
+	}
+	for _, f := range files {
+		write(f)
+	}
+	// Hard links to denied files, also to one in other case.
+	for link, target := range map[string]string{
+		"hard1.sh": ".credentials.json", "hard2.sh": "Settings.Local.JSON", "hard3.sh": "history.jsonl",
+	} {
+		if err := os.Link(filepath.Join(claudeDir, target), filepath.Join(claudeDir, link)); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, link)
+	}
+	// A file that is allowed.
+	write("bin/ok.sh")
+
+	for _, f := range files {
+		for _, prefix := range []string{"", "bash ", "sh "} {
+			cmd := prefix + "~/.claude/" + f
+			_, scripts, removed, err := processSettings([]byte(status(cmd)), home)
+			if err != nil {
+				t.Errorf("%s: %v", cmd, err)
+				continue
+			}
+			if len(scripts) != 0 || len(removed) != 1 || !strings.Contains(removed[0], "never mounted") {
+				t.Errorf("%s: scripts %+v, removed %q", cmd, scripts, removed)
 			}
 		}
-		if got, _ := hooksNeedDisabling(p, home); got != tt.want {
-			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+	}
+	_, scripts, removed, err := processSettings([]byte(status("~/.claude/bin/ok.sh")), home)
+	if err != nil || len(scripts) != 1 || len(removed) != 0 {
+		t.Errorf("ok.sh: scripts %+v, removed %q, err %v", scripts, removed, err)
+	}
+}
+
+func TestSymlinkLoop(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(claudeDir, "b"), filepath.Join(claudeDir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(claudeDir, "a"), filepath.Join(claudeDir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	in := `{"statusLine":{"type":"command","command":"~/.claude/a"}}`
+	_, scripts, removed, err := processSettings([]byte(in), home)
+	if err != nil || len(scripts) != 0 || len(removed) != 1 || !strings.Contains(removed[0], "cannot be resolved") {
+		t.Errorf("scripts %+v, removed %q, err %v", scripts, removed, err)
+	}
+}
+
+func TestHasDirPrefixFold(t *testing.T) {
+	tests := []struct {
+		path, dir string
+		want      bool
+	}{
+		{"/h/.claude/skills/a.sh", "/h/.claude/skills", true},
+		{"/h/.claude/Skills/a.sh", "/h/.claude/skills", true},
+		{"/h/.claude/SKILLS", "/h/.claude/skills", true},
+		{"/h/.claude/skills2/a.sh", "/h/.claude/skills", false},
+		{"/h/.claude", "/h/.claude/skills", false},
+		{"/h/.claude/agents/a.sh", "/h/.claude/skills", false},
+	}
+	for _, tt := range tests {
+		if got := hasDirPrefixFold(tt.path, tt.dir); got != tt.want {
+			t.Errorf("hasDirPrefixFold(%q, %q) = %v, want %v", tt.path, tt.dir, got, tt.want)
 		}
+	}
+}
+
+func TestProcessSettingsMountedDir(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	for _, d := range []string{"skills", "bin"} {
+		if err := os.MkdirAll(filepath.Join(claudeDir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"skills/a.sh", "bin/b.sh"} {
+		if err := os.WriteFile(filepath.Join(claudeDir, f), []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A link inside skills/ to a file that is in ~/.claude but not in skills/.
+	if err := os.Symlink(filepath.Join(claudeDir, "bin", "b.sh"), filepath.Join(claudeDir, "skills", "link.sh")); err != nil {
+		t.Fatal(err)
+	}
+	status := func(cmd string) string {
+		return `{"statusLine":{"type":"command","command":"` + cmd + `"}}`
+	}
+
+	// A script in a mounted dir needs no mount of its own.
+	_, scripts, removed, err := processSettings([]byte(status("~/.claude/skills/a.sh")), home)
+	if err != nil || len(removed) != 0 || len(scripts) != 1 || !scripts[0].mounted {
+		t.Errorf("skills/a.sh: scripts %+v, removed %q, err %v", scripts, removed, err)
+	}
+	// A script elsewhere does.
+	_, scripts, removed, err = processSettings([]byte(status("~/.claude/bin/b.sh")), home)
+	if err != nil || len(removed) != 0 || len(scripts) != 1 || scripts[0].mounted {
+		t.Errorf("bin/b.sh: scripts %+v, removed %q, err %v", scripts, removed, err)
+	}
+	// A link out of a mounted dir would be dead there.
+	for _, cmd := range []string{"~/.claude/skills/link.sh", "bash ~/.claude/skills/link.sh"} {
+		_, scripts, removed, err = processSettings([]byte(status(cmd)), home)
+		if err != nil || len(removed) != 1 || len(scripts) != 0 {
+			t.Errorf("%s: scripts %+v, removed %q, err %v", cmd, scripts, removed, err)
+		}
+	}
+}
+
+func TestProcessSettingsEmptyFile(t *testing.T) {
+	for _, in := range []string{"", " \n\t"} {
+		out, scripts, removed, err := processSettings([]byte(in), "/home/dev")
+		var got map[string]any
+		if err != nil || json.Unmarshal(out, &got) != nil || len(got) != 0 || len(scripts) != 0 || len(removed) != 0 {
+			t.Errorf("%q: out %q, err %v", in, out, err)
+		}
+	}
+}
+
+func TestProcessSettingsMessageNamesInterpreter(t *testing.T) {
+	in := `{"statusLine":{"type":"command","command":"bash /opt/x.sh --flag"}}`
+	_, _, removed, err := processSettings([]byte(in), "/home/dev")
+	if err != nil || len(removed) != 1 || !strings.Contains(removed[0], `"bash /opt/x.sh"`) {
+		t.Errorf("removed %q, err %v", removed, err)
+	}
+}
+
+func TestProcessSettingsInvalidJSON(t *testing.T) {
+	for _, in := range []string{`{"hooks":`, `[]`, `null`} {
+		if _, _, _, err := processSettings([]byte(in), "/home/dev"); err == nil {
+			t.Errorf("%q: no error", in)
+		}
+	}
+}
+
+func TestProcessSettingsOddStructure(t *testing.T) {
+	for _, in := range []string{
+		`{"hooks":[]}`,
+		`{"statusLine":"x"}`,
+		`{"hooks":{"Stop":"x"}}`,
+		`{"hooks":{"Stop":[]}}`,
+		`{"hooks":{"Stop":[{"hooks":[]}]}}`,
+		`{"hooks":{"Stop":[{"hooks":null}]}}`,
+		`{"hooks":{"Stop":[{"matcher":"x"}]}}`,
+		`{"hooks":{"Stop":[{"hooks":["x"]}]}}`,
+		`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":5}]}]}}`,
+	} {
+		out, _, removed, err := processSettings([]byte(in), "/home/dev")
+		if err != nil {
+			t.Errorf("%s: %v", in, err)
+			continue
+		}
+		if len(removed) != 1 {
+			t.Errorf("%s: removed = %q", in, removed)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(out, &got); err != nil || len(got) != 0 {
+			t.Errorf("%s: output %s", in, out)
+		}
+	}
+	// The rest of the file stays.
+	in := `{"model":"x","hooks":{"Stop":[{"matcher":"x"}],"Start":[{"hooks":[{"type":"prompt"}]}]}}`
+	out, _, removed, err := processSettings([]byte(in), "/home/dev")
+	if err != nil || len(removed) != 1 || !strings.Contains(string(out), `"Start"`) || !strings.Contains(string(out), `"model"`) {
+		t.Errorf("got %s, removed %q, err %v", out, removed, err)
+	}
+}
+
+func TestProcessSettingsEmptyHooksDropped(t *testing.T) {
+	in := `{"model":"x","hooks":{"Stop":[{"hooks":[{"type":"command","command":"tool"}]}]}}`
+	out, _, removed, err := processSettings([]byte(in), "/home/dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !jsonEqual(got, map[string]any{"model": "x"}) || len(removed) != 1 {
+		t.Errorf("got %s, removed %q", out, removed)
 	}
 }
 
@@ -125,8 +483,11 @@ func TestPrepare(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	settings := `{"statusLine":{"type":"command","command":"bash $HOME/.claude/s.sh"}}`
+	settings := `{"model":"opus","statusLine":{"type":"command","command":"$HOME/.claude/s.sh"}}`
 	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "s.sh"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// CLAUDE.md is a symlink, as with a dotfiles manager.
@@ -175,15 +536,15 @@ func TestPrepare(t *testing.T) {
 		host string
 		ro   bool
 	}{
-		claudeDir:                                 {filepath.Join(s.Dir, "claude"), false},
-		filepath.Join(home, ".claude.json"):       {filepath.Join(s.Dir, "claude.json"), false},
-		ManagedSettingsPath:                       {filepath.Join(s.Dir, "managed-settings.json"), true},
-		filepath.Join(claudeDir, "settings.json"): {filepath.Join(realHome, ".claude", "settings.json"), true},
-		filepath.Join(claudeDir, "plugins"):       {filepath.Join(realHome, ".claude", "plugins"), true},
-		filepath.Join(claudeDir, "skills"):        {filepath.Join(realHome, ".claude", "skills"), true},
-		filepath.Join(claudeDir, "CLAUDE.md"):     {filepath.Join(realHome, "dotfiles", "CLAUDE.md"), true},
-		projDir:                                   {filepath.Join(realHome, ".claude", "projects", ProjectDirName(s.ProjectPath)), false},
-		memDir:                                    {filepath.Join(s.Dir, "claude-memory"), false},
+		claudeDir:                             {filepath.Join(s.Dir, "claude"), false},
+		filepath.Join(home, ".claude.json"):   {filepath.Join(s.Dir, "claude.json"), false},
+		ManagedSettingsPath:                   {filepath.Join(s.Dir, "managed-settings.json"), true},
+		filepath.Join(claudeDir, "s.sh"):      {filepath.Join(realHome, ".claude", "s.sh"), true},
+		filepath.Join(claudeDir, "plugins"):   {filepath.Join(realHome, ".claude", "plugins"), true},
+		filepath.Join(claudeDir, "skills"):    {filepath.Join(realHome, ".claude", "skills"), true},
+		filepath.Join(claudeDir, "CLAUDE.md"): {filepath.Join(realHome, "dotfiles", "CLAUDE.md"), true},
+		projDir:                               {filepath.Join(realHome, ".claude", "projects", ProjectDirName(s.ProjectPath)), false},
+		memDir:                                {filepath.Join(s.Dir, "claude-memory"), false},
 	}
 	if len(c.Mounts) != len(want) {
 		t.Errorf("got %d mounts, want %d: %+v", len(c.Mounts), len(want), c.Mounts)
@@ -222,11 +583,18 @@ func TestPrepare(t *testing.T) {
 		t.Errorf("project %s not trusted: %+v", s.ProjectPath, cfg.Projects)
 	}
 
-	// The status line uses $HOME, so hooks are off.
+	// The status line script is supported, so the copy keeps the status
+	// line. The host file is not changed.
 	var managed map[string]any
 	readJSON(t, filepath.Join(s.Dir, "managed-settings.json"), &managed)
-	if managed["disableAllHooks"] != true {
-		t.Errorf("hooks not disabled: %+v", managed)
+	var cp map[string]any
+	// The copy sits inside the writable claude dir, not on its own mount.
+	readJSON(t, filepath.Join(s.Dir, "claude", "settings.json"), &cp)
+	if cp["model"] != "opus" || cp["statusLine"] == nil {
+		t.Errorf("settings copy: %+v", cp)
+	}
+	if b, _ := os.ReadFile(filepath.Join(claudeDir, "settings.json")); string(b) != settings {
+		t.Errorf("host settings.json changed: %s", b)
 	}
 	if managed["autoMemoryEnabled"] != false {
 		t.Errorf("auto memory not off: %+v", managed)
@@ -270,8 +638,11 @@ func TestPrepareHooksStayOn(t *testing.T) {
 	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	settings := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done > /dev/null"}]}]}}`
+	settings := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/.claude/done.sh > /dev/null"}]}]}}`
 	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "done.sh"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	errOut := captureStderr(t)
@@ -279,17 +650,12 @@ func TestPrepareHooksStayOn(t *testing.T) {
 	if _, err := Prepare(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
-	var managed map[string]any
-	readJSON(t, filepath.Join(s.Dir, "managed-settings.json"), &managed)
-	if _, ok := managed["disableAllHooks"]; ok {
-		t.Errorf("hooks disabled: %+v", managed)
-	}
 	if errOut.Len() != 0 {
 		t.Errorf("unexpected stderr: %q", errOut.String())
 	}
 }
 
-func TestPrepareHooksOffNotice(t *testing.T) {
+func TestPrepareRemovedNotice(t *testing.T) {
 	home := t.TempDir()
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
@@ -305,8 +671,33 @@ func TestPrepareHooksOffNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := errOut.String()
-	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "status line references a host path") {
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "removed status line") || !strings.Contains(got, "not a file under ~/.claude") {
 		t.Errorf("stderr = %q", got)
+	}
+	var cp map[string]any
+	readJSON(t, filepath.Join(s.Dir, "claude", "settings.json"), &cp)
+	if _, ok := cp["statusLine"]; ok {
+		t.Errorf("status line stayed in the copy: %+v", cp)
+	}
+}
+
+func TestPrepareUnparseableSettings(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := `{"hooks":`
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSession(t, home)
+	_, err := Prepare(context.Background(), s)
+	if err == nil {
+		t.Fatal("no error for invalid settings.json")
+	}
+	if !strings.Contains(err.Error(), filepath.Join(claudeDir, "settings.json")) {
+		t.Errorf("error does not name the file: %v", err)
 	}
 }
 
@@ -520,9 +911,10 @@ func TestPrepareCreatesMountTargets(t *testing.T) {
 		}
 		checked++
 	}
-	// plugins, skills, settings.json, CLAUDE.md and the project dir.
-	if checked != 5 {
-		t.Errorf("checked %d targets, want 5", checked)
+	// plugins, skills, CLAUDE.md and the project dir. settings.json is a
+	// copy in the claude dir and has no mount.
+	if checked != 4 {
+		t.Errorf("checked %d targets, want 4", checked)
 	}
 }
 

@@ -139,9 +139,10 @@ func setup(t *testing.T) *testHome {
 		}
 	}
 	files := map[string]string{
-		// A status line that only works on the host. Managed settings
-		// turn it off.
-		filepath.Join(claudeDir, "settings.json"):                   `{"statusLine":{"type":"command","command":"bash $HOME/no-such-script.sh"}}`,
+		// A status line script under ~/.claude stays. A hook that calls a
+		// host tool is removed from the settings copy.
+		filepath.Join(claudeDir, "settings.json"):                   `{"model":"opus","statusLine":{"type":"command","command":"$HOME/.claude/status.sh"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"no-such-host-tool"}]}]}}`,
+		filepath.Join(claudeDir, "status.sh"):                       "#!/bin/sh\necho status-ok\n",
 		filepath.Join(memDir, "MEMORY.md"):                          "host memory\n",
 		filepath.Join(claudeDir, "projects", "-other-project", "x"): "other\n",
 	}
@@ -199,7 +200,10 @@ func TestMountsInContainer(t *testing.T) {
 fail() { echo "FAIL: $*"; }
 test -e "$P/memory/MEMORY.md" && fail "host memory visible"
 test -e "$C/projects/-other-project" && fail "other project visible"
-touch "$C/settings.json" 2>/dev/null && fail "settings.json writable"
+echo '{"model":"x"}' > "$C/settings.json.tmp" && mv "$C/settings.json.tmp" "$C/settings.json" || fail "rename over settings.json fails"
+grep -q status.sh "$C/settings.json" && fail "settings.json copy not replaced"
+touch "$C/status.sh" 2>/dev/null && fail "status.sh writable"
+test "$(sh "$C/status.sh")" = status-ok || fail "status.sh not runnable"
 grep -q defaultMode /etc/claude-code/managed-settings.json || fail "managed settings not readable"
 echo t > "$P/t.jsonl" || fail "project dir not writable"
 echo m > "$P/memory/m.md" || fail "memory dir not writable"
@@ -215,6 +219,9 @@ echo done
 	}
 	if strings.Contains(string(out), "FAIL") || !strings.Contains(string(out), "done") {
 		t.Error("container checks failed")
+	}
+	if b, _ := os.ReadFile(filepath.Join(claudeDir, "settings.json")); !strings.Contains(string(b), "status.sh") {
+		t.Errorf("host settings.json changed: %q", b)
 	}
 	if _, err := os.Stat(filepath.Join(projDir, "t.jsonl")); err != nil {
 		t.Errorf("transcript write not on host: %v", err)

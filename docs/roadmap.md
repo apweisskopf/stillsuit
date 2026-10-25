@@ -9,7 +9,6 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - Remove old `stillsuit:*` image tags after a rebuild.
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.
-- Make a status line script inside `~/.claude` work in the container. It needs the same path and the tools it calls in the image.
 
 ## Later
 
@@ -27,7 +26,6 @@ AWS:
 
 Claude dir:
 
-- scan `settings.json` for hook and status line scripts and mount them read-only
 - split `CLAUDE.md` into sections for the host and for the sandbox
 - a separate transcript store for the sandbox, if sharing turns out too risky
 - hide the long auto mode intro, for example with `skipAutoPermissionPrompt` (not tried)

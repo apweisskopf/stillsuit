@@ -34,14 +34,15 @@ The path does not exist in the image. `HOME` is an empty tmpfs (mode 0700, owned
 | session `claude/` | `~/.claude` | rw |
 | session `claude.json` | `~/.claude.json` | rw |
 | session `managed-settings.json` | `/etc/claude-code/managed-settings.json` | ro |
-| `~/.claude/settings.json`, `plugins/`, `skills/`, `agents/`, `commands/`, `CLAUDE.md` | same path | ro, each only if it exists |
+| `~/.claude/plugins/`, `skills/`, `agents/`, `commands/`, `CLAUDE.md` | same path | ro, each only if it exists |
+| status line and hook files under `~/.claude`, see [Settings copy](#settings-copy) | same path | ro |
 | `~/.claude/projects/<this project>/` | same path | rw |
 | session `claude-memory/` (empty) | `~/.claude/projects/<this project>/memory/` | rw |
 
 Rules:
 
-- Nothing else is mounted. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh` or `~/.ssh`.
-- Parent mounts come before the mounts nested in them.
+- Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh` or `~/.ssh`.
+- Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
 - Symlinks of the top-level entries are resolved on the host. A symlink inside `skills/` and similar dirs that points outside `~/.claude` is dead in the container.
 - Mount targets inside the session `claude/` dir are created on the host by stillsuit, as the developer. If podman created them, they would belong to the subuid of container root and the session dir could not be deleted on Linux.
 - The `~/.claude/projects/<this project>/memory/` dir is created on the host if missing, so podman does not create the mount point.
@@ -52,7 +53,7 @@ Goal: the sandbox cannot change how `claude` behaves on the host.
 
 | Part | Risk if the sandbox writes it | Decision |
 | --- | --- | --- |
-| `settings.json` | hooks run code on the host | read-only |
+| `settings.json` | hooks run code on the host | a copy, the host file is never modified |
 | `plugins/`, `skills/`, `agents/`, `commands/` | scripts run on the host | read-only |
 | `CLAUDE.md` | steers host sessions | read-only |
 | `~/.claude.json` | MCP servers run commands on the host | generated per run |
@@ -60,7 +61,7 @@ Goal: the sandbox cannot change how `claude` behaves on the host.
 | `projects/<this project>/memory/` | injection into host sessions | hidden under an empty mount |
 | `projects/<other projects>/` | reading history of other repos | not mounted |
 
-The agent can read `settings.json` and the `plugins/` dir, so keep secrets out of them. Host specific parts of `CLAUDE.md`, for example shell aliases, may not apply in the container.
+The agent can read `settings.json` and the `plugins/` dir, so keep secrets out of them. Changes to the `settings.json` copy, for example a model change in Claude Code, end with the session. Host specific parts of `CLAUDE.md`, for example shell aliases, may not apply in the container.
 
 ### Project dir name
 
@@ -77,6 +78,30 @@ Without them the welcome screen and the trust dialog appear. The project key mus
 
 The file is a single-file mount and must be writable. Claude Code writes a temp file and renames it. The rename fails with `EBUSY` and Claude Code falls back to an in-place write, which works. The keys are undocumented, so check them again on a new Claude Code version.
 
+### Settings copy
+
+At session start stillsuit writes a copy of the host `settings.json` into the session `claude/` dir, which is mounted read-write at `~/.claude`. The copy has no mount of its own. The host file is never modified and the copy is deleted with the session. Without a host file there is no copy.
+
+A single file mount, of the host file or of a copy, would not work. Claude Code writes a temp file and renames it over `settings.json`, for example when the model changes. A rename cannot replace a mount point and fails with `EBUSY`, so Claude Code reports that `~/.claude/settings.json` can't be written. With the copy as a plain file in a mounted dir, the rename works.
+
+The copy is the host file with hooks and a status line removed that cannot run in the container:
+
+- The commands checked are `statusLine.command`, `fileSuggestion.command` and every hook entry of type `command`. Entries of other types stay.
+- A command is supported if its first word is a file under `~/.claude`, or if its first word is `bash` or `sh` and the next word is such a file. The image has no other interpreter. The word may be in quotes and may start with `~`, `$HOME`, `${HOME}` or the absolute home path. As in a shell, `~` is not expanded inside quotes and `$HOME` is not expanded inside single quotes. A quote that is not closed, or that touches other text, makes the command unsupported. The file must exist and must stay inside `~/.claude` after the path is cleaned. It must also resolve, after following symlinks, to a path inside the resolved `~/.claude`. A link to a file outside is unsupported. stillsuit mounts each such file read-only at the same path. The entry stays in the copy. A file that is inside a mounted dir such as `plugins/` needs no extra mount. If it is a link that leaves that dir, it is unsupported, because the link would be dead there.
+- These entries of `~/.claude` are never mounted as a script: `.credentials.json`, `history.jsonl`, `projects/`, `todos/`, `shell-snapshots/`, `ide/`, `file-history/`, `session-env/`, `debug/`, `.claude.json` and `settings*.json`. The names are compared without regard to case. This is checked on the cleaned path and on the path after symlinks. A hard link to one of these files is denied too. This covers the top-level files only, not files inside `projects/` and the other dirs. A command that names one is unsupported. This keeps the rule that nothing else is mounted.
+- Every other command is removed from the copy, for example `jq` or `node script.js`. An entry with an odd structure is removed the same way, for example a hook group without a `hooks` list, with an empty one, or an event with no groups. A hook group or event with no entries left is removed too.
+- stillsuit prints one stderr line per removed entry. It names the entry (status line, file suggestion command, or the event of the hook), the first word (and the next word after `bash` or `sh`) and the reason.
+- All other keys stay as they are. The key order and the formatting of the copy may differ.
+- An empty `settings.json`, or one with only white space, counts as `{}`.
+- If the file is not valid JSON, stillsuit refuses to start. It exits with code 1 and prints an error that names the file and the parse error.
+
+Only the file named by the first word, or by the word after `bash` or `sh`, is checked and mounted. The rest of the command line is not checked. A command such as `~/.claude/x.sh; other-tool` stays as it is and runs `other-tool` if the image has it. This is the same as for any command without a host path.
+
+Not handled:
+
+- scripts that call other scripts or tools. The files they need must exist in the container at the same path. Tools must be in the image.
+- commands that call a host tool by name. They are removed.
+
 ### Managed settings
 
 A managed settings file overrides entries of the host `settings.json` that fail in the container.
@@ -86,16 +111,12 @@ A managed settings file overrides entries of the host `settings.json` that fail 
 | `permissions.defaultMode` | `auto` |
 | `env.DISABLE_AUTOUPDATER` | `"1"`. This also turns off plugin marketplace auto-update |
 | `autoMemoryEnabled` | `false` |
-| `disableAllHooks` | `true`, only in the case below |
 
 Auto memory is off. Claude Code keys it on the git root, so hiding one `memory/` dir would miss subdirs and worktrees. The empty mount over `memory/` stays as a second layer.
 
-`disableAllHooks` is set when a hook command, the status line or the file suggestion command in the host `settings.json` references a host path. That means a word that starts with `/`, `~`, `$HOME` or `${HOME}`, or that contains the home path. Paths under `/dev/` do not count. A `settings.json` that does not parse also turns hooks off. stillsuit prints one stderr line when it does this. This also turns off the status line.
+Not handled:
 
-Not detected:
-
-- commands that call a host tool by name
-- the helper settings `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`. `disableAllHooks` does not stop them.
+- the helper settings `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`. stillsuit does not remove them.
 
 ## Environment
 

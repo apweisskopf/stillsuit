@@ -73,6 +73,7 @@ These are project decisions. Do not raise them again without new facts.
 | AWS credentials outlive the session until they expire and cannot be revoked early. | They expire with the permission set session duration. The developer picks a narrow profile. |
 | The `env` block of the host Claude `settings.json` also applies in the container. It can override variables that stillsuit sets and break it. | stillsuit does not warn. The agent can change its own env anyway, so pinning gains nothing. |
 | Symlinks inside `skills/`, `agents/`, `commands/` or `plugins/` that point outside `~/.claude` are dead in the container. | No warning. Mounting link targets can come later with an opt-in file list. |
+| A hook or status line file under `~/.claude` can be swapped for a link or another file between the check and the container start. | It needs write access to the host `~/.claude`, which already allows more direct harm. |
 | GraphQL queries can use up the developer's GitHub rate limit. | Rare. |
 | Session logs are mode 0600 and never rotated. | The log is on the developer's own machine. A retention rule can come later. |
 | Tunnels through an upstream proxy skip the loopback check, because the upstream proxy resolves the name. | Loopback IP literals and `localhost` never go through the upstream proxy. |

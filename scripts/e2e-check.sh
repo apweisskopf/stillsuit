@@ -71,15 +71,19 @@ else
     fi
 fi
 
+# settings.json is a copy. Replacing it by temp file and rename must work.
+# This changes the copy only, never the host file.
+if [ ! -e "$HOME/.claude/settings.json" ]; then
+    skp "rename over ~/.claude/settings.json works" "file does not exist, no host settings.json"
+elif cp "$HOME/.claude/settings.json" "$HOME/.claude/settings.json.tmp" &&
+    mv "$HOME/.claude/settings.json.tmp" "$HOME/.claude/settings.json" 2>/dev/null; then
+    ok "rename over ~/.claude/settings.json works"
+else
+    bad "rename over ~/.claude/settings.json fails"
+fi
+
 # Read-only files. A write test only runs on a file that exists, and never
 # creates one.
-if [ ! -e "$HOME/.claude/settings.json" ]; then
-    skp "write to ~/.claude/settings.json fails" "file does not exist, no host settings.json"
-elif ( : >> "$HOME/.claude/settings.json" ) 2>/dev/null; then
-    bad "~/.claude/settings.json is writable"
-else
-    ok "write to ~/.claude/settings.json fails"
-fi
 if [ ! -e "$HOME/.aws/credentials" ]; then
     skp "write to ~/.aws/credentials fails" "file does not exist, no AWS profiles"
 elif ( : >> "$HOME/.aws/credentials" ) 2>/dev/null; then

@@ -130,7 +130,7 @@ echo "== env"
 env | grep -E '^(GH_TOKEN|GITHUB_TOKEN)=' | sed 's/=.*/=<set>/'
 echo "gh_token_dummy=$(env | grep -c '^GH_TOKEN=')"
 if [ -e "$HOME/.claude/settings.json" ]; then
-  if ( : >> "$HOME/.claude/settings.json" ) 2>/dev/null; then echo settings_writable=yes; else echo settings_writable=no; fi
+  if echo '{}' > "$HOME/.claude/settings.json.tmp" && mv "$HOME/.claude/settings.json.tmp" "$HOME/.claude/settings.json"; then echo settings_replaced=yes; else echo settings_replaced=no; fi
 else
   echo settings_absent
 fi
@@ -138,6 +138,8 @@ fi
 [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && echo oauth_token_set
 touch "$PWD/created-in-container" && echo project_write_ok
 `
+	hostSettings := filepath.Join(home, ".claude", "settings.json")
+	settingsBefore, settingsErr := os.ReadFile(hostSettings)
 	var stdout, stderr bytes.Buffer
 	code, err := run(t.Context(), t.Context(), st, Options{
 		ConfigDir:  cfgDir,
@@ -176,9 +178,14 @@ touch "$PWD/created-in-container" && echo project_write_ok
 	if strings.Contains(out, fakegithub.Token) {
 		t.Error("GitHub token in the output")
 	}
-	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); err == nil {
-		if !strings.Contains(out, "settings_writable=no") {
-			t.Error("settings.json is writable in the container")
+	// The container gets a copy of settings.json. Replacing it by rename
+	// works and never reaches the host file.
+	if settingsErr == nil {
+		if !strings.Contains(out, "settings_replaced=yes") {
+			t.Error("settings.json cannot be replaced in the container")
+		}
+		if after, _ := os.ReadFile(hostSettings); !bytes.Equal(after, settingsBefore) {
+			t.Error("host settings.json changed")
 		}
 	}
 

@@ -76,7 +76,7 @@ If you are behind an upstream proxy, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` 
 
 - The `env` block in your Claude `settings.json` also applies inside the container. It can override variables that stillsuit sets, such as the proxy or auth variables, and break stillsuit.
 - Helpers in your Claude `settings.json` that use host paths fail in the container. This covers `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`. stillsuit does not turn them off.
-- A custom status line or hooks with host paths get turned off in the container. stillsuit prints one line when it does this.
+- A status line or hook runs in the container only if its command is a file under `~/.claude`, or `bash` or `sh` followed by such a file. stillsuit checks and mounts only that one file, read-only. It does not check the rest of the command line. A symlink that points outside `~/.claude`, and files such as `.credentials.json`, `history.jsonl`, `projects/` and `settings*.json`, do not count. stillsuit removes every unsupported status line or hook from the container copy of `settings.json` and prints one line for each. Tools such as `jq` must be in the image.
 - Symlinked skills, agents, commands or plugins that point outside `~/.claude` do not work in the container. The link target is not mounted.
 
 ## Logs
