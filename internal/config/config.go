@@ -1,5 +1,5 @@
-// Package config reads the optional config file. A missing file means
-// defaults.
+// Package config reads the config file. A missing file at the default path
+// means defaults. A file given with --config must exist.
 package config
 
 import (
@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // Config holds user defaults. The file is JSON.
@@ -20,6 +22,41 @@ type Config struct {
 	// ProxyCAFile is a PEM file with extra CA certificates for the GitHub
 	// proxy's upstream TLS. Set it if an HTTP proxy on the way inspects TLS.
 	ProxyCAFile string `json:"proxy_ca_file"`
+	// GitHub is the ordered list of GitHub access rules. It is only parsed
+	// and checked here. The matching lives in the GitHub proxy.
+	GitHub []GitHubRule `json:"-"`
+	// HasGitHub is true when the file has a github section, even an empty
+	// list. A missing section and an empty list are both valid but are
+	// reported differently.
+	HasGitHub bool `json:"-"`
+}
+
+// GitHubRule is one entry of the github section.
+type GitHubRule struct {
+	// Match is "owner/repo". A "*" is a wildcard inside one name.
+	Match string
+	// Permissions is the permission set name, PermRead or PermWrite.
+	Permissions string
+}
+
+// Permission set names.
+const (
+	PermRead  = "read"
+	PermWrite = "write"
+)
+
+// file is the JSON shape of the config file. The github section is kept raw
+// so a missing section can be told apart from an empty list.
+type file struct {
+	AWSProfiles []string        `json:"aws_profiles"`
+	ProxyCAFile string          `json:"proxy_ca_file"`
+	GitHub      json.RawMessage `json:"github"`
+}
+
+// rawRule uses pointers so a missing key can be told apart from an empty one.
+type rawRule struct {
+	Match       *string `json:"match"`
+	Permissions *string `json:"permissions"`
 }
 
 // Dir returns ~/.config/stillsuit. The CA and the Claude token live here too.
@@ -36,27 +73,202 @@ func Path(dir string) string {
 	return filepath.Join(dir, "config.json")
 }
 
-// Load reads the config file. A missing file returns the defaults. Unknown
-// fields, empty or duplicate profiles and a relative proxy_ca_file are
-// errors. Errors name the file. A leading ~ in proxy_ca_file is expanded.
-func Load(path string) (Config, error) {
+// Load reads the config file. With required false, a missing file returns
+// the defaults. With required true, a missing or unreadable file is an
+// error. Unknown fields, empty or duplicate profiles, a relative
+// proxy_ca_file and a bad github rule are errors. Errors name the file. A
+// leading ~ in proxy_ca_file is expanded.
+func Load(path string, required bool) (Config, error) {
 	var c Config
 	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && !required {
 		return c, nil
 	}
 	if err != nil {
-		return c, err
+		// A PathError repeats the path, the prefix below already names it.
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return c, fmt.Errorf("config %s: %w", path, err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
+	var f file
+	if err := checkDupKeys(b); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	if err := decodeStrict(b, &f); err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	c.AWSProfiles = f.AWSProfiles
+	c.ProxyCAFile = f.ProxyCAFile
+	if f.GitHub != nil {
+		c.HasGitHub = true
+		rules, err := parseGitHub(f.GitHub)
+		if err != nil {
+			return Config{}, fmt.Errorf("config %s: %w", path, err)
+		}
+		c.GitHub = rules
 	}
 	if err := c.normalize(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
 	return c, nil
+}
+
+// ExpandPath turns a --config value into an absolute path. A leading ~/ is
+// the home dir. A relative path is relative to the current dir.
+func ExpandPath(p string) (string, error) {
+	if strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("--config %s: %w", p, err)
+		}
+		return filepath.Join(home, p[2:]), nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("--config %s: %w", p, err)
+	}
+	return abs, nil
+}
+
+func decodeStrict(b []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("extra data after the JSON value")
+	}
+	return nil
+}
+
+// foldKey folds a key the way encoding/json matches field names: each rune
+// becomes the smallest rune of its simple case folding orbit.
+func foldKey(k string) string {
+	var b strings.Builder
+	for _, r := range k {
+		for {
+			r2 := unicode.SimpleFold(r)
+			if r2 <= r {
+				r = r2
+				break
+			}
+			r = r2
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// checkDupKeys refuses a key that appears twice in one object, compared
+// without case. encoding/json would keep the last one and also matches
+// field names without case.
+func checkDupKeys(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	var walk func() error
+	walk = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				kt, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				k := foldKey(kt.(string))
+				if seen[k] {
+					return fmt.Errorf("duplicate key %q", kt)
+				}
+				seen[k] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		case json.Delim('['):
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+		return nil
+	}
+	return walk()
+}
+
+func parseGitHub(raw json.RawMessage) ([]GitHubRule, error) {
+	if string(raw) == "null" {
+		return nil, errors.New("github must be a list of rules, not null")
+	}
+	var list []json.RawMessage
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("github must be a list of rules: %w", err)
+	}
+	rules := make([]GitHubRule, 0, len(list))
+	for i, item := range list {
+		r, err := parseRule(item)
+		if err != nil {
+			return nil, fmt.Errorf("github rule %d: %w", i+1, err)
+		}
+		rules = append(rules, r)
+	}
+	return rules, nil
+}
+
+func parseRule(item json.RawMessage) (GitHubRule, error) {
+	var r rawRule
+	if string(item) == "null" {
+		return GitHubRule{}, errors.New("must be an object, not null")
+	}
+	if err := decodeStrict(item, &r); err != nil {
+		return GitHubRule{}, err
+	}
+	if r.Match == nil {
+		return GitHubRule{}, errors.New("missing match")
+	}
+	if r.Permissions == nil {
+		return GitHubRule{}, errors.New("missing permissions")
+	}
+	if err := checkMatch(*r.Match); err != nil {
+		return GitHubRule{}, err
+	}
+	switch *r.Permissions {
+	case PermRead, PermWrite:
+	default:
+		return GitHubRule{}, fmt.Errorf("unknown permissions %q, want %q or %q", *r.Permissions, PermRead, PermWrite)
+	}
+	return GitHubRule{Match: *r.Match, Permissions: *r.Permissions}, nil
+}
+
+// checkMatch accepts "owner/repo" with two non-empty parts made of letters,
+// digits, "-", "_", "." and "*".
+func checkMatch(m string) error {
+	owner, repo, ok := strings.Cut(m, "/")
+	if !ok || strings.Contains(repo, "/") {
+		return fmt.Errorf("match %q must be owner/repo", m)
+	}
+	if owner == "" || repo == "" {
+		return fmt.Errorf("match %q has an empty part", m)
+	}
+	for _, ch := range owner + repo {
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9':
+		case ch == '-' || ch == '_' || ch == '.' || ch == '*':
+		default:
+			return fmt.Errorf("match %q has the character %q, only letters, digits, -, _, . and * are allowed", m, ch)
+		}
+	}
+	return nil
 }
 
 func (c *Config) normalize() error {

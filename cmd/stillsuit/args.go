@@ -4,13 +4,17 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"stillsuit/internal/config"
 )
 
 // Args is the parsed command line.
 type Args struct {
 	AWSProfiles []string
-	Rebuild     bool
-	Help        bool
+	// Config is the --config value as given. Empty means the default path.
+	Config  string
+	Rebuild bool
+	Help    bool
 	// ClaudeArgs go to claude unchanged and in order.
 	ClaudeArgs []string
 }
@@ -45,6 +49,18 @@ func parseArgs(args []string) (Args, error) {
 				return a, err
 			}
 			a.AWSProfiles = append(a.AWSProfiles, args[i])
+		case arg == "--config":
+			if i+1 >= len(args) {
+				return a, errors.New("--config needs a value")
+			}
+			i++
+			if err := a.setConfig(args[i]); err != nil {
+				return a, err
+			}
+		case strings.HasPrefix(arg, "--config="):
+			if err := a.setConfig(strings.TrimPrefix(arg, "--config=")); err != nil {
+				return a, err
+			}
 		case strings.HasPrefix(arg, "--aws-profile="):
 			v := strings.TrimPrefix(arg, "--aws-profile=")
 			if err := checkProfile(v); err != nil {
@@ -66,6 +82,31 @@ func checkProfile(v string) error {
 	return nil
 }
 
+// setConfig refuses an empty value and a second --config.
+func (a *Args) setConfig(v string) error {
+	if v == "" {
+		return errors.New("--config needs a file path")
+	}
+	if a.Config != "" {
+		return errors.New("--config given twice")
+	}
+	a.Config = v
+	return nil
+}
+
+// loadConfig reads the file given with --config, or the default file in dir
+// when flag is empty. Only the default file may be missing.
+func loadConfig(dir, flag string) (config.Config, error) {
+	if flag == "" {
+		return config.Load(config.Path(dir), false)
+	}
+	path, err := config.ExpandPath(flag)
+	if err != nil {
+		return config.Config{}, err
+	}
+	return config.Load(path, true)
+}
+
 // resolveProfiles returns the profiles from the flags if there are any,
 // else the ones from the config.
 func resolveProfiles(cfg, flags []string) []string {
@@ -82,6 +123,8 @@ Runs Claude Code in a container for the current directory.
 Stillsuit flags:
   --aws-profile NAME  Give the session credentials for this AWS profile.
                       Repeat for more. Replaces aws_profiles from the config.
+  --config PATH       Read the config from this file instead of
+                      ~/.config/stillsuit/config.json. The file must exist.
   --rebuild           Rebuild the image.
   -h, --help          Show this text.
 

@@ -40,6 +40,7 @@ Rules:
 The file is read strictly. These are errors, and the message names the file:
 
 - unknown keys
+- a key that appears twice in one object, compared without case
 - an empty or duplicated profile name
 - a relative `proxy_ca_file` after `~/` expansion
 - a `github` rule with unknown keys, a missing `match` or `permissions`, or an unknown permission name

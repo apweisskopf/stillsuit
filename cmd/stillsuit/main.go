@@ -36,7 +36,7 @@ func run(argv []string) int {
 		fmt.Fprintln(os.Stderr, "stillsuit:", err)
 		return 1
 	}
-	cfg, err := config.Load(config.Path(dir))
+	cfg, err := loadConfig(dir, args.Config)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "stillsuit:", err)
 		return 1
