@@ -36,6 +36,16 @@ RUN curl -fsSL https://downloads.claude.ai/keys/claude-code.asc \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends claude-code \
     && rm -rf /var/lib/apt/lists/*
 
+# mise from the official apt repo. The agent uses it to install tools.
+RUN curl -fsSL https://mise.jdx.dev/gpg-key.pub \
+        -o /etc/apt/keyrings/mise-archive-keyring.asc \
+    && echo "deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.asc] https://mise.jdx.dev/deb stable main" \
+        > /etc/apt/sources.list.d/mise.list \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mise \
+    && install -D -m 0644 /dev/null /usr/lib/mise/.disable-self-update \
+    && rm -rf /var/lib/apt/lists/*
+
 # AWS CLI v2, installed under /usr/local.
 RUN case "$(uname -m)" in \
         x86_64) arch=x86_64 ;; \
@@ -52,6 +62,16 @@ RUN case "$(uname -m)" in \
 
 # Claude Code never updates itself. Use stillsuit --rebuild instead.
 ENV DISABLE_AUTOUPDATER=1
+
+# mise data (tools and shims) lives in a fixed dir, because HOME is a tmpfs
+# with a host-specific path. The dir is world-writable, so any run user can
+# install tools. It is lost when the container ends. The shims dir is on
+# PATH, so installed tools work without a login shell or `mise activate`.
+RUN install -d -m 0777 /opt/mise
+ENV MISE_DATA_DIR=/opt/mise
+# No "new version available" warnings. The image is rebuilt to update mise.
+ENV MISE_DISABLE_UPDATE_WARNING=1
+ENV PATH=/opt/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # gh wrapper. /usr/local/bin comes before /usr/bin in PATH.
 COPY gh-wrapper.sh /usr/local/bin/gh

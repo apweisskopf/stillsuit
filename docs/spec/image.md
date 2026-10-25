@@ -7,6 +7,7 @@ stillsuit builds its image locally from an embedded Containerfile. The first run
 - Base: `debian:bookworm-slim`. It works on arm64 and amd64.
 - Claude Code, from the official apt repo (stable channel). It is a native binary in `/usr/bin` and needs no Node.js.
 - git, gh, curl, ripgrep, jq, less, unzip and openssh-client. gh comes from the official GitHub CLI apt repo.
+- mise, from the official mise apt repo. The agent uses it to install tools. Its data dir is `/opt/mise` (`MISE_DATA_DIR`), mode 0777, so any run user can write to it. `HOME` is a tmpfs with a host-specific path, so it cannot hold a fixed `PATH` entry. `/opt/mise/shims` is first in `PATH`, so installed tools work without a login shell. Tools and shims are lost when the container ends. mise self-update is disabled by the empty marker file `/usr/lib/mise/.disable-self-update`. The image does not update tools by itself. `MISE_DISABLE_UPDATE_WARNING=1` hides new version warnings. mise connects directly and does not use the GitHub proxy. So it is not subject to the proxy rules and has anonymous GitHub rate limits.
 - AWS CLI v2 in `/usr/local`. The zip is picked by `uname -m` (x86_64 or aarch64).
 - The stillsuit CA certificate in the system trust store.
 - The upstream proxy CA in the system trust store, if `proxy_ca_file` is set.
