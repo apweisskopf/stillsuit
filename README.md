@@ -2,7 +2,7 @@
 
 Runs Claude Code in a container. The agent works with GitHub and AWS without holding your real credentials.
 
-- GitHub: the token stays on the host. A proxy adds it to read-only requests.
+- GitHub: the token stays on the host. A proxy adds it to requests that your config allows, read or write, per repo.
 - AWS: the agent gets short-lived role credentials for the profiles you choose.
 - Your Claude settings, hooks and plugins cannot be changed from inside the container.
 
@@ -37,7 +37,7 @@ On macOS, start `podman machine` first. The machine must share your home dir, wh
 ## Usage
 
 ```
-stillsuit [--aws-profile NAME]... [--rebuild] [claude args...]
+stillsuit [--aws-profile NAME]... [--config PATH] [--rebuild] [claude args...]
 ```
 
 Examples:
@@ -56,10 +56,14 @@ Every other argument goes to `claude` unchanged. A claude value that looks like 
 
 ## Config file
 
-`~/.config/stillsuit/config.json`. A missing file means defaults.
+`~/.config/stillsuit/config.json`. A missing file means defaults. `--config PATH` reads another file instead. That file must exist.
 
 ```json
 {
+  "github": [
+    { "match": "myorg/*", "permissions": "write" },
+    { "match": "*/*", "permissions": "read" }
+  ],
   "aws_profiles": ["dev-readonly"],
   "proxy_ca_file": "/path/to/extra-ca.pem"
 }
@@ -67,6 +71,7 @@ Every other argument goes to `claude` unchanged. A claude value that looks like 
 
 | Key | Meaning |
 | --- | --- |
+| `github` | Ordered list of rules. Each has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`). The first match wins. A repo with no match is denied. Without this key, all GitHub access is denied. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
 | `proxy_ca_file` | Absolute path, or starting with `~/`, to a PEM file with extra CA certificates. Set it if an upstream proxy inspects TLS. |
 

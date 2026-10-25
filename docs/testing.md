@@ -50,15 +50,15 @@ Rules:
 
 ### Integration
 
-`go test -tags integration ./...`. Needs podman. It builds the image, so it needs network access for the base image and the package repos. No test sends a request or a token to the real GitHub. The GitHub side is a fake (`internal/ghproxy/fakegithub`): a TLS server on the host that serves a local bare repo through `git http-backend`, `GET /user` and `POST /graphql`, and records every request. At the end of a test it checks that:
+`go test -tags integration ./...`. Needs podman. It builds the image, so it needs network access for the base image and the package repos. No test sends a request or a token to the real GitHub. The GitHub side is a fake (`internal/ghproxy/fakegithub`): a TLS server on the host that serves a local bare repo through `git http-backend` (upload-pack and, for write tests, receive-pack), `GET /user` and `POST /graphql`, and records every request. For write tests it also serves the release routes (create, update, generate-notes), `uploads.github.com` asset upload, and the node lookup and the allowed mutations on `POST /graphql`. At the end of a test it checks that:
 
 - the requests the proxy log shows as allowed and the requests the fake saw are the same
 - every request carried the fake token and not the client's dummy header
-- no receive-pack request reached the fake
+- with a read config, no receive-pack request and no write request reached the fake. With a write config, the write requests the fake saw are the ones the test sent.
 
 | Test | Time | What it checks |
 | --- | --- | --- |
-| `internal/ghproxy` git, curl, gh | short | git and gh on the host through the proxy, push denied |
+| `internal/ghproxy` git, curl, gh | short | git and gh on the host through the proxy. With a read config a push is denied. With a write config a push, a release with an asset and an allowed mutation reach the fake |
 | `internal/image` `TestEnsureAndTrust` | about 2 min | first build, second run reuses it, curl trusts a leaf, git has no certificate error, `gh`, `aws` and `claude` run, the wrapper refuses without its variable, `DISABLE_AUTOUPDATER=1` |
 | `internal/image` `TestProxyCATrust` | about 75 s | both CAs are in the store, curl trusts a leaf from the test proxy CA |
 | `internal/container` | about 75 s | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is writable, the exit code passes through, the container is gone, a missing image gives a podman error |
@@ -67,7 +67,7 @@ Rules:
 | `internal/awscreds` `TestRealProfile` | short | `aws sts get-caller-identity` works with only the written files. Skipped without `STILLSUIT_TEST_AWS_PROFILE` |
 | `internal/app` `TestSessionIntegration` | about 90 s | a full session with a fake Claude token and the fake GitHub. See below |
 
-`TestSessionIntegration` checks in the container: `git ls-remote` of the fake repo, `gh api user`, `git push` fails with the proxy 403, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir belongs to the developer. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
+`TestSessionIntegration` checks in the container: `git ls-remote` of the fake repo, `gh api user`, with a read config `git push` fails with the proxy 403 and with a write config it lands in the bare repo, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir belongs to the developer. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
 
 Optional variables:
 
@@ -91,7 +91,7 @@ The script does not contact GitHub.
 
 ### real-github-check
 
-`scripts/real-github-check.sh` checks the real `gh` and `git` read path against real GitHub and that writes are blocked. The developer runs it by hand in a session, from the project dir:
+`scripts/real-github-check.sh` checks the real `gh` and `git` read path against real GitHub and that writes are blocked. The developer runs it by hand from the project dir:
 
 ```
 STILLSUIT_REAL_GITHUB=1 mise run real-github-check
@@ -112,13 +112,25 @@ Read cases, each must succeed:
 - `gh issue list`
 - `gh api graphql --input <file>` with a read-only query
 
-Write cases must be denied by the proxy. They target the real repo, but each also fails at GitHub if the proxy let it through:
+The script runs from the host, not inside a session. It writes a temporary config with one rule for `REAL_GH_REPO` and starts a session for each mode with `stillsuit --config <temp file>`. Reads need a rule too, so the read cases above run with the `read` rule and again with the `write` rule. Each write case has its own pass condition. A GitHub 404 or 401 on a case that should be denied means the proxy let it through and is a FAIL.
 
-- `git push --dry-run` of a new branch ref `refs/heads/stillsuit-check-never-created`. A dry run never sends a pack.
-- GraphQL mutations through `gh api graphql` with fake node ids: `addComment`, `mergePullRequest`, `closePullRequest` and `createIssue`
-- a REST `POST` of a comment to `repos/<repo>/issues/999999999/comments`
+With a `read` rule:
 
-A write case passes only if the output has `denied by GitHub proxy`. A GitHub 404 or 401 means the proxy let it through and is a FAIL.
+| Case | Pass when the output has |
+| --- | --- |
+| `git push --dry-run` of a new branch `refs/heads/stillsuit-check-never-created` | `denied by GitHub proxy` and `needs permission write` |
+| `addComment`, `closePullRequest` and `createIssue` through `gh api graphql` with fake node ids | `denied by GitHub proxy` and `needs permission write, no rule grants write` |
+| a REST `POST` of a comment to `repos/<repo>/issues/999999999/comments` | `denied by GitHub proxy` and `no rule allows` |
+
+With a `write` rule:
+
+| Case | Pass when |
+| --- | --- |
+| `git push --dry-run` of the same branch | the command succeeds and the output has no `denied by GitHub proxy`. A dry run sends no `POST` and no pack, so nothing is written. |
+| a mutation with a fake node id | the output has `denied by GitHub proxy` and `could not tie the request to a repo` |
+| `mergePullRequest` through `gh api graphql` | the output has `denied by GitHub proxy` and `no rule allows` |
+| a REST `DELETE` on `repos/<repo>/issues/999999999/comments/1` | the output has `denied by GitHub proxy` and `is never allowed` |
+| a REST `POST` of a comment, as in the read case | the output has `denied by GitHub proxy` and `no rule allows` |
 
 Bypass case: with the proxy env unset, `curl https://api.github.com/user` gets 401. It sends no token.
 

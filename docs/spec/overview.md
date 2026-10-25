@@ -6,7 +6,7 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 
 ## Goals
 
-- GitHub: broad read-only access to every repo the host token can read
+- GitHub: access per repo, set in the config. `read` or `write` for each matching repo, nothing for the rest. No config means no access.
 - AWS: role credentials for chosen profiles
 - Claude Code: works with a regular Anthropic subscription
 - Works with and without an upstream proxy
@@ -51,7 +51,7 @@ Rule: nothing long-lived goes into the container, except the Claude token.
 
 | Requirement | GitHub | AWS | Claude |
 | --- | --- | --- | --- |
-| Narrow | no, reads every repo the token reads | as narrow as the chosen profile | inference only |
+| Narrow | partly. Git and REST are limited to the repos in the config. GraphQL queries and account-level reads are not tied to a repo. | as narrow as the chosen profile | inference only |
 | Short-lived | yes, no credential in the container | until the credentials expire (1 to 12 hours) | no, the token lives 1 year |
 | Not extractable | yes | no, readable and copyable | no, readable and copyable |
 | Universal | yes | yes | yes |
@@ -67,6 +67,9 @@ These are project decisions. Do not raise them again without new facts.
 | Shared transcripts. `projects/<this project>/` is mounted read-write. The agent can read every earlier host session of this project. Old transcripts may hold pasted secrets or env dumps. | Resume in both directions depends on it. |
 | Readable private data. The token cannot leak, but anything it can read can be read and sent out. | Network restrictions are out of scope for now. A narrowly scoped token limits the damage. Later: a network allowlist. |
 | Host loopback and instance metadata. The container reaches every service on the host loopback and, on cloud VMs, the metadata service. | This comes from gvproxy (macOS) and pasta (Linux). On Linux stillsuit maps the host loopback on purpose, see [container.md](container.md). The proxy tunnel itself refuses loopback targets. Binding the proxy to a non-loopback address is ruled out. |
+| GitHub `write` is only as safe as the server. The proxy narrows what the host token can do. It cannot inspect a push, so a force push or a workflow file in a push passes. Branch protection on the server is the real guard for the default branch. | Pushes cannot be checked for content or for non-fast-forward. Use branch protection and give `write` only to repos where that is acceptable. |
+| The agent can read repos that no `github` rule matches. Account-level REST reads (`/user`, `/search`, `/orgs`) and all GraphQL queries are not tied to a repo, so they are allowed whenever any `github` rule exists. | gh needs them for most commands. Later: allow only the queries gh sends, see [../roadmap.md](../roadmap.md). |
+| A repo rename can make a cached node-id lookup stale for the rest of the session. | The cache holds Repository and PullRequest ids only. A new session starts clean. |
 | Any process in the container can use the GitHub proxy. | The rules are the limit, not the choice of `git` and `gh`. The proxy password only keeps out host processes and other containers. |
 | Proxy URLs with a user name and password are passed into the container as they are. | Proxy credentials in the URL are a user choice. The README tells users to keep them out of the URL. |
 | The Claude token is an env var, so every child process of the agent inherits it. | It cannot be stripped. Revoke and replace instead, see [credentials.md](credentials.md). |
@@ -97,7 +100,6 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Bind the GitHub proxy to `0.0.0.0` or another non-loopback address | It would expose the proxy to the LAN. |
 | Reach the proxy through the bridge gateway IP or `--add-host ...:host-gateway` | Both fail on podman machine. |
 | Docker as a runtime | Podman is the only supported runtime. |
-| Allowlist of owners or repos for git and REST | Cheap, but GraphQL stays broad, so it only slows a determined leak. |
 | Mount `.git/hooks`, `.git/config`, `.claude/` and `.mcp.json` read-only | Blocks the worst paths but breaks git commands that write config. |
 | Refuse to start when the proxy URL holds a user name and password | Proxy credentials in the URL are a user choice. |
 | Pin or blank the host settings `env` in the managed settings | No security gain, the agent can change its own env anyway. |

@@ -63,5 +63,5 @@ Claude Code, gh, git, curl and the AWS CLI must all trust both CAs. Claude Code 
 - The private key never leaves the host. Only the public certificate is baked into the image.
 - If only one of the two files exists, stillsuit stops and says to delete both. A new CA changes the image tag, so the image is rebuilt.
 - A certificate that is not a CA, that does not match the key, or that expires within a day is refused.
-- Leaf certificates for `github.com` and `api.github.com` are ECDSA P-256 with the host as SAN, valid 24 hours, cached in memory per host and renewed in the last hour. They never outlive the CA.
+- Leaf certificates for `github.com`, `api.github.com` and `uploads.github.com` are ECDSA P-256 with the host as SAN, valid 24 hours, cached in memory per host and renewed in the last hour. They never outlive the CA.
 - No name constraints, see [overview.md](overview.md).

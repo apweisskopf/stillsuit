@@ -11,6 +11,8 @@
 
 GitHub has no way to narrow your own token. Nothing GitHub enforces meets all the requirements in [overview.md](overview.md). The only universal option is a proxy on the host that holds the token and enforces an allowlist. See [github-proxy.md](github-proxy.md).
 
+The host token is the same for every repo. The `github` section of the config decides which repos the proxy lets it reach, and whether with `read` or `write`, see [github-proxy.md](github-proxy.md#access-rules) and [cli.md](cli.md). The proxy only narrows what the token can do. It cannot grant more. Without a `github` section, the token is read at start but never sent.
+
 The container side:
 
 - No GitHub token is inside. The `gh` wrapper removes token variables and sets a dummy `GH_TOKEN`, see [image.md](image.md).

@@ -14,9 +14,12 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 
 GitHub:
 
-- writes, such as PR comments and pushes to own forks
-- per-repo and per-owner rules
-- for GraphQL, allow only the queries `gh` sends for PRs, issues and comments
+- REST writes for pull requests, issues and comments, so that direct API use works:
+  - `gh api` and scripts that create or edit PRs, issues and comments over REST
+  - review comment replies (`POST .../pulls/{n}/comments/{id}/replies`)
+  - API-created branches and tags (`POST .../git/refs`, body limited to `refs/heads/` and `refs/tags/`)
+- a more flexible rule model: custom permission sets and finer rules, for example per branch or per operation. The config shape already separates rules from permission sets.
+- for GraphQL, allow only the queries `gh` sends for PRs, issues and comments, and tie queries to a repo
 - other git hosting services, with the same pattern
 - git LFS, `raw.githubusercontent.com` for private repos and GitHub Enterprise hosts
 

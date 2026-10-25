@@ -85,7 +85,7 @@ stillsuit CA                          upstream proxy CA (optional)
   (public cert baked into the image)
 ```
 
-- The container trusts the stillsuit CA, so it accepts the proxy leaf for `github.com` and `api.github.com`.
+- The container trusts the stillsuit CA, so it accepts the proxy leaf for `github.com`, `api.github.com` and `uploads.github.com`.
 - The GitHub proxy trusts the host system store plus the upstream proxy CA when talking to GitHub.
 - The container trusts the upstream proxy CA too, for traffic that goes through an inspecting upstream proxy.
 - The CA private key never leaves the host.
@@ -110,6 +110,25 @@ container
 - GitHub entries are removed from `NO_PROXY` in the container, so git always uses the GitHub proxy.
 - Tunnels from the GitHub proxy go through the upstream proxy with their own `CONNECT`.
 - Without an upstream proxy, other traffic keeps its normal path.
+
+## Logging
+
+Design note for future work. This is not implemented. Today the GitHub proxy logs one line per request, see [github-proxy.md](spec/github-proxy.md).
+
+Intended direction:
+
+Four levels:
+
+| Level | Logs |
+| --- | --- |
+| `error` | proxy failures, such as upstream errors and token problems |
+| `warn` | denied requests, with the reason and the matching rule or missing permission |
+| `info` | allowed requests, one line each with method, host, path (no query) and the matching rule. This is the default level. |
+| `debug` | extra detail per request, for example rule trace, timings, upstream status, tunnel open and close, and header names |
+
+- Each level includes the levels above it.
+- The query can hold secrets, so it is never logged.
+- Token values never appear at any level. Debug logs header names only. The token and its Basic form stay scrubbed.
 
 ## Trust boundaries
 
@@ -142,7 +161,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | --- | --- |
 | `cmd/stillsuit` | entry point and argument parsing |
 | `internal/app` | start and stop order, preflight, project dir guard |
-| `internal/config` | optional config file |
+| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) |
 | `internal/session` | session dir, lock, log, sweep, shared types |
 | `internal/ghproxy` | GitHub proxy |
 | `internal/ghproxy/rules` | request rules, no I/O |
@@ -161,5 +180,7 @@ Import rules:
 - Packages that add to the container return a `session.Contribution`.
 - `internal/app` owns the start and stop order. `cmd/stillsuit` only calls it.
 - `internal/ghproxy` may import `internal/ca`.
+- `internal/ghproxy` imports `internal/config` for the rule list and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
+- `internal/ghproxy/rules` is pure. For a GraphQL mutation it returns "needs lookup" with the node id and type. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
 - `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.

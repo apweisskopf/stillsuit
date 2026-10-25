@@ -161,7 +161,7 @@ The container reaches the host loopback through `host.containers.internal`. The 
 
 - The container gets `HTTP_PROXY` and `HTTPS_PROXY` (both cases) for all non-GitHub traffic.
 - A loopback host in a proxy URL (`localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`) is rewritten to `host.containers.internal`. Whether the container can reach such a proxy is untested, see [../testing.md](../testing.md).
-- `NO_PROXY` and `no_proxy` get the same value. It comes from `NO_PROXY`, else `no_proxy`. The entries `github.com`, `api.github.com`, `.github.com` and `*.github.com` are removed, so git always uses the GitHub proxy. `host.containers.internal` is added.
+- `NO_PROXY` and `no_proxy` get the same value. It comes from `NO_PROXY`, else `no_proxy`. The entries `github.com`, `api.github.com`, `uploads.github.com`, `.github.com` and `*.github.com` are removed, so git always uses the GitHub proxy. `host.containers.internal` is added.
 - Nothing is set when the host has no proxy variable. A host `NO_PROXY` alone is not passed.
 - If the upstream proxy inspects TLS, set `proxy_ca_file`, see [image.md](image.md).
 

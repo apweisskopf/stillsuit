@@ -1,7 +1,7 @@
 # CLI
 
 ```
-stillsuit [--aws-profile NAME]... [--rebuild] [claude args...]
+stillsuit [--aws-profile NAME]... [--config PATH] [--rebuild] [claude args...]
 ```
 
 stillsuit runs in the current dir. That dir is the project.
@@ -11,6 +11,7 @@ stillsuit runs in the current dir. That dir is the project.
 | Flag | Meaning |
 | --- | --- |
 | `--aws-profile NAME` | Give the session credentials for this AWS profile. Repeatable. `--aws-profile=NAME` works too. Flags replace `aws_profiles` from the config file. |
+| `--config PATH` | Read the config from this file instead of `~/.config/stillsuit/config.json`. `--config=PATH` works too. See [Config file](#config-file). |
 | `--rebuild` | Rebuild the image, for example to get a newer Claude Code. |
 | `-h`, `--help` | Print a short usage text and the stillsuit version, then exit 0. Release builds show the tag as version, other builds show `dev`. |
 
@@ -19,6 +20,7 @@ Rules:
 - Every other argument goes to `claude` unchanged and in order.
 - stillsuit flags are found anywhere before a bare `--`. After `--`, nothing is parsed.
 - A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
+- An empty `--config` value is an error too.
 - An empty `--aws-profile` value, or one that starts with `-`, is an error.
 - `--bare` before `--` is refused. It ignores `CLAUDE_CODE_OAUTH_TOKEN`, so claude would start without a login.
 - `--version` is left to claude.
@@ -27,16 +29,40 @@ Rules:
 
 `~/.config/stillsuit/config.json`, in JSON. A missing file means defaults.
 
+`--config PATH` replaces this path. A leading `~/` is expanded to the home dir and a relative path is relative to the current dir. The file is read the same way and must be valid. Unlike the default path, an explicit path that does not exist or cannot be read is an error with exit code 1, and the message names the file. The flag changes nothing else. The Claude token, the session logs and all other state stay under `~/.config/stillsuit` and the state dir.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `aws_profiles` | none | List of AWS profile names used when no `--aws-profile` flag is given. Flags replace the list. |
 | `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS. A leading `~/` is expanded to the home dir. The GitHub proxy, the image and the image build all trust it, see [image.md](image.md). |
+| `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied. See below. |
 
 The file is read strictly. These are errors, and the message names the file:
 
 - unknown keys
 - an empty or duplicated profile name
 - a relative `proxy_ca_file` after `~/` expansion
+- a `github` rule with unknown keys, a missing `match` or `permissions`, or an unknown permission name
+- a `github` match that is not `owner/repo`, that has an empty part, or that has a character other than letters, digits, `-`, `_`, `.` and `*`
+
+### The `github` section
+
+```json
+{
+  "github": [
+    { "match": "myorg/secret-repo", "permissions": "read" },
+    { "match": "myorg/*", "permissions": "write" },
+    { "match": "*/*", "permissions": "read" }
+  ]
+}
+```
+
+- Each rule has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`).
+- The first matching rule wins. A repo that matches no rule is denied, reads included.
+- A missing section or an empty list is valid. Every GitHub request is then denied. The message says `no github section` for a missing section and `no github rule matches` for an empty list.
+- There are no defaults and no old-format fallback. A config without the section has no GitHub access.
+
+The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md#access-rules). Rules and permission sets are separate on purpose, so custom sets and finer rules can come later without a change of shape.
 
 `proxy_ca_file` must exist and hold at least one PEM certificate. This is checked before the slow steps.
 
