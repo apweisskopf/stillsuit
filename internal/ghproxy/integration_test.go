@@ -9,12 +9,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"stillsuit/internal/ca"
 	"stillsuit/internal/ghproxy/fakegithub"
+	"stillsuit/internal/ghproxy/rules"
 )
 
 // Runs real git, gh and curl on the host through the proxy against a fake
@@ -28,9 +30,27 @@ type fakeProxy struct {
 	gh    *fakegithub.Server
 }
 
+// readFake gives read on the fake repo, writeFake gives write.
+var (
+	readFake  = rules.Config{HasSection: true, Rules: []rules.Rule{{Match: fakegithub.Repo, Permission: rules.PermRead}}}
+	writeFake = rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "fake-owner/*", Permission: rules.PermWrite}}}
+)
+
+// startFake starts a fake GitHub and the proxy with read rules.
 func startFake(t *testing.T) *fakeProxy {
 	t.Helper()
-	gh := fakegithub.New(t)
+	return startFakeWith(t, fakegithub.New(t), readFake)
+}
+
+// startFakeWrite starts a fake GitHub in write mode and the proxy with
+// write rules.
+func startFakeWrite(t *testing.T) *fakeProxy {
+	t.Helper()
+	return startFakeWith(t, fakegithub.NewWrite(t), writeFake)
+}
+
+func startFakeWith(t *testing.T, gh *fakegithub.Server, rc rules.Config) *fakeProxy {
+	t.Helper()
 	dir := t.TempDir()
 	c, err := ca.LoadOrCreate(filepath.Join(dir, "ca"))
 	if err != nil {
@@ -41,7 +61,7 @@ func startFake(t *testing.T) *fakeProxy {
 		t.Fatal(err)
 	}
 	lg := &syncBuffer{}
-	cfg := Config{CA: c, Token: fakegithub.Token, Log: lg}
+	cfg := Config{CA: c, Token: fakegithub.Token, Log: lg, Rules: rc}
 	UseTestUpstream(&cfg, gh.Addr, gh.Roots)
 	p, err := Start(context.Background(), cfg)
 	if err != nil {
@@ -155,10 +175,10 @@ func TestIntegrationGitPushDenied(t *testing.T) {
 	if !strings.Contains(out, "403") {
 		t.Errorf("no 403 in output")
 	}
-	if !strings.Contains(out, "git push is not allowed") {
+	if !strings.Contains(out, "needs permission write, rule 1 ("+fakegithub.Repo+") grants read") {
 		t.Errorf("proxy message not shown by git")
 	}
-	if !strings.Contains(r.log.String(), "deny GET github.com /fake-owner/fake-repo.git/info/refs rule=git-receive-pack") {
+	if !strings.Contains(r.log.String(), "deny GET github.com /fake-owner/fake-repo.git/info/refs rule=git-receive-pack need=write cfg=1") {
 		t.Errorf("deny not logged")
 	}
 }
@@ -211,5 +231,137 @@ func TestIntegrationGhAPIUser(t *testing.T) {
 	}
 	if strings.TrimSpace(out) != fakegithub.Login {
 		t.Errorf("login = %q, want %s", out, fakegithub.Login)
+	}
+}
+
+// commitEnv is cleanEnv with a git identity.
+func commitEnv(t *testing.T) []string {
+	return cleanEnv(t, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+}
+
+func mustRun(t *testing.T, env []string, dir string, name string, args ...string) string {
+	t.Helper()
+	out, err := run(t, env, dir, name, args...)
+	if err != nil {
+		t.Fatalf("%s %v: %v\n%s", name, args, err, out)
+	}
+	return out
+}
+
+func TestIntegrationGitPushWrite(t *testing.T) {
+	r := startFakeWrite(t)
+	env := commitEnv(t)
+	dir := t.TempDir()
+	mustRun(t, env, dir, "git", "init", "-q")
+	mustRun(t, env, dir, "git", "commit", "-q", "--allow-empty", "-m", "one")
+	head := strings.TrimSpace(mustRun(t, env, dir, "git", "rev-parse", "HEAD"))
+
+	// A new branch and a new tag land in the fake repo.
+	mustRun(t, env, dir, "git", r.gitArgs("push", "-q", fakegithub.RepoURL, "HEAD:refs/heads/pushed")...)
+	if got := r.gh.Ref(t, "refs/heads/pushed"); got != head {
+		t.Errorf("pushed branch = %q, want %s", got, head)
+	}
+	mustRun(t, env, dir, "git", "tag", "v1")
+	mustRun(t, env, dir, "git", r.gitArgs("push", "-q", fakegithub.RepoURL, "refs/tags/v1")...)
+	if got := r.gh.Ref(t, "refs/tags/v1"); got != head {
+		t.Errorf("pushed tag = %q, want %s", got, head)
+	}
+
+	// A delete and a tag move are denied. git shows only the status of a
+	// denied POST, not the body. The log has the rule.
+	out, err := run(t, env, dir, "git", r.gitArgs("push", fakegithub.RepoURL, ":refs/heads/pushed")...)
+	if err == nil || !strings.Contains(out, "403") {
+		t.Errorf("delete: err %v\n%s", err, out)
+	}
+	mustRun(t, env, dir, "git", "commit", "-q", "--allow-empty", "-m", "two")
+	mustRun(t, env, dir, "git", "tag", "-f", "v1")
+	out, err = run(t, env, dir, "git", r.gitArgs("push", "-f", fakegithub.RepoURL, "refs/tags/v1")...)
+	if err == nil || !strings.Contains(out, "403") {
+		t.Errorf("tag move: err %v\n%s", err, out)
+	}
+	if got := r.gh.Ref(t, "refs/heads/pushed"); got != head {
+		t.Errorf("branch after denied delete = %q, want %s", got, head)
+	}
+	if got := r.gh.Ref(t, "refs/tags/v1"); got != head {
+		t.Errorf("tag after denied move = %q, want %s", got, head)
+	}
+	lg := r.log.String()
+	for _, want := range []string{
+		"allow POST github.com /fake-owner/fake-repo.git/git-receive-pack rule=git-receive-pack cfg=1",
+	} {
+		if !strings.Contains(lg, want) {
+			t.Errorf("log lacks %q", want)
+		}
+	}
+	if n := strings.Count(lg, "deny POST github.com /fake-owner/fake-repo.git/git-receive-pack rule=never cfg=1"); n != 2 {
+		t.Errorf("log has %d never denials, want 2", n)
+	}
+}
+
+// curl runs curl through the proxy with a dummy token header.
+func (r *fakeProxy) curl(t *testing.T, args ...string) string {
+	t.Helper()
+	base := []string{"-sS", "-f", "--proxy", r.p.localURL(), "--cacert", r.caPEM,
+		"-H", "Authorization: token dummy-not-a-token"}
+	return mustRun(t, cleanEnv(t), t.TempDir(), "curl", append(base, args...)...)
+}
+
+func TestIntegrationReleaseWrite(t *testing.T) {
+	r := startFakeWrite(t)
+	api := "https://api.github.com/repos/" + fakegithub.Repo
+	out := r.curl(t, "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", `{"tag_name":"v1"}`, api+"/releases")
+	if !strings.Contains(out, "uploads.github.com/repos/"+fakegithub.Repo+"/releases/1/assets") {
+		t.Errorf("create: %s", out)
+	}
+	r.curl(t, "-X", "PATCH", "-H", "Content-Type: application/json", "--data-binary", `{"draft":false}`, api+"/releases/1")
+	r.curl(t, "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", `{"tag_name":"v1"}`, api+"/releases/generate-notes")
+
+	asset := filepath.Join(t.TempDir(), "asset.bin")
+	data := bytes.Repeat([]byte("asset "), 200000)
+	if err := os.WriteFile(asset, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = r.curl(t, "-X", "POST", "-H", "Content-Type: application/octet-stream", "--data-binary", "@"+asset,
+		"https://uploads.github.com/repos/"+fakegithub.Repo+"/releases/1/assets?name=asset.bin")
+	if !strings.Contains(out, `"size":`+strconv.Itoa(len(data))) {
+		t.Errorf("upload: %s", out)
+	}
+	if n := len(r.gh.Writes()); n != 4 {
+		t.Errorf("fake saw %d writes, want 4", n)
+	}
+	if !strings.Contains(r.log.String(), "allow POST uploads.github.com /repos/"+fakegithub.Repo+"/releases/1/assets rule=rest-write-release-asset-upload cfg=1") {
+		t.Errorf("upload not logged")
+	}
+}
+
+func TestIntegrationMutationWrite(t *testing.T) {
+	r := startFakeWrite(t)
+	body := `{"query":"mutation($input: CreateIssueInput!) { createIssue(input: $input) { issue { url } } }",` +
+		`"variables":{"input":{"repositoryId":"` + fakegithub.RepoNodeID + `","title":"t"}}}`
+	r.curl(t, "-H", "Content-Type: application/json", "--data-binary", body, "https://api.github.com/graphql")
+	r.curl(t, "-H", "Content-Type: application/json", "--data-binary", body, "https://api.github.com/graphql")
+
+	got := r.gh.GraphQLBodies()
+	// One lookup, cached for the second call, and two mutations.
+	if len(got) != 3 || got[1] != body || got[2] != body {
+		t.Errorf("GraphQL bodies at the fake GitHub = %q", got)
+	}
+	lg := r.log.String()
+	for _, want := range []string{
+		"lookup createIssue type=Repository id=" + fakegithub.RepoNodeID + " repo=" + fakegithub.Repo + "\n",
+		"lookup createIssue type=Repository id=" + fakegithub.RepoNodeID + " repo=" + fakegithub.Repo + " cached\n",
+		"allow POST api.github.com /graphql rule=graphql-mutation cfg=1",
+	} {
+		if !strings.Contains(lg, want) {
+			t.Errorf("log lacks %q", want)
+		}
+	}
+
+	// An unknown id is denied after the lookup.
+	bad := strings.Replace(body, fakegithub.RepoNodeID, "R_unknown", 1)
+	out, err := run(t, cleanEnv(t), t.TempDir(), "curl", "-sS", "--proxy", r.p.localURL(), "--cacert", r.caPEM,
+		"-H", "Content-Type: application/json", "--data-binary", bad, "https://api.github.com/graphql")
+	if err != nil || !strings.Contains(out, "could not tie the request to a repo: lookup failed") {
+		t.Errorf("unknown id: %v\n%s", err, out)
 	}
 }

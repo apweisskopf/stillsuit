@@ -3,8 +3,9 @@
 //
 // The proxy listens on 127.0.0.1 and needs a per-session password. It
 // handles CONNECT only:
-//   - github.com:443 and api.github.com:443: TLS is terminated with a leaf
-//     from the stillsuit CA. Each request is checked with rules.Check.
+//   - github.com:443, api.github.com:443 and uploads.github.com:443: TLS
+//     is terminated with a leaf from the stillsuit CA. Each request is
+//     checked with rules.Decide against the access rules of the config.
 //     Allowed requests get the real token, denied ones get a 403.
 //   - any other host: a plain TCP tunnel, no TLS termination, no token.
 package ghproxy
@@ -29,19 +30,21 @@ import (
 	"time"
 
 	"stillsuit/internal/ca"
+	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/session"
 )
 
 const (
-	hostGit = "github.com"
-	hostAPI = "api.github.com"
+	hostGit     = "github.com"
+	hostAPI     = "api.github.com"
+	hostUploads = "uploads.github.com"
 
 	proxyUser = "stillsuit"
 	// containerHost is the host as the container sees it.
 	containerHost = "host.containers.internal"
 
-	// maxGraphQLBody matches the limit in the rules package.
-	maxGraphQLBody = 1 << 20
+	// maxGraphQLBody is the limit of the rules package.
+	maxGraphQLBody = rules.MaxGraphQLBody
 	maxHeaderBytes = 64 << 10
 
 	handshakeTimeout  = 15 * time.Second
@@ -60,6 +63,10 @@ type Config struct {
 	Token string
 	// Log gets one line per request. Never the token.
 	Log io.Writer
+	// Rules are the access rules from the github section of the config.
+	// The zero value has no section, so all GitHub access is denied.
+	// RulesFromConfig builds them.
+	Rules rules.Config
 	// ExtraCAFile is an optional PEM file with CA certificates that
 	// upstream TLS trusts on top of the system store. Use it if an HTTP
 	// proxy on the way does TLS inspection with its own CA.
@@ -92,6 +99,8 @@ type Proxy struct {
 	transport *http.Transport
 	forward   map[string]*httputil.ReverseProxy
 	authHdr   map[string]string
+	// nodes caches node lookups for the session.
+	nodes *nodeCache
 
 	mu     sync.Mutex
 	conns  map[*trackedConn]struct{}
@@ -147,7 +156,7 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	p.proxyFor = safeProxyFor(rawProxy)
 	// Resolve once for the GitHub hosts, so a bad setting fails here and
 	// not on the first request.
-	for _, h := range []string{hostGit, hostAPI} {
+	for _, h := range []string{hostGit, hostAPI, hostUploads} {
 		if _, err := p.proxyFor(&url.URL{Scheme: "https", Host: h + ":443"}); err != nil {
 			return nil, fmt.Errorf("ghproxy: %w", err)
 		}
@@ -157,19 +166,23 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	var secrets []string
 	if cfg.Token != "" {
 		// git smart HTTP on github.com wants Basic auth. The REST and
-		// GraphQL API take "token <token>", like gh sends it.
+		// GraphQL API and the upload host take "token <token>", like gh
+		// sends it.
 		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + cfg.Token))
 		p.authHdr[hostGit] = "Basic " + basic
 		p.authHdr[hostAPI] = "token " + cfg.Token
+		p.authHdr[hostUploads] = "token " + cfg.Token
 		secrets = []string{cfg.Token, basic}
 	}
 	p.log = &lineLog{w: cfg.Log, secrets: secrets}
 
 	p.transport = p.newTransport()
 	p.forward = map[string]*httputil.ReverseProxy{
-		hostGit: p.newForwarder(hostGit),
-		hostAPI: p.newForwarder(hostAPI),
+		hostGit:     p.newForwarder(hostGit),
+		hostAPI:     p.newForwarder(hostAPI),
+		hostUploads: p.newForwarder(hostUploads),
 	}
+	p.nodes = newNodeCache()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -338,7 +351,7 @@ func (p *Proxy) serveOuter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lh := strings.ToLower(host)
-	if port == "443" && (lh == hostGit || lh == hostAPI) {
+	if port == "443" && (lh == hostGit || lh == hostAPI || lh == hostUploads) {
 		p.intercept(w, lh)
 		return
 	}

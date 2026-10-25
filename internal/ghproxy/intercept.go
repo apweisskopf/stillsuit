@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +19,8 @@ import (
 	"stillsuit/internal/ghproxy/rules"
 )
 
-// intercept terminates TLS for github.com or api.github.com and serves
-// HTTP/1.1 on the inner connection.
+// intercept terminates TLS for github.com, api.github.com or
+// uploads.github.com and serves HTTP/1.1 on the inner connection.
 func (p *Proxy) intercept(w http.ResponseWriter, host string) {
 	leaf, err := p.cfg.CA.IssueLeaf(host)
 	if err != nil {
@@ -78,8 +79,8 @@ func (p *Proxy) intercept(w http.ResponseWriter, host string) {
 // CONNECT host. Requests always go there, never to the inner Host header.
 func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string) {
 	path := r.URL.EscapedPath()
-	deny := func(rule, reason string) {
-		p.log.printf("ghproxy: deny %s %s %s rule=%s", clean(r.Method), host, clean(path), rule)
+	deny := func(rule, extra, reason string) {
+		p.log.printf("ghproxy: deny %s %s %s rule=%s%s", clean(r.Method), host, clean(path), rule, extra)
 		h := w.Header()
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		h.Set("X-Content-Type-Options", "nosniff")
@@ -88,15 +89,15 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 	}
 
 	if r.URL.IsAbs() || r.URL.Host != "" || r.URL.Opaque != "" || !strings.HasPrefix(r.RequestURI, "/") {
-		deny("request-target", "stillsuit: denied by GitHub proxy: the request target must be a path")
+		deny("request-target", "", "stillsuit: denied by GitHub proxy: the request target must be a path")
 		return
 	}
 	if !sameHost(r.Host, host) {
-		deny("host", "stillsuit: denied by GitHub proxy: Host header "+clean(r.Host)+" does not match CONNECT host "+host)
+		deny("host", "", "stillsuit: denied by GitHub proxy: Host header "+clean(r.Host)+" does not match CONNECT host "+host)
 		return
 	}
 	if len(r.Header.Values("Upgrade")) > 0 {
-		deny("upgrade", "stillsuit: denied by GitHub proxy: protocol upgrades are not allowed")
+		deny("upgrade", "", "stillsuit: denied by GitHub proxy: protocol upgrades are not allowed")
 		return
 	}
 	// A server that honors these would run another method than the rules
@@ -104,35 +105,33 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 	// some servers treat both the same.
 	for k := range r.Header {
 		if isMethodOverride(k) {
-			deny("method-override", "stillsuit: denied by GitHub proxy: method override headers are not allowed")
+			deny("method-override", "", "stillsuit: denied by GitHub proxy: method override headers are not allowed")
 			return
 		}
 	}
 
 	req := rules.Request{Method: r.Method, Host: host, Path: path, Query: r.URL.RawQuery,
-		ContentType: r.Header.Values("Content-Type")}
+		ContentType: r.Header.Values("Content-Type"), ContentEncoding: r.Header.Values("Content-Encoding")}
 	var body []byte
 	if host == hostAPI && r.Method == http.MethodPost && path == "/graphql" {
-		if len(r.Header.Values("Content-Encoding")) > 0 {
-			deny("graphql-query", "stillsuit: denied by GitHub proxy: GraphQL bodies must not use Content-Encoding")
-			return
-		}
+		// Read one byte more than the limit, so rules.Decide sees a body
+		// that is too large and denies it.
 		b, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLBody+1))
 		if err != nil {
-			deny("graphql-query", "stillsuit: denied by GitHub proxy: could not read the GraphQL body")
-			return
-		}
-		if len(b) > maxGraphQLBody {
-			deny("graphql-query", "stillsuit: denied by GitHub proxy: GraphQL body is too large")
+			deny("graphql", "", "stillsuit: denied by GitHub proxy: could not read the GraphQL body")
 			return
 		}
 		body = b
 		req.Body = b
 	}
 
-	d := rules.Check(req)
+	d, pushPrefix := p.decide(r, &req)
 	if !d.Allow {
-		deny(d.Rule, d.Reason)
+		reason := d.Reason
+		if reason == "" {
+			reason = "stillsuit: denied by GitHub proxy: no rule allows " + clean(r.Method) + " " + clean(path)
+		}
+		deny(d.Rule, decisionFields(d), reason)
 		return
 	}
 	if body != nil {
@@ -142,8 +141,61 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 		r.TransferEncoding = nil
 		r.Header.Del("Transfer-Encoding")
 	}
-	p.log.printf("ghproxy: allow %s %s %s rule=%s", clean(r.Method), host, clean(path), d.Rule)
+	if pushPrefix != nil {
+		// The checked commands, then the rest of the body as it comes.
+		// The pack is streamed, never buffered. The length is unchanged.
+		r.Body = &prefixBody{Reader: io.MultiReader(bytes.NewReader(pushPrefix), r.Body), Closer: r.Body}
+	}
+	p.log.printf("ghproxy: allow %s %s %s rule=%s%s", clean(r.Method), host, clean(path), d.Rule, decisionFields(d))
 	p.forward[host].ServeHTTP(w, r)
+}
+
+// decide runs rules.Decide and gets what it asks for: the repo behind a
+// node for a GraphQL mutation, or the commands of a git push. It
+// returns the final decision and, for a push, the bytes it read from
+// the body. Anything still pending after that is denied.
+func (p *Proxy) decide(r *http.Request, req *rules.Request) (rules.Decision, []byte) {
+	var pushPrefix []byte
+	for {
+		d := rules.Decide(*req, p.cfg.Rules)
+		switch {
+		case d.Pending == rules.Done:
+			return d, pushPrefix
+		case d.Pending == rules.NeedLookup && req.Node == nil && d.Lookup != nil && len(d.Lookup.Types) > 0:
+			req.Node = p.lookupNode(r.Context(), d.Lookup)
+		case d.Pending == rules.NeedPush && req.Push == nil:
+			pushPrefix, req.Push = rules.ReadPush(r.Body)
+		default:
+			// Decide asked for something it already has. Deny.
+			d.Allow, d.Pending = false, rules.Done
+			return d, nil
+		}
+	}
+}
+
+// decisionFields are the cfg= and need= fields of a log line. cfg is
+// set for a request tied to a repo, need for a deny on a missing
+// permission.
+func decisionFields(d rules.Decision) string {
+	var s string
+	if !d.Allow && d.Need != "" {
+		s += " need=" + clean(string(d.Need))
+	}
+	if d.Repo != "" {
+		if d.Cfg > 0 {
+			s += " cfg=" + strconv.Itoa(d.Cfg)
+		} else {
+			s += " cfg=none"
+		}
+	}
+	return s
+}
+
+// prefixBody is a request body made of checked bytes and the rest of
+// the original body. Close closes the original body.
+type prefixBody struct {
+	io.Reader
+	io.Closer
 }
 
 // methodOverrideHeaders change the method on some servers.

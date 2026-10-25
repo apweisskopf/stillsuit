@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"stillsuit/internal/ca"
+	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/session"
 )
 
@@ -52,11 +54,38 @@ type seenReq struct {
 	Body              []byte
 }
 
-// upstream is a fake github.com and api.github.com.
+// upstream is a fake github.com, api.github.com and uploads.github.com.
+// It answers the node lookup from nodes.
 type upstream struct {
-	srv  *httptest.Server
-	mu   sync.Mutex
-	seen []seenReq
+	srv   *httptest.Server
+	mu    sync.Mutex
+	seen  []seenReq
+	nodes map[string]fakeNode
+	// hook, if set, serves a request instead of the default answer. The
+	// body is not read before.
+	hook func(w http.ResponseWriter, r *http.Request) bool
+}
+
+// fakeNode is a node as the fake upstream knows it.
+type fakeNode struct {
+	Type, Repo string
+}
+
+func (u *upstream) setNode(id, typ, repo string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.nodes[id] = fakeNode{typ, repo}
+}
+
+// lookups returns the node lookups the upstream got.
+func (u *upstream) lookups() []seenReq {
+	var out []seenReq
+	for _, r := range u.requests() {
+		if r.URI == "/graphql" && strings.Contains(string(r.Body), "__typename") {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func (u *upstream) requests() []seenReq {
@@ -74,12 +103,19 @@ type harness struct {
 }
 
 func newUpstream(t *testing.T, upCA *ca.CA) *upstream {
-	u := &upstream{}
+	u := &upstream{nodes: map[string]fakeNode{}}
 	u.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u.hook != nil && u.hook(w, r) {
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		u.mu.Lock()
 		u.seen = append(u.seen, seenReq{Method: r.Method, Host: r.Host, URI: r.RequestURI, Header: r.Header.Clone(), Trailer: r.Trailer.Clone(), Body: body})
 		u.mu.Unlock()
+		if r.URL.Path == "/graphql" && strings.Contains(string(body), "__typename") {
+			u.answerLookup(w, body)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/redirect") {
 			http.Redirect(w, r, "https://example.com/elsewhere", http.StatusFound)
 			return
@@ -95,6 +131,32 @@ func newUpstream(t *testing.T, upCA *ca.CA) *upstream {
 	t.Cleanup(u.srv.Close)
 	return u
 }
+
+// answerLookup answers the fixed node query from u.nodes.
+func (u *upstream) answerLookup(w http.ResponseWriter, body []byte) {
+	var q struct {
+		Variables struct{ ID string } `json:"variables"`
+	}
+	json.Unmarshal(body, &q)
+	u.mu.Lock()
+	n, ok := u.nodes[q.Variables.ID]
+	u.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if !ok {
+		io.WriteString(w, `{"data":{"node":null}}`)
+		return
+	}
+	node := map[string]any{"__typename": n.Type}
+	if n.Type == "Repository" {
+		node["nameWithOwner"] = n.Repo
+	} else {
+		node["repository"] = map[string]string{"nameWithOwner": n.Repo}
+	}
+	json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": node}})
+}
+
+// readAll is the access rule the harness uses unless a test sets others.
+var readAll = rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "*/*", Permission: rules.PermRead}}}
 
 func newHarness(t *testing.T, mod func(*Config)) *harness {
 	t.Helper()
@@ -116,7 +178,8 @@ func newHarness(t *testing.T, mod func(*Config)) *harness {
 		CA:           proxyCA,
 		Token:        testToken,
 		Log:          lg,
-		dialOverride: map[string]string{"github.com:443": addr, "api.github.com:443": addr},
+		Rules:        readAll,
+		dialOverride: map[string]string{"github.com:443": addr, "api.github.com:443": addr, "uploads.github.com:443": addr},
 		proxy:        func(*url.URL) (*url.URL, error) { return nil, nil },
 		roots:        roots,
 	}
@@ -303,11 +366,12 @@ func TestDeniedNeverReachesUpstream(t *testing.T) {
 	cases := []struct {
 		method, url, body, want string
 	}{
-		{"GET", "https://github.com/o/r.git/info/refs?service=git-receive-pack", "", "git push is not allowed"},
-		{"POST", "https://github.com/o/r.git/git-receive-pack", "data", "git push is not allowed"},
+		{"GET", "https://github.com/o/r.git/info/refs?service=git-receive-pack", "", "needs permission write, rule 1 (*/*) grants read"},
+		{"POST", "https://github.com/o/r.git/git-receive-pack", "data", "needs permission write, rule 1 (*/*) grants read"},
 		{"POST", "https://api.github.com/repos/o/r/issues", `{"title":"x"}`, "no rule allows POST"},
-		{"DELETE", "https://api.github.com/repos/o/r", "", "no rule allows DELETE"},
-		{"POST", "https://api.github.com/graphql", `{"query":"mutation { addStar(input:{}) { clientMutationId } }"}`, "only query operations"},
+		{"DELETE", "https://api.github.com/repos/o/r", "", "DELETE /repos/o/r is never allowed"},
+		{"POST", "https://api.github.com/graphql", `{"query":"mutation { addStar(input:{}) { clientMutationId } }"}`, "mutation addStar is not allowed"},
+		{"POST", "https://uploads.github.com/repos/o/r/releases/1/assets?name=a", "data", "needs permission write, rule 1 (*/*) grants read"},
 	}
 	for _, c := range cases {
 		var body io.Reader
@@ -375,6 +439,7 @@ func TestGraphQLContentTypeDenied(t *testing.T) {
 func TestGraphQLContentEncodingDenied(t *testing.T) {
 	h := newHarness(t, nil)
 	req, _ := http.NewRequest("POST", "https://api.github.com/graphql", strings.NewReader("\x1f\x8b garbage"))
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Content-Encoding", "gzip")
 	code, body := h.do(req)
 	if code != 403 || !strings.Contains(body, "Content-Encoding") {
@@ -531,7 +596,7 @@ func TestUpstreamTLSVerified(t *testing.T) {
 		addr := srv.Listener.Addr().String()
 		h := newHarness(t, func(c *Config) {
 			c.roots = roots
-			c.dialOverride = map[string]string{"github.com:443": addr, "api.github.com:443": addr}
+			c.dialOverride = map[string]string{"github.com:443": addr, "api.github.com:443": addr, "uploads.github.com:443": addr}
 		})
 		checkUpstreamRefused(t, h.log, h.do, func() int { mu.Lock(); defer mu.Unlock(); return seen })
 	})
