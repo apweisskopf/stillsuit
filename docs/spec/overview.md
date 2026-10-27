@@ -43,7 +43,7 @@ What stillsuit does not protect:
 
 - Anything the container can read can be sent out. Egress is open.
 - Credentials that the container holds (AWS role credentials, Claude token) can be copied.
-- Anything the agent writes to the project dir.
+- Anything the agent writes to the project dir or to an added dir.
 
 Rule: nothing long-lived goes into the container, except the Claude token.
 
@@ -63,7 +63,8 @@ These are project decisions. Do not raise them again without new facts.
 
 | Risk | Why accepted |
 | --- | --- |
-| Writable project dir. A malicious or injected agent can plant code that runs on the host later, for example in `.git/config`, `.git/hooks`, `.claude/settings*.json`, `.mcp.json` or a `Makefile`. | The agent must write the project to be useful. Review the diff before running git, claude or make on the host. A possible guard for later: snapshot those files at start and warn on change at exit. |
+| Writable project dir and added dirs. A malicious or injected agent can plant code that runs on the host later, for example in `.git/config`, `.git/hooks`, `.claude/settings*.json`, `.mcp.json` or a `Makefile`. This holds for every dir given with `--add-dir`. | The agent must write the project to be useful. Add only dirs the task needs. Review the diff before running git, claude or make on the host. A possible guard for later: snapshot those files at start and warn on change at exit. |
+| Swap before mount. The project dir and added dirs are checked at start, but podman resolves them again when it mounts them. A process on the host can swap a checked dir for a symlink to a refused dir in between, for example the agent of another session that has a parent dir mounted. | stillsuit trusts the host it runs on. The guard catches mistakes, not a hostile host. |
 | Shared transcripts. `projects/<this project>/` is mounted read-write. The agent can read every earlier host session of this project. Old transcripts may hold pasted secrets or env dumps. | Resume in both directions depends on it. |
 | Readable private data. The token cannot leak, but anything it can read can be read and sent out. | Network restrictions are out of scope for now. A narrowly scoped token limits the damage. Later: a network allowlist. |
 | Host loopback and instance metadata. The container reaches every service on the host loopback and, on cloud VMs, the metadata service. | This comes from gvproxy (macOS) and pasta (Linux). On Linux stillsuit maps the host loopback on purpose, see [container.md](container.md). The proxy tunnel itself refuses loopback targets. Binding the proxy to a non-loopback address is ruled out. |
@@ -81,6 +82,7 @@ These are project decisions. Do not raise them again without new facts.
 | Session logs are mode 0600 and never rotated. | The log is on the developer's own machine. A retention rule can come later. |
 | Tunnels through an upstream proxy skip the loopback check, because the upstream proxy resolves the name. | Loopback IP literals and `localhost` never go through the upstream proxy. |
 | Tunnel clients that half-close a connection may hang until the idle timeout. | Tunnel clients are TLS clients that do not half-close. |
+| An added repo with its own `user.name` or `user.email` on the host commits with the identity of the project dir. | The identity is passed as env vars, which apply in every dir. One identity per session keeps it simple. |
 | Races between two first runs. | The CA file is created with `O_EXCL`, so one start wins. |
 
 ## Rejected ideas

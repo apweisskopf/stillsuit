@@ -7,11 +7,11 @@ A session is one container run. Its scope is fixed at start. When `claude` exits
 Steps run in this order. The cheap checks come first, so a missing login fails before the slow image build.
 
 1. Refuse to run as root.
-2. Check the project dir, see [cli.md](cli.md).
+2. Check the project dir and the added dirs, see [cli.md](cli.md).
 3. Open the session log.
 4. Preflight, see [cli.md](cli.md). Check `proxy_ca_file`.
 5. Remove containers and session dirs left by crashed runs (sweep, below).
-6. Create the session dir. Check that the project and home paths can be mounted.
+6. Create the session dir. Check that the project, added dir and home paths can be mounted.
 7. Get the GitHub token, then the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
 8. Load or create the CA, then make sure the image exists, see [image.md](image.md).
 9. Write the AWS credentials for each profile.
