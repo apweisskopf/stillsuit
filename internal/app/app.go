@@ -242,6 +242,13 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	}
 
 	// Before any side effect.
+	// The session, the workdir, the mounts and claude get the project path
+	// in one spelling, the one on disk.
+	project, err := resolveProject(o.ProjectDir)
+	if err != nil {
+		return 2, err
+	}
+	o.ProjectDir = project
 	if err := checkProjectDir(o.ProjectDir, home, o.ConfigDir); err != nil {
 		return 2, err
 	}
@@ -347,6 +354,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err != nil {
 		return fail(fmt.Errorf("merge: %w", err))
 	}
+	// After the --model flag of the claude dir and before the developer's
+	// claude args.
+	merged.ClaudeArgs = append(merged.ClaudeArgs, addDirClaudeArgs(added)...)
 
 	if startCtx.Err() != nil {
 		return interrupted(startCtx)
@@ -359,6 +369,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	code, err = st.runContainer(ctx, container.Spec{
 		Image:        tag,
 		Workdir:      s.ProjectPath,
+		AddDirs:      addDirMounts(added),
 		HomeDir:      home,
 		Name:         name,
 		SessionID:    filepath.Base(s.Dir),

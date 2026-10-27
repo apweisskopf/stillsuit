@@ -14,7 +14,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Claude dir prep | Builds the Claude config the container sees: read-only mounts of shared config, a generated `claude.json` and managed settings. See [container.md](spec/container.md). | host |
 | Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. See [credentials.md](spec/credentials.md). | host |
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
-| Container run | Builds the podman arguments from the merged mounts, env and claude args and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
+| Container run | Builds the podman arguments from the project dir, the added dirs and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
 | Claude Code, git, gh, aws | The agent and its tools. They see only the mounts, the env and the proxy. | container |
 

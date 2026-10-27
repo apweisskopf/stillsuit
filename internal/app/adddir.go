@@ -117,6 +117,31 @@ func planAddedDirs(project string, dirs []AddedDir) []AddedDir {
 	return out
 }
 
+// addDirMounts returns the paths of the added dirs that get their own mount,
+// in the given order. It is pure.
+func addDirMounts(dirs []AddedDir) []string {
+	var out []string
+	for _, d := range dirs {
+		if d.Mount {
+			out = append(out, d.Path)
+		}
+	}
+	return out
+}
+
+// addDirClaudeArgs returns one --add-dir=Path arg for each dir that has
+// ClaudeArg set, in the given order. The = form keeps claude from reading
+// the next arg as another dir. It is pure.
+func addDirClaudeArgs(dirs []AddedDir) []string {
+	var out []string
+	for _, d := range dirs {
+		if d.ClaudeArg {
+			out = append(out, "--add-dir="+d.Path)
+		}
+	}
+	return out
+}
+
 // seenBefore reports whether p is the same dir as one in earlier.
 func seenBefore(p string, earlier []AddedDir) bool {
 	for _, e := range earlier {

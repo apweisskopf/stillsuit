@@ -40,10 +40,10 @@ Rules:
 
 `go test ./...`. No podman, no network, no real credentials. External commands are replaced by fakes: a fake `podman`, `aws` or `gh` on `PATH`, or an unexported hook. Covered areas:
 
-- flag parsing, config loading, the project dir guard, added dir resolution and overlaps, preflight, the start and stop order with failing steps, signal exit codes
+- flag parsing, config loading, the project dir guard, added dir resolution and overlaps, the on-disk spelling of paths on a case-insensitive filesystem, preflight, the start and stop order with failing steps, signal exit codes
 - CA creation, modes and leaf certificates
 - GitHub rules (table tests with allowed and denied cases, GraphQL strictness) and the proxy (fake upstream)
-- the generated `podman run` and `podman build` args, the proxy env rewrite, the image tag
+- the generated `podman run` and `podman build` args, the mount order with added dirs, the `--add-dir` args for claude, the proxy env rewrite, the image tag
 - the Claude dir mounts, project dir name, `claude.json` and managed settings
 - the Claude token file and the AWS credential files, including refusal of long-lived profiles
 - session dir, lock and sweep
@@ -67,7 +67,7 @@ Rules:
 | `internal/awscreds` `TestRealProfile` | short | `aws sts get-caller-identity` works with only the written files. Skipped without `STILLSUIT_TEST_AWS_PROFILE` |
 | `internal/app` `TestSessionIntegration` | about 90 s | a full session with a fake Claude token and the fake GitHub. See below |
 
-`TestSessionIntegration` runs three sessions: one with a `read` rule, one with a `write` rule and one with no `github` section. It checks in the container: `git ls-remote` of the fake repo, `gh api user`, with a read config `git push` fails with the proxy 403 and with a write config it lands in the bare repo, with no section `git ls-remote` and `gh api user` fail with `no github section` and the fake gets no request, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir belongs to the developer. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
+`TestSessionIntegration` runs four sessions: one with a `read` rule, one with a `write` rule, one with no `github` section and one with an added dir that contains the project dir. It checks in the container: `git ls-remote` of the fake repo, `gh api user`, with a read config `git push` fails with the proxy 403 and with a write config it lands in the bare repo, with no section `git ls-remote` and `gh api user` fail with `no github section` and the fake gets no request, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir and in an added dir belongs to the developer. With an added dir that contains the project dir, both are writable, the project path shows the project files, and the contributions give claude `--add-dir=<path>`. The shell command replaces claude, so its argv is checked only in unit tests. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
 
 Optional variables:
 

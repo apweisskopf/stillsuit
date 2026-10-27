@@ -1,11 +1,14 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"stillsuit/internal/session"
 )
 
 func TestPlanAddedDirs(t *testing.T) {
@@ -444,5 +447,60 @@ func TestRunRefusesAddDirBadPathForPodman(t *testing.T) {
 	}
 	if !contains(r.events, "session") || contains(r.events, "ghtoken") || contains(r.events, "run") {
 		t.Errorf("events: %v", r.events)
+	}
+}
+
+func TestAddDirMountsAndClaudeArgs(t *testing.T) {
+	dirs := planAddedDirs("/w/proj", []AddedDir{
+		{Path: "/x/b"}, {Path: "/w/proj"}, {Path: "/w/proj/sub"}, {Path: "/w"}, {Path: "/w/a"},
+	})
+	if got, want := addDirMounts(dirs), []string{"/x/b", "/w"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("mounts %q, want %q", got, want)
+	}
+	want := []string{"--add-dir=/x/b", "--add-dir=/w/proj/sub", "--add-dir=/w", "--add-dir=/w/a"}
+	if got := addDirClaudeArgs(dirs); !reflect.DeepEqual(got, want) {
+		t.Errorf("claude args %q, want %q", got, want)
+	}
+	if addDirMounts(nil) != nil || addDirClaudeArgs(nil) != nil {
+		t.Error("no dirs should give nil")
+	}
+}
+
+func TestRunPassesAddedDirs(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(base, "w")
+	proj := filepath.Join(parent, "proj")
+	other := filepath.Join(base, "other")
+	for _, d := range []string{proj, other, filepath.Join(proj, "sub")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := r.steps(t, newCA(t))
+	st.claudeDir = func(context.Context, *session.Session, []string) (session.Contribution, error) {
+		return session.Contribution{ClaudeArgs: []string{"--model", "m"}}, nil
+	}
+	_, err = run(t.Context(), t.Context(), st, Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: proj,
+		AddDirs:    []string{"../../other", ".", "sub", parent},
+		ClaudeArgs: []string{"-p", "hi"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{other, parent}; !reflect.DeepEqual(r.spec.AddDirs, want) {
+		t.Errorf("AddDirs %q, want %q", r.spec.AddDirs, want)
+	}
+	wantArgs := []string{"--model", "m", "--add-dir=" + other, "--add-dir=" + filepath.Join(proj, "sub"), "--add-dir=" + parent}
+	if !reflect.DeepEqual(r.spec.Contribution.ClaudeArgs, wantArgs) {
+		t.Errorf("claude args %q, want %q", r.spec.Contribution.ClaudeArgs, wantArgs)
+	}
+	if !reflect.DeepEqual(r.spec.ClaudeArgs, []string{"-p", "hi"}) {
+		t.Errorf("developer args %q", r.spec.ClaudeArgs)
 	}
 }
