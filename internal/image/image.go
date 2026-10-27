@@ -5,6 +5,7 @@ package image
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"embed"
@@ -18,13 +19,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"stillsuit/internal/proxyenv"
 )
 
 //go:embed files
 var files embed.FS
+
+// refreshBuildArg is the build arg that gets a new value on every build. The
+// Containerfile declares it in front of the layers that must not be cached.
+const refreshBuildArg = "STILLSUIT_REFRESH"
 
 // Options is the input to Ensure.
 type Options struct {
@@ -33,8 +40,11 @@ type Options struct {
 	// ProxyCAPEM is the optional upstream proxy CA. The build and the
 	// image trust it too.
 	ProxyCAPEM []byte
-	// Rebuild forces a rebuild, for --rebuild.
+	// Rebuild forces a rebuild, for --rebuild. It keeps the layer cache.
 	Rebuild bool
+	// RebuildAll forces a rebuild of every layer, for --rebuild-all. It
+	// wins over Rebuild.
+	RebuildAll bool
 	// Out gets the build output.
 	Out io.Writer
 }
@@ -118,7 +128,7 @@ func Ensure(ctx context.Context, opts Options) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !opts.Rebuild {
+	if !opts.Rebuild && !opts.RebuildAll {
 		var stderr bytes.Buffer
 		cmd := exec.CommandContext(ctx, "podman", "image", "exists", tag)
 		cmd.Stderr = &stderr
@@ -163,7 +173,7 @@ func build(ctx context.Context, tag string, opts Options) error {
 	if err := os.WriteFile(filepath.Join(dir, "proxy-ca.crt"), opts.ProxyCAPEM, 0o644); err != nil {
 		return err
 	}
-	args, env := buildArgs(dir, tag, opts.Rebuild, os.Environ())
+	args, env := buildArgs(dir, tag, opts.Rebuild, opts.RebuildAll, os.Environ())
 	cmd := exec.CommandContext(ctx, "podman", args...)
 	cmd.Env = env
 	// The tail of the output goes into the error, so it is not lost when
@@ -182,14 +192,20 @@ func build(ctx context.Context, tag string, opts Options) error {
 }
 
 // buildArgs returns the `podman build` args and the environment for the
-// process. A proxy var is passed as `--build-arg KEY` and the value is only
+// process. Every build gets a new refresh build arg, so the layers that
+// install gh, Claude Code and mise run again. The value is not part of the
+// tag. A proxy var is passed as `--build-arg KEY` and the value is only
 // in the environment. A loopback proxy host is rewritten, because the build
 // runs in a container where the host is not 127.0.0.1.
-func buildArgs(dir, tag string, rebuild bool, hostEnv []string) (args, env []string) {
+func buildArgs(dir, tag string, rebuild, rebuildAll bool, hostEnv []string) (args, env []string) {
 	args = []string{"build", "-t", tag, "-f", filepath.Join(dir, "Containerfile")}
-	if rebuild {
+	args = append(args, "--build-arg", refreshBuildArg+"="+refreshValue())
+	switch {
+	case rebuildAll:
 		// --pull=newer also refreshes the base image.
 		args = append(args, "--no-cache", "--pull=newer")
+	case rebuild:
+		args = append(args, "--pull=newer")
 	}
 	env = hostEnv
 	host := map[string]string{}
@@ -236,3 +252,13 @@ func (w *tailWriter) Write(p []byte) (int, error) {
 }
 
 func (w *tailWriter) String() string { return string(w.buf) }
+
+// refreshValue returns a new value for the refresh build arg.
+func refreshValue() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		// Not expected. The time is still new on every build.
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(b)
+}

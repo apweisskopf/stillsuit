@@ -57,6 +57,7 @@ func run(argv []string) int {
 		ProxyCAFile: cfg.ProxyCAFile,
 		GitHubRules: ghproxy.RulesFromConfig(cfg),
 		Rebuild:     args.Rebuild,
+		RebuildAll:  args.RebuildAll,
 		ClaudeArgs:  args.ClaudeArgs,
 		Stdin:       os.Stdin,
 		Stdout:      os.Stdout,

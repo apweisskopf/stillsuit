@@ -16,20 +16,20 @@ func TestParseArgs(t *testing.T) {
 	if !reflect.DeepEqual(a.ClaudeArgs, []string{"-p", "hi", "--resume"}) {
 		t.Errorf("claude args: %v", a.ClaudeArgs)
 	}
-	if a.Rebuild {
+	if a.Rebuild || a.RebuildAll {
 		t.Error("rebuild set")
 	}
 }
 
 func TestParseArgsMixed(t *testing.T) {
-	a, err := parseArgs([]string{"--resume", "--aws-profile=x", "--rebuild", "--model", "opus", "--", "--rebuild"})
+	a, err := parseArgs([]string{"--resume", "--aws-profile=x", "--rebuild", "--rebuild-all", "--model", "opus", "--", "--rebuild-all"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(a.AWSProfiles, []string{"x"}) || !a.Rebuild {
+	if !reflect.DeepEqual(a.AWSProfiles, []string{"x"}) || !a.Rebuild || !a.RebuildAll {
 		t.Errorf("got %+v", a)
 	}
-	want := []string{"--resume", "--model", "opus", "--", "--rebuild"}
+	want := []string{"--resume", "--model", "opus", "--", "--rebuild-all"}
 	if !reflect.DeepEqual(a.ClaudeArgs, want) {
 		t.Errorf("claude args: %v", a.ClaudeArgs)
 	}
@@ -48,5 +48,15 @@ func TestParseArgsMissingValue(t *testing.T) {
 	}
 	if _, err := parseArgs([]string{"--aws-profile="}); err == nil {
 		t.Error("want error")
+	}
+}
+
+func TestParseArgsRebuildAllAlone(t *testing.T) {
+	a, err := parseArgs([]string{"--rebuild-all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Rebuild || !a.RebuildAll || len(a.ClaudeArgs) != 0 {
+		t.Errorf("got %+v", a)
 	}
 }

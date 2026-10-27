@@ -1,7 +1,7 @@
 # CLI
 
 ```
-stillsuit [--aws-profile NAME]... [--config PATH] [--rebuild] [claude args...]
+stillsuit [--aws-profile NAME]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
 ```
 
 stillsuit runs in the current dir. That dir is the project.
@@ -12,7 +12,8 @@ stillsuit runs in the current dir. That dir is the project.
 | --- | --- |
 | `--aws-profile NAME` | Give the session credentials for this AWS profile. Repeatable. `--aws-profile=NAME` works too. Flags replace `aws_profiles` from the config file. |
 | `--config PATH` | Read the config from this file instead of `~/.config/stillsuit/config.json`. `--config=PATH` works too. See [Config file](#config-file). |
-| `--rebuild` | Rebuild the image, for example to get a newer Claude Code. |
+| `--rebuild` | Rebuild the image to get the newest gh, Claude Code and mise. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
+| `--rebuild-all` | Rebuild every layer of the image, also the Debian packages and the AWS CLI. If both flags are given, `--rebuild-all` wins. |
 | `-h`, `--help` | Print a short usage text and the stillsuit version, then exit 0. Release builds show the tag as version, other builds show `dev`. |
 
 Rules:

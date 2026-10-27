@@ -328,6 +328,31 @@ func TestProxyCAReachesImageBuild(t *testing.T) {
 	}
 }
 
+func TestRebuildFlagsReachImageBuild(t *testing.T) {
+	// One flag per case, so swapped fields fail.
+	for _, want := range []image.Options{{Rebuild: true}, {RebuildAll: true}} {
+		r := &recorder{}
+		st := r.steps(t, newCA(t))
+		var got image.Options
+		st.ensureImage = func(_ context.Context, o image.Options) (string, error) {
+			got = o
+			return "stillsuit:test", nil
+		}
+		r.home = t.TempDir()
+		_, err := run(t.Context(), t.Context(), st, Options{
+			ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(),
+			Rebuild: want.Rebuild, RebuildAll: want.RebuildAll, Stderr: io.Discard,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Rebuild != want.Rebuild || got.RebuildAll != want.RebuildAll {
+			t.Errorf("Rebuild = %v, RebuildAll = %v, want %v, %v",
+				got.Rebuild, got.RebuildAll, want.Rebuild, want.RebuildAll)
+		}
+	}
+}
+
 func TestProxyCAWithoutCertificateStopsBeforeBuild(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "proxy.pem")
 	if err := os.WriteFile(f, []byte("not a certificate\n"), 0o600); err != nil {
