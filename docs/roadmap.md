@@ -31,7 +31,6 @@ Claude dir:
 
 - split `CLAUDE.md` into sections for the host and for the sandbox
 - a separate transcript store for the sandbox, if sharing turns out too risky
-- hide the long auto mode intro, for example with `skipAutoPermissionPrompt` (not tried)
 - check whether the missing host shell config (bash and zsh dotfiles) causes problems
 
 Containment:

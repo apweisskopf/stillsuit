@@ -231,10 +231,12 @@ func jsHashAbs(units []uint16) int64 {
 }
 
 // claudeJSON returns a minimal ~/.claude.json. It skips the welcome screen
-// and trusts the project. Nothing comes from the host file.
+// and the auto mode intro, and trusts the project. Nothing comes from the
+// host file.
 func claudeJSON(projectPath string) ([]byte, error) {
 	cfg := map[string]any{
-		"hasCompletedOnboarding": true,
+		"hasCompletedOnboarding":      true,
+		"hasSeenAutoModeEntryWarning": true,
 		"projects": map[string]any{
 			projectPath: map[string]any{"hasTrustDialogAccepted": true},
 		},

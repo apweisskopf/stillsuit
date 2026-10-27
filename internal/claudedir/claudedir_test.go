@@ -39,7 +39,8 @@ func TestClaudeJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"hasCompletedOnboarding": true,
+		"hasCompletedOnboarding":      true,
+		"hasSeenAutoModeEntryWarning": true,
 		"projects": map[string]any{
 			"/home/dev/proj": map[string]any{"hasTrustDialogAccepted": true},
 		},

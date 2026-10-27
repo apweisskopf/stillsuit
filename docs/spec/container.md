@@ -72,9 +72,10 @@ Claude Code stores transcripts under `~/.claude/projects/<name>`. The name is th
 stillsuit writes a minimal file per run. Nothing is copied from the host. It holds:
 
 - `hasCompletedOnboarding: true`
+- `hasSeenAutoModeEntryWarning: true`
 - `projects.<resolved path>.hasTrustDialogAccepted: true`
 
-Without them the welcome screen and the trust dialog appear. The project key must be the resolved path. On macOS `/tmp` only mounts as `/private/tmp`.
+Without them the welcome screen, the auto mode intro and the trust dialog appear. The project key must be the resolved path. On macOS `/tmp` only mounts as `/private/tmp`.
 
 The file is a single-file mount and must be writable. Claude Code writes a temp file and renames it. The rename fails with `EBUSY` and Claude Code falls back to an in-place write, which works. The keys are undocumented, so check them again on a new Claude Code version.
 

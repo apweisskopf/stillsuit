@@ -63,7 +63,7 @@ Rules:
 | `internal/image` `TestProxyCATrust` | about 75 s | both CAs are in the store, curl trusts a leaf from the test proxy CA |
 | `internal/container` | about 75 s | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is writable, the exit code passes through, the container is gone, a missing image gives a podman error |
 | `internal/claudedir` `TestMountsInContainer` | short | host memory and other projects are hidden, `settings.json` is a replaceable copy, status line files are read-only, transcripts reach the host |
-| `internal/claudedir` `TestClaudeStartsWithoutPrompts` | short | no welcome screen, no trust dialog, auto mode on. Skipped without `STILLSUIT_TEST_CLAUDE_TOKEN` |
+| `internal/claudedir` `TestClaudeStartsWithoutPrompts` | short | no welcome screen, no auto mode intro, no trust dialog, auto mode on. Skipped without `STILLSUIT_TEST_CLAUDE_TOKEN` |
 | `internal/awscreds` `TestRealProfile` | short | `aws sts get-caller-identity` works with only the written files. Skipped without `STILLSUIT_TEST_AWS_PROFILE` |
 | `internal/app` `TestSessionIntegration` | about 90 s | a full session with a fake Claude token and the fake GitHub. See below |
 
@@ -165,7 +165,7 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
 ### Steps
 
 1. [ ] e2e-check in a real session. In a project dir run `stillsuit`, then `mise run e2e-check` from a second terminal in the same dir. For AWS set `E2E_AWS_PROFILES="<p1> <p2>"` and start `stillsuit --aws-profile <p1> --aws-profile <p2>`. Pass: no FAIL. Have a `~/.claude/settings.json` on the host, or that write check is skipped.
-2. [ ] Claude starts with no prompts, in auto mode, with a real token. Run `stillsuit`. Pass: the first screen is the prompt box with no login, trust or permission dialog, and the mode line says auto. Also run `stillsuit -p "..."` and `stillsuit --resume`. Fail: any dialog before the prompt box.
+2. [ ] Claude starts with no prompts, in auto mode, with a real token. Run `stillsuit`. Pass: the first screen is the prompt box with no login, trust or permission dialog, no auto mode intro, and the mode line says auto. Also run `stillsuit -p "..."` and `stillsuit --resume`. Fail: any dialog before the prompt box.
 3. [ ] `--resume`, host to container. In a project dir run `claude`, say something, exit. Run `stillsuit --resume` and pick that session. Pass: the earlier turns show.
 4. [ ] `--resume`, container to host. Run `stillsuit`, say something, exit. Run `claude --resume` on the host and pick that session.
 5. [ ] Nothing is left after exit. Run it after step 2 and after a failed start (for example with the Claude token file moved away). Pass: all three are clean within 10 s of the exit.
