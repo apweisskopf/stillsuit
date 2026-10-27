@@ -72,9 +72,10 @@ Claude Code stores transcripts under `~/.claude/projects/<name>`. The name is th
 stillsuit writes a minimal file per run. Nothing is copied from the host. It holds:
 
 - `hasCompletedOnboarding: true`
+- `hasSeenAutoModeEntryWarning: true`
 - `projects.<resolved path>.hasTrustDialogAccepted: true`
 
-Without them the welcome screen and the trust dialog appear. The project key must be the resolved path. On macOS `/tmp` only mounts as `/private/tmp`.
+Without them the welcome screen, the auto mode intro and the trust dialog appear. The project key must be the resolved path. On macOS `/tmp` only mounts as `/private/tmp`.
 
 The file is a single-file mount and must be writable. Claude Code writes a temp file and renames it. The rename fails with `EBUSY` and Claude Code falls back to an in-place write, which works. The keys are undocumented, so check them again on a new Claude Code version.
 
@@ -101,6 +102,20 @@ Not handled:
 
 - scripts that call other scripts or tools. The files they need must exist in the container at the same path. Tools must be in the image.
 - commands that call a host tool by name. They are removed.
+
+### Model
+
+Claude Code removes `model` from `settings.json` when the org default model looks newer than what `~/.claude.json` has seen. stillsuit writes a fresh `~/.claude.json` per run, so this would happen in every session and the session would start on the default model.
+
+So stillsuit passes the model as a flag:
+
+- If `model` in the host `settings.json` is a non-empty string, claude starts with `--model <model>` in front of the developer's claude args.
+- A missing file, a missing key, an empty string or a value of another type adds nothing.
+- If the `env` object in the host `settings.json` sets `ANTHROPIC_MODEL` to a non-empty string, stillsuit adds nothing. Claude Code ranks `--model` above that env var, so the flag would override it. The `env` object is part of the copy, so Claude Code picks the same model as on the host.
+- If the developer's claude args have `--model X` or `--model=X` before a bare `--`, stillsuit adds nothing. The developer's model wins.
+- The session log gets one `claudedir: model <model>` line when the flag is added.
+
+The flag only sets the start model. `/model` in the session still works.
 
 ### Managed settings
 

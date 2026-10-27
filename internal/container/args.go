@@ -118,6 +118,7 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 		args = append(args, spec.Command...)
 	} else {
 		args = append(args, "claude")
+		args = append(args, spec.Contribution.ClaudeArgs...)
 	}
 	args = append(args, spec.ClaudeArgs...)
 	return Built{Args: args, Env: env}, nil

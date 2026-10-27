@@ -18,6 +18,7 @@ stillsuit runs in the current dir. That dir is the project.
 Rules:
 
 - Every other argument goes to `claude` unchanged and in order.
+- If the host Claude `settings.json` sets `model`, stillsuit puts `--model <model>` in front of the claude args. A `--model X` or `--model=X` before a bare `--` wins, then stillsuit adds nothing. If `env.ANTHROPIC_MODEL` in that file is a non-empty string, stillsuit adds nothing either. See [container.md](container.md#model).
 - stillsuit flags are found anywhere before a bare `--`. After `--`, nothing is parsed.
 - A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
 - An empty `--config` value is an error too.

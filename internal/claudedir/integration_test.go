@@ -28,9 +28,9 @@ RUN npm i -g @anthropic-ai/claude-code
 
 // TestClaudeStartsWithoutPrompts starts the Claude Code TUI through
 // container.Run with the internal/image image and the mounts from Prepare. It checks
-// that there is no welcome screen, no trust dialog, and that auto mode is
-// on. This is the run path that ships: the same podman args, the same
-// user and tmpfs home, the same image.
+// that there is no welcome screen, no auto mode intro, no trust dialog, and
+// that auto mode is on. This is the run path that ships: the same podman
+// args, the same user and tmpfs home, the same image.
 //
 // Needs podman and a real token from `claude setup-token` in
 // STILLSUIT_TEST_CLAUDE_TOKEN. Set STILLSUIT_TEST_DUMP=1 to print the
@@ -92,7 +92,7 @@ func TestClaudeStartsWithoutPrompts(t *testing.T) {
 	}
 	lower := strings.ToLower(screen)
 
-	for _, bad := range []string{"welcome to claude code", "choose the text style", "trust this folder", "do you trust", "invalid bearer", "authentication rejected"} {
+	for _, bad := range []string{"welcome to claude code", "choose the text style", "auto mode lets claude", "trust this folder", "do you trust", "invalid bearer", "authentication rejected"} {
 		if strings.Contains(lower, bad) {
 			t.Errorf("screen contains %q", bad)
 		}
@@ -157,7 +157,7 @@ func setup(t *testing.T) *testHome {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	c, err := Prepare(context.Background(), s)
+	c, err := Prepare(context.Background(), s, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

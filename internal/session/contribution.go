@@ -15,6 +15,8 @@ type Contribution struct {
 	Mounts []Mount
 	// Env maps var name to value. Values may be secret, so never log them.
 	Env map[string]string
+	// ClaudeArgs go to claude in front of the developer's claude args.
+	ClaudeArgs []string
 }
 
 // Merge combines contributions in order. It fails if two contributions set
@@ -40,6 +42,7 @@ func Merge(cs ...Contribution) (Contribution, error) {
 			}
 			out.Env[k] = v
 		}
+		out.ClaudeArgs = append(out.ClaudeArgs, c.ClaudeArgs...)
 	}
 	return out, nil
 }
