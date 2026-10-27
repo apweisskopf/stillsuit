@@ -113,6 +113,28 @@ func TestWrite(t *testing.T) {
 	}
 }
 
+func TestAWSProfileEnv(t *testing.T) {
+	cases := map[string]struct {
+		profiles []string
+		want     string
+	}{
+		"one":       {[]string{"dev"}, "dev"},
+		"duplicate": {[]string{"dev", "dev"}, "dev"},
+		"several":   {[]string{"dev", "prod"}, ""},
+	}
+	for name, tc := range cases {
+		s := setup(t)
+		c, err := Write(context.Background(), s, tc.profiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := c.Env["AWS_PROFILE"]
+		if got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%s: AWS_PROFILE %q set %v, env %v", name, got, ok, c.Env)
+		}
+	}
+}
+
 func TestWriteInPlace(t *testing.T) {
 	s := setup(t)
 	if _, err := Write(context.Background(), s, []string{"dev"}); err != nil {

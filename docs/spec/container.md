@@ -142,6 +142,7 @@ Not handled:
 | `DISABLE_AUTOUPDATER` | `1` |
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | `1` |
 | `STILLSUIT_GITHUB_PROXY` | the GitHub proxy URL with the session password |
+| `AWS_PROFILE` | only with exactly one AWS profile, see [credentials.md](credentials.md) |
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` | git config, see below |
 | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | from the host git config, each only if set |
 | `GIT_TERMINAL_PROMPT` | `0`, so git fails at once instead of asking for a password |
@@ -151,7 +152,6 @@ Rules:
 
 - No other host variable passes. `GH_TOKEN` is not passed and no GitHub token is set.
 - Values reach podman through its own environment, so secrets do not show in the process list.
-- `AWS_PROFILE` is not set.
 - A package cannot set a variable that the container package owns (`HOME`, proxy variables, git identity, `GIT_TERMINAL_PROMPT`). That is an error.
 - The `env` block of the host Claude `settings.json` still applies inside Claude Code and can override these. See [overview.md](overview.md).
 

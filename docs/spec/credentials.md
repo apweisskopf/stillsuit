@@ -40,7 +40,9 @@ Files:
 - `config` holds only `region`, read from the host profile with `aws configure get region`. A profile without a host region gets an empty section.
 - No SSO settings, no `~/.aws/sso/cache`, no config of other credential tools. The container never sees the SSO session, so it cannot get credentials for other accounts or permission sets.
 - The files are written once at session start, in place (never by atomic rename).
-- The dir is mounted read-only as `~/.aws`. The agent picks a profile with `--profile` or `AWS_PROFILE`. stillsuit sets neither.
+- The dir is mounted read-only as `~/.aws`.
+- With exactly one profile, stillsuit sets `AWS_PROFILE` to it. A duplicate counts once.
+- With several profiles, stillsuit sets no `AWS_PROFILE`. The agent picks one with `--profile` or `AWS_PROFILE`, so it never acts on an account by default.
 - With no profiles chosen, nothing is written or mounted.
 
 Known quirks:

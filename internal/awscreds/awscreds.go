@@ -32,8 +32,8 @@ type processCreds struct {
 }
 
 // Write exports credentials for each profile into the session aws/ dir and
-// returns the read-only mount for ~/.aws. With no profiles it returns an
-// empty Contribution.
+// returns the read-only mount for ~/.aws. With exactly one profile it also
+// sets AWS_PROFILE. With no profiles it returns an empty Contribution.
 func Write(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, error) {
 	if len(profiles) == 0 {
 		return session.Contribution{}, nil
@@ -78,11 +78,17 @@ func Write(ctx context.Context, s *session.Session, profiles []string) (session.
 	if err := writeInPlace(filepath.Join(dir, "config"), conf.Bytes()); err != nil {
 		return session.Contribution{}, err
 	}
-	return session.Contribution{Mounts: []session.Mount{{
+	c := session.Contribution{Mounts: []session.Mount{{
 		Host:      dir,
 		Container: filepath.Join(s.HomeDir, ".aws"),
 		ReadOnly:  true,
-	}}}, nil
+	}}}
+	// With several profiles the agent must pick one, so a wrong default
+	// cannot act on another account.
+	if len(seen) == 1 {
+		c.Env = map[string]string{"AWS_PROFILE": profiles[0]}
+	}
+	return c, nil
 }
 
 // localExpiry formats an RFC 3339 expiry in local time, or returns it as is.
