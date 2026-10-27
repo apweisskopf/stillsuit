@@ -12,9 +12,11 @@ import (
 type Args struct {
 	AWSProfiles []string
 	// Config is the --config value as given. Empty means the default path.
-	Config  string
-	Rebuild bool
-	Help    bool
+	Config string
+	// Rebuild and RebuildAll force an image rebuild. RebuildAll wins.
+	Rebuild    bool
+	RebuildAll bool
+	Help       bool
 	// ClaudeArgs go to claude unchanged and in order.
 	ClaudeArgs []string
 }
@@ -40,6 +42,8 @@ func parseArgs(args []string) (Args, error) {
 			return a, errors.New("--bare is not supported, it ignores the Claude token")
 		case arg == "--rebuild":
 			a.Rebuild = true
+		case arg == "--rebuild-all":
+			a.RebuildAll = true
 		case arg == "--aws-profile":
 			if i+1 >= len(args) {
 				return a, errors.New("--aws-profile needs a value")
@@ -125,7 +129,10 @@ Stillsuit flags:
                       Repeat for more. Replaces aws_profiles from the config.
   --config PATH       Read the config from this file instead of
                       ~/.config/stillsuit/config.json. The file must exist.
-  --rebuild           Rebuild the image.
+  --rebuild           Rebuild the image to get the newest gh, Claude Code and
+                      mise. Other layers come from the cache.
+  --rebuild-all       Rebuild every layer of the image, also the Debian
+                      packages and the AWS CLI.
   -h, --help          Show this text.
 
 Everything else goes to claude unchanged. Stillsuit flags can be mixed with

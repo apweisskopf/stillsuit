@@ -9,12 +9,12 @@ import (
 )
 
 func TestParseArgsAfterDoubleDash(t *testing.T) {
-	in := []string{"-p", "--", "--rebuild", "--aws-profile", "x", "--bare", "-h"}
+	in := []string{"-p", "--", "--rebuild", "--rebuild-all", "--aws-profile", "x", "--bare", "-h"}
 	a, err := parseArgs(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Rebuild || a.Help || len(a.AWSProfiles) != 0 {
+	if a.Rebuild || a.RebuildAll || a.Help || len(a.AWSProfiles) != 0 {
 		t.Errorf("got %+v", a)
 	}
 	if !reflect.DeepEqual(a.ClaudeArgs, in) {
@@ -138,5 +138,11 @@ func TestLoadConfig(t *testing.T) {
 func TestUsageHasConfig(t *testing.T) {
 	if !strings.Contains(usage, "--config PATH") {
 		t.Error("usage misses --config")
+	}
+}
+
+func TestUsageHasRebuildAll(t *testing.T) {
+	if !strings.Contains(usage, "--rebuild-all") {
+		t.Error("usage misses --rebuild-all")
 	}
 }

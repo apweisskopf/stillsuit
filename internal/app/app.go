@@ -51,8 +51,10 @@ type Options struct {
 	// GitHubRules are the access rules for the GitHub proxy, from
 	// ghproxy.RulesFromConfig. The zero value denies all GitHub access.
 	GitHubRules rules.Config
-	// Rebuild forces an image rebuild.
+	// Rebuild forces an image rebuild that keeps the layer cache.
 	Rebuild bool
+	// RebuildAll forces an image rebuild of every layer.
+	RebuildAll bool
 	// ClaudeArgs go to claude unchanged.
 	ClaudeArgs []string
 	// Release is called when the container has exited. The caller uses it
@@ -300,6 +302,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		CACertPEM:  authority.CertPEM(),
 		ProxyCAPEM: proxyCA,
 		Rebuild:    o.Rebuild,
+		RebuildAll: o.RebuildAll,
 		Out:        o.Stderr,
 	})
 	if err != nil {

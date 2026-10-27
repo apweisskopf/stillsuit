@@ -37,7 +37,7 @@ On macOS, start `podman machine` first. The machine must share your home dir, wh
 ## Usage
 
 ```
-stillsuit [--aws-profile NAME]... [--config PATH] [--rebuild] [claude args...]
+stillsuit [--aws-profile NAME]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
 ```
 
 Examples:
@@ -48,6 +48,7 @@ stillsuit -p "explain this repo"       # arguments go to claude
 stillsuit --resume
 stillsuit --aws-profile dev-readonly   # repeatable
 stillsuit --rebuild                    # rebuild the image, for a newer Claude Code
+stillsuit --rebuild-all                # rebuild every layer, also the Debian packages
 ```
 
 Every other argument goes to `claude` unchanged. A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
