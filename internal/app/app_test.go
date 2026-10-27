@@ -29,6 +29,8 @@ type recorder struct {
 	spec    container.Spec
 	session *session.Session
 	home    string
+	// claudeDirArgs are the claude args the claudeDir step got.
+	claudeDirArgs []string
 }
 
 type fakeLog struct {
@@ -82,7 +84,8 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 		awsCreds: func(context.Context, *session.Session, []string) (session.Contribution, error) {
 			return session.Contribution{}, r.step("aws")
 		},
-		claudeDir: func(context.Context, *session.Session) (session.Contribution, error) {
+		claudeDir: func(_ context.Context, _ *session.Session, claudeArgs []string) (session.Contribution, error) {
+			r.claudeDirArgs = claudeArgs
 			return session.Contribution{}, r.step("claudedir")
 		},
 		loadCA: func(string) (*ca.CA, error) { return authority, r.step("ca") },
@@ -154,6 +157,9 @@ func TestRunOrderAndCleanup(t *testing.T) {
 		r.spec.SessionID != filepath.Base(r.session.Dir) || r.spec.SessionID == "" ||
 		!reflect.DeepEqual(r.spec.ClaudeArgs, []string{"-p", "hi"}) {
 		t.Errorf("spec: %+v", r.spec)
+	}
+	if !reflect.DeepEqual(r.claudeDirArgs, []string{"-p", "hi"}) {
+		t.Errorf("claude dir args: %q", r.claudeDirArgs)
 	}
 	env := r.spec.Contribution.Env
 	if env["TOKEN"] != "t" || env[session.EnvGitHubProxy] != "http://x" {

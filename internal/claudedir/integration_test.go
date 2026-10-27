@@ -157,7 +157,7 @@ func setup(t *testing.T) *testHome {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	c, err := Prepare(context.Background(), s)
+	c, err := Prepare(context.Background(), s, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -84,7 +84,7 @@ type steps struct {
 	newSession      func(project, home string, log io.Writer) (*session.Session, error)
 	claudeToken     func(ctx context.Context, configDir string) (session.Contribution, error)
 	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, error)
-	claudeDir       func(ctx context.Context, s *session.Session) (session.Contribution, error)
+	claudeDir       func(ctx context.Context, s *session.Session, claudeArgs []string) (session.Contribution, error)
 	loadCA          func(dir string) (*ca.CA, error)
 	ensureImage     func(ctx context.Context, o image.Options) (string, error)
 	ghToken         func(ctx context.Context) (string, error)
@@ -310,7 +310,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err != nil {
 		return fail(fmt.Errorf("aws credentials: %w", err))
 	}
-	dirC, err := st.claudeDir(startCtx, s)
+	dirC, err := st.claudeDir(startCtx, s, o.ClaudeArgs)
 	if err != nil {
 		return fail(fmt.Errorf("claude dir: %w", err))
 	}

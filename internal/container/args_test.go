@@ -27,7 +27,9 @@ func baseSpec() Spec {
 }
 
 func TestBuildArgs(t *testing.T) {
-	b, err := BuildArgs(baseSpec(), nil, true)
+	s := baseSpec()
+	s.Contribution.ClaudeArgs = []string{"--model", "opus"}
+	b, err := BuildArgs(s, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +45,7 @@ func TestBuildArgs(t *testing.T) {
 		"--env", "GIT_CONFIG_COUNT", "--env", "GIT_CONFIG_KEY_0", "--env", "GIT_CONFIG_KEY_1",
 		"--env", "GIT_CONFIG_VALUE_0", "--env", "GIT_CONFIG_VALUE_1",
 		"--env", "GIT_TERMINAL_PROMPT", "--env", "HOME",
-		"stillsuit:abc", "claude", "-p", "hello world", "--flag=x",
+		"stillsuit:abc", "claude", "--model", "opus", "-p", "hello world", "--flag=x",
 	}
 	if !reflect.DeepEqual(b.Args, want) {
 		t.Errorf("args:\n got %q\nwant %q", b.Args, want)
@@ -62,6 +64,7 @@ func TestBuildArgsNoTTYAndCommand(t *testing.T) {
 	s := baseSpec()
 	s.Command = []string{"sh", "-c"}
 	s.ClaudeArgs = []string{"id"}
+	s.Contribution.ClaudeArgs = []string{"--model", "opus"}
 	s.SessionID = ""
 	b, err := BuildArgs(s, nil, false)
 	if err != nil {

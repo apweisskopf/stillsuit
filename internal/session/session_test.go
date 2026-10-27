@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -60,12 +61,14 @@ func TestSweepSkipsLockedDirs(t *testing.T) {
 
 func TestMerge(t *testing.T) {
 	a := Contribution{Mounts: []Mount{{Host: "/a", Container: "/x"}}, Env: map[string]string{"A": "1"}}
+	a.ClaudeArgs = []string{"--a"}
 	b := Contribution{Mounts: []Mount{{Host: "/b", Container: "/y", ReadOnly: true}}, Env: map[string]string{"A": "1", "B": "2"}}
+	b.ClaudeArgs = []string{"--b", "x"}
 	m, err := Merge(a, b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Mounts) != 2 || len(m.Env) != 2 {
+	if len(m.Mounts) != 2 || len(m.Env) != 2 || !reflect.DeepEqual(m.ClaudeArgs, []string{"--a", "--b", "x"}) {
 		t.Fatalf("unexpected merge: %+v", m)
 	}
 }

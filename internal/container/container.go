@@ -37,9 +37,11 @@ type Spec struct {
 	// Name is the container name. If empty, Run picks one with NewName.
 	// internal/app sets it to make sure the container is gone after the session.
 	Name string
-	// ClaudeArgs are passed to claude unchanged.
+	// ClaudeArgs are passed to claude unchanged, after
+	// Contribution.ClaudeArgs.
 	ClaudeArgs []string
 	// Command replaces "claude" as the program to run. ClaudeArgs follow it.
+	// Contribution.ClaudeArgs are left out.
 	// It is for tests. Leave it empty in normal use.
 	Command []string
 	// SessionID goes into the LabelSession label. The orphan sweep uses it

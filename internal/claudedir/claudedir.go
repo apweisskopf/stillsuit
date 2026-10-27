@@ -34,8 +34,10 @@ var stderr io.Writer = os.Stderr
 var readOnlyEntries = []string{"plugins", "skills", "agents", "commands", "CLAUDE.md"}
 
 // Prepare writes ~/.claude.json and the managed settings into the session
-// dir and returns the mounts for the parts of ~/.claude to share.
-func Prepare(ctx context.Context, s *session.Session) (session.Contribution, error) {
+// dir and returns the mounts for the parts of ~/.claude to share. claudeArgs
+// are the developer's claude args. If they set no model, the model from the
+// host settings.json is passed with --model.
+func Prepare(ctx context.Context, s *session.Session, claudeArgs []string) (session.Contribution, error) {
 	if err := ctx.Err(); err != nil {
 		return session.Contribution{}, err
 	}
@@ -75,6 +77,7 @@ func Prepare(ctx context.Context, s *session.Session) (session.Contribution, err
 	// EBUSY, because a rename cannot replace a mount point. The host file
 	// is never modified.
 	var scripts []script
+	var model string
 	hostSettings := filepath.Join(claudeDir, "settings.json")
 	raw, err := os.ReadFile(hostSettings)
 	if err == nil {
@@ -83,6 +86,7 @@ func Prepare(ctx context.Context, s *session.Session) (session.Contribution, err
 			return session.Contribution{}, fmt.Errorf("parse %s: %w", hostSettings, perr)
 		}
 		scripts = found
+		model = hostModel(raw)
 		for _, r := range removed {
 			s.Logf("claudedir: removed %s", r)
 			fmt.Fprintf(stderr, "stillsuit: removed %s\n", r)
@@ -153,8 +157,19 @@ func Prepare(ctx context.Context, s *session.Session) (session.Contribution, err
 	}
 	s.Logf("claudedir: project dir %s", projDir)
 
+	// Claude Code drops model from settings.json when the org default
+	// looks newer than what ~/.claude.json has seen. ~/.claude.json is
+	// fresh every run, so the host model goes in as a flag. A model on
+	// the command line wins.
+	var args []string
+	if model != "" && !hasModelFlag(claudeArgs) {
+		args = []string{"--model", model}
+		s.Logf("claudedir: model %s", model)
+	}
+
 	return session.Contribution{
-		Mounts: mounts,
+		Mounts:     mounts,
+		ClaudeArgs: args,
 		// Turns off Claude Code and plugin marketplace auto-update. The
 		// managed settings set it too. The env var also covers the time
 		// before settings load.
@@ -315,6 +330,43 @@ func sameAsDenied(fi os.FileInfo, claudeDir string) bool {
 	}
 	for _, n := range names {
 		if d, err := os.Stat(filepath.Join(claudeDir, n)); err == nil && os.SameFile(fi, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostModel returns the model from the host settings.json, or "" if it is
+// missing or not a string. Keys match case-sensitively, like in Claude
+// Code. It also returns "" if env sets ANTHROPIC_MODEL to a non-empty
+// string. Claude Code ranks --model above that env var, so the flag would
+// override the host model. raw must have passed processSettings.
+func hostModel(raw []byte) string {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		return ""
+	}
+	var env map[string]json.RawMessage
+	if json.Unmarshal(top["env"], &env) == nil {
+		var em string
+		if json.Unmarshal(env["ANTHROPIC_MODEL"], &em) == nil && em != "" {
+			return ""
+		}
+	}
+	var m string
+	if json.Unmarshal(top["model"], &m) != nil {
+		return ""
+	}
+	return m
+}
+
+// hasModelFlag reports whether args set --model before a bare "--".
+func hasModelFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--model" || strings.HasPrefix(a, "--model=") {
 			return true
 		}
 	}

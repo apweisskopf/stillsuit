@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -518,7 +519,7 @@ func TestPrepare(t *testing.T) {
 	}
 	defer s.Close()
 
-	c, err := Prepare(context.Background(), s)
+	c, err := Prepare(context.Background(), s, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -648,7 +649,7 @@ func TestPrepareHooksStayOn(t *testing.T) {
 	}
 	errOut := captureStderr(t)
 	s := newTestSession(t, home)
-	if _, err := Prepare(context.Background(), s); err != nil {
+	if _, err := Prepare(context.Background(), s, nil); err != nil {
 		t.Fatal(err)
 	}
 	if errOut.Len() != 0 {
@@ -668,7 +669,7 @@ func TestPrepareRemovedNotice(t *testing.T) {
 	}
 	errOut := captureStderr(t)
 	s := newTestSession(t, home)
-	if _, err := Prepare(context.Background(), s); err != nil {
+	if _, err := Prepare(context.Background(), s, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := errOut.String()
@@ -693,7 +694,7 @@ func TestPrepareUnparseableSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newTestSession(t, home)
-	_, err := Prepare(context.Background(), s)
+	_, err := Prepare(context.Background(), s, nil)
 	if err == nil {
 		t.Fatal("no error for invalid settings.json")
 	}
@@ -705,7 +706,7 @@ func TestPrepareUnparseableSettings(t *testing.T) {
 func TestPrepareMissingClaudeDir(t *testing.T) {
 	home := t.TempDir()
 	s := newTestSession(t, home)
-	c, err := Prepare(context.Background(), s)
+	c, err := Prepare(context.Background(), s, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -723,7 +724,7 @@ func TestPrepareMissingClaudeDir(t *testing.T) {
 func TestPrepareTwoSessions(t *testing.T) {
 	home := t.TempDir()
 	s1 := newTestSession(t, home)
-	c1, err := Prepare(context.Background(), s1)
+	c1, err := Prepare(context.Background(), s1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,7 +733,7 @@ func TestPrepareTwoSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s2.Close()
-	c2, err := Prepare(context.Background(), s2)
+	c2, err := Prepare(context.Background(), s2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -774,7 +775,7 @@ func TestPrepareSymlinkedProjectDir(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(projects, name)); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Prepare(context.Background(), s)
+	c, err := Prepare(context.Background(), s, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -808,7 +809,7 @@ func TestPrepareOddProjectPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	c, err := Prepare(context.Background(), s)
+	c, err := Prepare(context.Background(), s, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -874,7 +875,7 @@ func TestPrepareCreatesMountTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	c, err := Prepare(context.Background(), s)
+	c, err := Prepare(context.Background(), s, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -934,4 +935,62 @@ func jsonEqual(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
+}
+
+func TestPrepareModel(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		args     []string
+		want     []string
+	}{
+		{"present", `{"model":"opus"}`, nil, []string{"--model", "opus"}},
+		{"absent", `{"theme":"dark"}`, nil, nil},
+		{"no file", "", nil, nil},
+		{"empty", `{"model":""}`, nil, nil},
+		{"not a string", `{"model":{"name":"opus"}}`, nil, nil},
+		{"wrong key case", `{"Model":"opus"}`, nil, nil},
+		{"both key cases", `{"model":"sonnet","Model":"opus"}`, nil, []string{"--model", "sonnet"}},
+		{"env model", `{"model":"opus","env":{"ANTHROPIC_MODEL":"haiku"}}`, nil, nil},
+		{"env model empty", `{"model":"opus","env":{"ANTHROPIC_MODEL":""}}`, nil, []string{"--model", "opus"}},
+		{"env model not a string", `{"model":"opus","env":{"ANTHROPIC_MODEL":1}}`, nil, []string{"--model", "opus"}},
+		{"developer flag", `{"model":"opus"}`, []string{"-p", "hi", "--model", "haiku"}, nil},
+		{"developer flag with value", `{"model":"opus"}`, []string{"--model=haiku"}, nil},
+		{"after bare --", `{"model":"opus"}`, []string{"--", "--model"}, []string{"--model", "opus"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			claudeDir := filepath.Join(home, ".claude")
+			if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tt.settings != "" {
+				if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(tt.settings), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			proj := filepath.Join(home, "work", "proj")
+			if err := os.MkdirAll(proj, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var log bytes.Buffer
+			s, err := session.New(proj, home, &log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			c, err := Prepare(context.Background(), s, tt.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(c.ClaudeArgs, tt.want) {
+				t.Errorf("claude args = %q, want %q", c.ClaudeArgs, tt.want)
+			}
+			logged := strings.Contains(log.String(), "claudedir: model ")
+			if logged != (tt.want != nil) {
+				t.Errorf("log = %q", log.String())
+			}
+		})
+	}
 }
