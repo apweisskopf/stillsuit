@@ -4,15 +4,22 @@ stillsuit builds its image locally from an embedded Containerfile. The first run
 
 ## Contents
 
-- Base: `debian:bookworm-slim`. It works on arm64 and amd64.
+- Base: `debian:trixie-slim`, the current Debian stable. It works on arm64 and amd64.
 - Claude Code, from the official apt repo (stable channel). It is a native binary in `/usr/bin` and needs no Node.js.
-- git, gh, curl, ripgrep, jq, less, unzip and openssh-client. gh comes from the official GitHub CLI apt repo.
+- gh, from the official GitHub CLI apt repo.
+- Tools from Debian:
+  - git, curl, wget, ripgrep, jq, less, tree, patch, file, procps and openssh-client
+  - unzip, zip, xz-utils and bzip2. Some mise downloads are `.tar.xz`.
+  - python3, python3-venv and python3-pip. Claude Code hooks and small scripts expect a system `python3`. Debian blocks `pip install` into the system Python, so pip is used inside a venv.
+  - build-essential and pkg-config. Native npm and pip packages and some mise tools compile from source.
+  - vim-tiny, as the editor for git and gh. `EDITOR=vi` is set, because gh does not use the `vi` alternative and would fall back to nano, which is not in the image.
 - mise, from the official mise apt repo. The agent uses it to install tools. Its data dir is `/opt/mise` (`MISE_DATA_DIR`), mode 0777, so any run user can write to it. `HOME` is a tmpfs with a host-specific path, so it cannot hold a fixed `PATH` entry. `/opt/mise/shims` is first in `PATH`, so installed tools work without a login shell. Tools and shims are lost when the container ends. mise self-update is disabled by the empty marker file `/usr/lib/mise/.disable-self-update`. The image does not update tools by itself. `MISE_DISABLE_UPDATE_WARNING=1` hides new version warnings. mise connects directly and does not use the GitHub proxy. So it is not subject to the proxy rules and has anonymous GitHub rate limits.
 - AWS CLI v2 in `/usr/local`. The zip is picked by `uname -m` (x86_64 or aarch64).
 - The stillsuit CA certificate in the system trust store.
 - The upstream proxy CA in the system trust store, if `proxy_ca_file` is set.
 - A `gh` wrapper at `/usr/local/bin/gh`, ahead of the real `/usr/bin/gh` in `PATH`.
 - `DISABLE_AUTOUPDATER=1`. Claude Code never updates itself. Use `stillsuit --rebuild`.
+- `LANG=C.UTF-8` and `EDITOR=vi`.
 
 Not in the image:
 
@@ -21,7 +28,7 @@ Not in the image:
 - no per-session values. The proxy URL, its password and the git identity change each run, so they are set at run time
 - no git config. The routing to the GitHub proxy comes from `GIT_CONFIG_*` env vars
 
-Claude Code is the latest version at build time, on purpose.
+Claude Code, gh and mise are the latest versions at build time, on purpose.
 
 ## The gh wrapper
 
@@ -35,7 +42,10 @@ Claude Code is the latest version at build time, on purpose.
 - Without `proxy_ca_file` the hash is computed as if the option did not exist.
 - A change to any input gives a new tag and a rebuild. The old image stays.
 - If the tag exists, nothing is built. A podman error other than "no such image" stops the start and shows the podman stderr.
-- `stillsuit --rebuild` builds with `--no-cache --pull=newer`. It also refreshes the base image and gets a newer Claude Code.
+- Every build refreshes gh, Claude Code and mise to the newest versions in their repos. The Debian packages and the AWS CLI come from the layer cache. So a new tag, for example after a new CA, never gets older tools than the image it replaces.
+- `stillsuit --rebuild` builds even if the tag exists, with `--pull=newer` and the layer cache. A newer base image redoes all layers anyway, since they build on it.
+- `stillsuit --rebuild-all` builds with `--no-cache --pull=newer`. It redoes every layer, also the Debian packages and the AWS CLI.
+- Neither rebuild changes the tag.
 - Build output goes to stderr. An error carries the last 2 KB of it.
 
 Build behind an upstream proxy:
@@ -44,6 +54,16 @@ Build behind an upstream proxy:
 - The value travels in the environment of the podman process, so a proxy password is not in the command line or in `podman history`.
 - A loopback proxy host (`localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`) is rewritten to the host address as seen from the container. `NO_PROXY` is left alone.
 - The upstream proxy CA is copied in the first layer and trusted before the first download, so `apt`, `curl` and the AWS CLI download work behind an inspecting proxy. The stillsuit CA is copied in the last layers, so a new CA does not redo the downloads.
+
+## Layers
+
+The layer order keeps builds fast:
+
+1. The upstream proxy CA.
+2. All Debian packages, with one `apt-get update`. The install and `update-ca-certificates` come first, which also trusts the proxy CA from layer 1. Then the layer downloads the apt keys with curl and writes the sources for gh, Claude Code and mise. It installs nothing from them and runs no second `apt-get update`.
+3. The AWS CLI.
+4. The refresh layer: one `apt-get update`, then gh, Claude Code and mise from their repos, and the mise self-update marker. It comes after a build arg that gets a new value on every build. So every build redoes this layer and the ones after it. The command of this layer uses the value, so the cache misses even on podman versions that ignore a changed build arg alone. The build arg is not part of the tag hash.
+5. Env vars, the mise dir, the gh wrapper and the stillsuit CA.
 
 ## CAs
 
