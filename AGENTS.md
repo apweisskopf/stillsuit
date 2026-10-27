@@ -10,9 +10,11 @@ Larger changes go through these steps:
 
 1. Spec. A sub agent describes the behavior in `docs/spec/`.
 2. Spec review. A fresh sub agent checks the spec for gaps and conflicts. Open questions go to the maintainer.
-3. Implement. The coordinator splits the work into packages. Each sub agent works on its own branch, for example in a git worktree, and commits there. The coordinator squashes each package into one commit on the feature branch and removes the worktree.
+3. Implement. The coordinator splits the work into packages. Each sub agent works on its own branch in its own git worktree and commits there. The coordinator squashes each package into one commit on the feature branch and removes the worktree.
 4. Code review. After each merge, a fresh sub agent reviews the package against the spec.
 5. Fix and check. Fixes go through the same review again.
+
+All work happens in git worktrees under `.claude/worktrees/`, which git ignores. The main checkout stays on `main`. The coordinator creates the feature branch in its own worktree before the spec step.
 
 Small fixes skip steps 1 and 2. They still get a review.
 
