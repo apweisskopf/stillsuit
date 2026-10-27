@@ -16,7 +16,7 @@ run = "go test ./..."
 
 [tasks.test-integration]
 description = "Run integration tests, needs podman"
-run = "go test -tags integration ./..."
+run = "go test -p 1 -tags integration ./..."
 
 [tasks.e2e-check]
 description = "Run scripts/e2e-check.sh in the running session of this dir"

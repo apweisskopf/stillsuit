@@ -50,7 +50,7 @@ Rules:
 
 ### Integration
 
-`go test -tags integration ./...`. Needs podman. It builds the image, so it needs network access for the base image and the package repos. No test sends a request or a token to the real GitHub. The GitHub side is a fake (`internal/ghproxy/fakegithub`): a TLS server on the host that serves a local bare repo through `git http-backend` (upload-pack and, for write tests, receive-pack), `GET /user` and `POST /graphql`, and records every request. For write tests it also serves the release routes (create, update, generate-notes), `uploads.github.com` asset upload, and the node lookup and the allowed mutations on `POST /graphql`. At the end of a test it checks that:
+`go test -p 1 -tags integration ./...`. Needs podman. It builds the image, so it needs network access for the base image and the package repos. Packages run one at a time. Each package removes its image at the end, and that also removes the cached layers a parallel build of another package still uses. No test sends a request or a token to the real GitHub. The GitHub side is a fake (`internal/ghproxy/fakegithub`): a TLS server on the host that serves a local bare repo through `git http-backend` (upload-pack and, for write tests, receive-pack), `GET /user` and `POST /graphql`, and records every request. For write tests it also serves the release routes (create, update, generate-notes), `uploads.github.com` asset upload, and the node lookup and the allowed mutations on `POST /graphql`. At the end of a test it checks that:
 
 - the requests the proxy log shows as allowed and the requests the fake saw are the same
 - every request carried the fake token and not the client's dummy header

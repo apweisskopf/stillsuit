@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -96,6 +97,29 @@ func TestContainerfileCopySources(t *testing.T) {
 	}
 }
 
+func TestContainerfileUsesRefreshArg(t *testing.T) {
+	data, err := files.ReadFile("files/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var declared, used bool
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "ARG "+refreshBuildArg {
+			declared = true
+		}
+		if strings.HasPrefix(line, "RUN ") && (strings.Contains(line, "${"+refreshBuildArg+"}") || strings.Contains(line, "$"+refreshBuildArg)) {
+			used = true
+		}
+	}
+	if !declared {
+		t.Errorf("Containerfile has no ARG %s", refreshBuildArg)
+	}
+	if !used {
+		t.Errorf("no RUN line uses %s", refreshBuildArg)
+	}
+}
+
 // fakePodman puts a script named podman first in PATH. It records its args
 // (one per line) and the proxy env in the returned dir, then runs body.
 func fakePodman(t *testing.T, body string) string {
@@ -163,8 +187,55 @@ func TestEnsureRebuildSkipsExists(t *testing.T) {
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
 	c := string(calls)
+	if strings.Contains(c, "exists") || strings.Contains(c, "--no-cache") || !strings.Contains(c, "--pull=newer\n") {
+		t.Errorf("calls:\n%s", c)
+	}
+}
+
+func TestEnsureRebuildAllSkipsExists(t *testing.T) {
+	dir := fakePodman(t, "exit 0")
+	if _, err := Ensure(t.Context(), Options{CACertPEM: []byte("ca"), Rebuild: true, RebuildAll: true}); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	c := string(calls)
 	if strings.Contains(c, "exists") || !strings.Contains(c, "--no-cache\n--pull=newer\n") {
 		t.Errorf("calls:\n%s", c)
+	}
+}
+
+func refreshArg(t *testing.T, args []string) string {
+	t.Helper()
+	for i, a := range args {
+		if v, ok := strings.CutPrefix(a, refreshBuildArg+"="); ok && i > 0 && args[i-1] == "--build-arg" && v != "" {
+			return v
+		}
+	}
+	t.Fatalf("no refresh build arg: %v", args)
+	return ""
+}
+
+func TestBuildArgsRefreshAndCacheFlags(t *testing.T) {
+	plain, _ := buildArgs("/d", "t:1", false, false, nil)
+	again, _ := buildArgs("/d", "t:1", false, false, nil)
+	if refreshArg(t, plain) == refreshArg(t, again) {
+		t.Error("refresh arg is the same on two builds")
+	}
+	rebuild, _ := buildArgs("/d", "t:1", true, false, nil)
+	both, _ := buildArgs("/d", "t:1", true, true, nil)
+	all, _ := buildArgs("/d", "t:1", false, true, nil)
+	refreshArg(t, rebuild)
+	if slices.Contains(plain, "--no-cache") || slices.Contains(plain, "--pull=newer") {
+		t.Errorf("plain build: %v", plain)
+	}
+	if slices.Contains(rebuild, "--no-cache") || !slices.Contains(rebuild, "--pull=newer") {
+		t.Errorf("rebuild: %v", rebuild)
+	}
+	for _, a := range [][]string{both, all} {
+		refreshArg(t, a)
+		if !slices.Contains(a, "--no-cache") || !slices.Contains(a, "--pull=newer") {
+			t.Errorf("rebuild all: %v", a)
+		}
 	}
 }
 
@@ -188,7 +259,7 @@ func TestBuildArgsSecretsOnlyInEnv(t *testing.T) {
 	host := []string{
 		"HTTPS_PROXY=http://u:pw@127.0.0.1:3128", "no_proxy=localhost,x.com", "PATH=/bin", "AWS_SECRET_ACCESS_KEY=s",
 	}
-	args, env := buildArgs("/d", "t:1", false, host)
+	args, env := buildArgs("/d", "t:1", false, false, host)
 	joined := strings.Join(args, " ")
 	if strings.Contains(joined, "pw") || strings.Contains(joined, "3128") || strings.Contains(joined, "AWS_") {
 		t.Errorf("value in args: %s", joined)

@@ -1,4 +1,4 @@
-FROM docker.io/library/debian:bookworm-slim
+FROM docker.io/library/debian:trixie-slim
 
 # Proxy build args (HTTP_PROXY and friends) are predefined and need no ARG line.
 
@@ -10,40 +10,29 @@ RUN if [ -s /tmp/proxy-ca.crt ]; then \
     fi \
     && rm -f /tmp/proxy-ca.crt
 
+# All Debian packages in one layer, with one apt-get update. The install and
+# update-ca-certificates come first, so the proxy CA is trusted before the
+# downloads below. The keys and sources for gh, Claude Code and mise are only
+# added here. The refresh layer below installs from them.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates curl git gnupg openssh-client unzip less jq ripgrep \
+        ca-certificates curl wget git openssh-client \
+        unzip zip xz-utils bzip2 less jq ripgrep tree patch file procps \
+        python3 python3-venv python3-pip build-essential pkg-config vim-tiny \
     && update-ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-# GitHub CLI from the official apt repo. The real binary is /usr/bin/gh.
-RUN install -d -m 0755 /etc/apt/keyrings \
+    && install -d -m 0755 /etc/apt/keyrings \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         -o /etc/apt/keyrings/githubcli.gpg \
     && echo "deb [signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" \
         > /etc/apt/sources.list.d/github-cli.list \
-    && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh \
-    && rm -rf /var/lib/apt/lists/*
-
-# Claude Code from the official apt repo (stable channel). It is a native
-# binary in /usr/bin and needs no Node.js.
-RUN curl -fsSL https://downloads.claude.ai/keys/claude-code.asc \
+    && curl -fsSL https://downloads.claude.ai/keys/claude-code.asc \
         -o /etc/apt/keyrings/claude-code.asc \
     && echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main" \
         > /etc/apt/sources.list.d/claude-code.list \
-    && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends claude-code \
-    && rm -rf /var/lib/apt/lists/*
-
-# mise from the official apt repo. The agent uses it to install tools.
-RUN curl -fsSL https://mise.jdx.dev/gpg-key.pub \
+    && curl -fsSL https://mise.jdx.dev/gpg-key.pub \
         -o /etc/apt/keyrings/mise-archive-keyring.asc \
     && echo "deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.asc] https://mise.jdx.dev/deb stable main" \
         > /etc/apt/sources.list.d/mise.list \
-    && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mise \
-    && install -D -m 0644 /dev/null /usr/lib/mise/.disable-self-update \
     && rm -rf /var/lib/apt/lists/*
 
 # AWS CLI v2, installed under /usr/local.
@@ -57,11 +46,29 @@ RUN case "$(uname -m)" in \
     && /tmp/aws/install \
     && rm -rf /tmp/aws /tmp/awscli.zip
 
+# gh, Claude Code and mise from their official apt repos. Every build passes
+# a new STILLSUIT_REFRESH value, so this layer and the ones after it always
+# run again and get the newest versions. The RUN command uses the value,
+# because some podman versions keep the cache when only a build arg changes.
+# gh: the real binary is /usr/bin/gh. Claude Code (stable channel) is a
+# native binary in /usr/bin and needs no Node.js. mise is what the agent
+# uses to install tools.
+ARG STILLSUIT_REFRESH
+RUN echo "refresh ${STILLSUIT_REFRESH}" \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh claude-code mise \
+    && install -D -m 0644 /dev/null /usr/lib/mise/.disable-self-update \
+    && rm -rf /var/lib/apt/lists/*
+
 # No USER line, so root is the image default. stillsuit always starts the
 # container with --user, never run it without.
 
 # Claude Code never updates itself. Use stillsuit --rebuild instead.
 ENV DISABLE_AUTOUPDATER=1
+
+ENV LANG=C.UTF-8
+# gh does not use the vi alternative and would fall back to nano.
+ENV EDITOR=vi
 
 # mise data (tools and shims) lives in a fixed dir, because HOME is a tmpfs
 # with a host-specific path. The dir is world-writable, so any run user can
