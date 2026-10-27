@@ -10,6 +10,8 @@ import (
 
 // Args is the parsed command line.
 type Args struct {
+	// AddDirs are the --add-dir values as given, in order.
+	AddDirs     []string
 	AWSProfiles []string
 	// Config is the --config value as given. Empty means the default path.
 	Config string
@@ -44,6 +46,21 @@ func parseArgs(args []string) (Args, error) {
 			a.Rebuild = true
 		case arg == "--rebuild-all":
 			a.RebuildAll = true
+		case arg == "--add-dir":
+			if i+1 >= len(args) {
+				return a, errors.New("--add-dir needs a value")
+			}
+			i++
+			if err := checkAddDir(args[i]); err != nil {
+				return a, err
+			}
+			a.AddDirs = append(a.AddDirs, args[i])
+		case strings.HasPrefix(arg, "--add-dir="):
+			v := strings.TrimPrefix(arg, "--add-dir=")
+			if err := checkAddDir(v); err != nil {
+				return a, err
+			}
+			a.AddDirs = append(a.AddDirs, v)
 		case arg == "--aws-profile":
 			if i+1 >= len(args) {
 				return a, errors.New("--aws-profile needs a value")
@@ -82,6 +99,17 @@ func parseArgs(args []string) (Args, error) {
 func checkProfile(v string) error {
 	if v == "" || strings.HasPrefix(v, "-") {
 		return fmt.Errorf("--aws-profile needs a profile name, got %q", v)
+	}
+	return nil
+}
+
+// checkAddDir refuses an empty value and a value that looks like a flag.
+func checkAddDir(v string) error {
+	if v == "" {
+		return errors.New("--add-dir needs a dir path")
+	}
+	if strings.HasPrefix(v, "-") {
+		return fmt.Errorf("--add-dir needs a dir path, got %q. Write ./%s for a dir whose name starts with -", v, v)
 	}
 	return nil
 }
@@ -125,6 +153,8 @@ const usage = `Usage: stillsuit [stillsuit flags] [claude args]
 Runs Claude Code in a container for the current directory.
 
 Stillsuit flags:
+  --add-dir PATH      Mount this dir too and give it to claude. Takes one
+                      path. Repeat for more.
   --aws-profile NAME  Give the session credentials for this AWS profile.
                       Repeat for more. Replaces aws_profiles from the config.
   --config PATH       Read the config from this file instead of

@@ -40,7 +40,7 @@ Rules:
 
 `go test ./...`. No podman, no network, no real credentials. External commands are replaced by fakes: a fake `podman`, `aws` or `gh` on `PATH`, or an unexported hook. Covered areas:
 
-- flag parsing, config loading, the project dir guard, preflight, the start and stop order with failing steps, signal exit codes
+- flag parsing, config loading, the project dir guard, added dir resolution and overlaps, preflight, the start and stop order with failing steps, signal exit codes
 - CA creation, modes and leaf certificates
 - GitHub rules (table tests with allowed and denied cases, GraphQL strictness) and the proxy (fake upstream)
 - the generated `podman run` and `podman build` args, the proxy env rewrite, the image tag

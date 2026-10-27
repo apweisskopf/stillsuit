@@ -173,7 +173,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | Package | Component |
 | --- | --- |
 | `cmd/stillsuit` | entry point and argument parsing |
-| `internal/app` | start and stop order, preflight, project dir guard |
+| `internal/app` | start and stop order, preflight, project and added dir guard |
 | `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) |
 | `internal/session` | session dir, lock, log, sweep, shared types |
 | `internal/ghproxy` | GitHub proxy |

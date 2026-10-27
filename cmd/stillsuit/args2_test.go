@@ -146,3 +146,45 @@ func TestUsageHasRebuildAll(t *testing.T) {
 		t.Error("usage misses --rebuild-all")
 	}
 }
+
+func TestParseArgsAddDir(t *testing.T) {
+	a, err := parseArgs([]string{"--add-dir", "../a", "-p", "--add-dir=~/b", "c", "--", "--add-dir", "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(a.AddDirs, []string{"../a", "~/b"}) {
+		t.Errorf("add dirs: %v", a.AddDirs)
+	}
+	// One value only, so "c" goes to claude. After "--" nothing is parsed.
+	want := []string{"-p", "c", "--", "--add-dir", "d"}
+	if !reflect.DeepEqual(a.ClaudeArgs, want) {
+		t.Errorf("claude args: %v", a.ClaudeArgs)
+	}
+	a, err = parseArgs([]string{"--add-dir", "./-x"})
+	if err != nil || !reflect.DeepEqual(a.AddDirs, []string{"./-x"}) {
+		t.Errorf("./-x: got %+v, %v", a, err)
+	}
+}
+
+func TestParseArgsBadAddDir(t *testing.T) {
+	for _, args := range [][]string{
+		{"--add-dir"},
+		{"--add-dir", ""},
+		{"--add-dir="},
+		{"--add-dir", "--rebuild"},
+		{"--add-dir=-x"},
+	} {
+		if _, err := parseArgs(args); err == nil {
+			t.Errorf("%q accepted", args)
+		}
+	}
+	if code := run([]string{"--add-dir="}); code != 2 {
+		t.Errorf("empty --add-dir: code %d, want 2", code)
+	}
+}
+
+func TestUsageHasAddDir(t *testing.T) {
+	if !strings.Contains(usage, "--add-dir PATH") {
+		t.Error("usage misses --add-dir")
+	}
+}
