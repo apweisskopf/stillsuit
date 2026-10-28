@@ -18,6 +18,13 @@ const (
 	// password. Set by ghproxy, read by the gh wrapper and git config in
 	// the image.
 	EnvGitHubProxy = "STILLSUIT_GITHUB_PROXY"
+	// EnvSSHAgent holds the address of the SSH agent filter as the
+	// container sees it, host:port. Set by sshagent, read by the SSH relay
+	// in the image.
+	EnvSSHAgent = "STILLSUIT_SSH_AGENT"
+	// EnvSSHAgentPassword holds the filter password. The relay sends it
+	// first on each connection.
+	EnvSSHAgentPassword = "STILLSUIT_SSH_AGENT_PASSWORD"
 )
 
 // Session is the state of one container run.

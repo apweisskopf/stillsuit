@@ -93,6 +93,7 @@ type Reason string
 
 const (
 	ReasonMessage        Reason = "message"
+	ReasonTooLong        Reason = "too-long"
 	ReasonParse          Reason = "parse"
 	ReasonBindSignature  Reason = "bind-signature"
 	ReasonHostUnknown    Reason = "host-unknown"

@@ -49,6 +49,10 @@ type Spec struct {
 	// Contribution.ClaudeArgs are left out.
 	// It is for tests. Leave it empty in normal use.
 	Command []string
+	// SSH runs the command through SSHStartScript and sets SSH_AUTH_SOCK
+	// to SSHAuthSock. Set it when SSH hosts are set. The contribution must
+	// then carry the env of the SSH agent filter.
+	SSH bool
 	// SessionID goes into the LabelSession label. The orphan sweep uses it
 	// to find containers left behind by a dead session. Empty means no label.
 	SessionID string
@@ -56,8 +60,8 @@ type Spec struct {
 	// Run fills both from the host git config if both are empty.
 	GitName, GitEmail string
 	// Contribution is the merged result of all packages. It must not set
-	// the vars that BuildArgs owns: HOME, the proxy vars and the git
-	// identity vars.
+	// the vars that BuildArgs owns: HOME, SSH_AUTH_SOCK, the proxy vars
+	// and the git identity vars.
 	Contribution session.Contribution
 	Stdin        io.Reader
 	Stdout       io.Writer

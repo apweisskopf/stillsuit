@@ -62,6 +62,7 @@ Rules:
 | `internal/ghproxy` git, curl, gh | short | git and gh on the host through the proxy. With a read config a push is denied. With a write config a push, a release with an asset and an allowed mutation reach the fake |
 | `internal/image` `TestEnsureAndTrust` | about 2 min | first build, second run reuses it, curl trusts a leaf, git has no certificate error, `gh`, `aws` and `claude` run, the wrapper refuses without its variable, `DISABLE_AUTOUPDATER=1` |
 | `internal/image` `TestProxyCATrust` | about 75 s | both CAs are in the store, curl trusts a leaf from the test proxy CA |
+| `internal/image` `TestSSHRelay` | not measured | the relay against a TCP stub with a password check: `ssh-add -l` lists the stub key, socket dir 0700 and socket 0600, the command runs in place of the start script with its exit code, a wrong password gets no agent, exit 122 without the filter env |
 | `internal/container` | about 75 s | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is writable, the exit code passes through, the container is gone, a missing image gives a podman error |
 | `internal/claudedir` `TestMountsInContainer` | short | host memory and other projects are hidden, `settings.json` is a replaceable copy, status line files are read-only, transcripts reach the host |
 | `internal/claudedir` `TestClaudeStartsWithoutPrompts` | short | no welcome screen, no auto mode intro, no trust dialog, auto mode on. Skipped without `STILLSUIT_TEST_CLAUDE_TOKEN` |
