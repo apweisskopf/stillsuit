@@ -28,6 +28,7 @@ import (
 	"stillsuit/internal/ca"
 	"stillsuit/internal/claudedir"
 	"stillsuit/internal/claudetoken"
+	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
@@ -48,6 +49,9 @@ type Options struct {
 	AddDirs []string
 	// AWSProfiles get credentials in the session.
 	AWSProfiles []string
+	// SSHHosts are the allowed SSH logins, without duplicates. Not used
+	// yet.
+	SSHHosts []config.SSHHost
 	// ProxyCAFile is passed to the GitHub proxy as ExtraCAFile and to the
 	// image build.
 	ProxyCAFile string

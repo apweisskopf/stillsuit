@@ -13,6 +13,9 @@ type Args struct {
 	// AddDirs are the --add-dir values as given, in order.
 	AddDirs     []string
 	AWSProfiles []string
+	// SSHHosts are the --ssh-host values in order, checked but with
+	// duplicates.
+	SSHHosts []config.SSHHost
 	// Config is the --config value as given. Empty means the default path.
 	Config string
 	// Rebuild and RebuildAll force an image rebuild. RebuildAll wins.
@@ -70,6 +73,18 @@ func parseArgs(args []string) (Args, error) {
 				return a, err
 			}
 			a.AWSProfiles = append(a.AWSProfiles, args[i])
+		case arg == "--ssh-host":
+			if i+1 >= len(args) {
+				return a, errors.New("--ssh-host needs a value")
+			}
+			i++
+			if err := a.addSSHHost(args[i]); err != nil {
+				return a, err
+			}
+		case strings.HasPrefix(arg, "--ssh-host="):
+			if err := a.addSSHHost(strings.TrimPrefix(arg, "--ssh-host=")); err != nil {
+				return a, err
+			}
 		case arg == "--config":
 			if i+1 >= len(args) {
 				return a, errors.New("--config needs a value")
@@ -100,6 +115,20 @@ func checkProfile(v string) error {
 	if v == "" || strings.HasPrefix(v, "-") {
 		return fmt.Errorf("--aws-profile needs a profile name, got %q", v)
 	}
+	return nil
+}
+
+// addSSHHost refuses an empty value, a value that looks like a flag and
+// one that breaks the SSH host rules.
+func (a *Args) addSSHHost(v string) error {
+	if v == "" || strings.HasPrefix(v, "-") {
+		return fmt.Errorf("--ssh-host needs USER@HOST or USER@HOST:PORT, got %q", v)
+	}
+	h, err := config.ParseSSHHost(v)
+	if err != nil {
+		return fmt.Errorf("--ssh-host %q: %w", v, err)
+	}
+	a.SSHHosts = append(a.SSHHosts, h)
 	return nil
 }
 
@@ -140,12 +169,29 @@ func loadConfig(dir, flag string) (config.Config, error) {
 }
 
 // resolveProfiles returns the profiles from the flags if there are any,
-// else the ones from the config.
+// else the ones from the config. A duplicate flag counts once.
 func resolveProfiles(cfg, flags []string) []string {
-	if len(flags) > 0 {
-		return flags
+	if len(flags) == 0 {
+		return cfg
 	}
-	return cfg
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range flags {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// resolveSSHHosts returns the SSH hosts from the flags if there are any,
+// else the ones from the config. A duplicate flag counts once.
+func resolveSSHHosts(cfg, flags []config.SSHHost) []config.SSHHost {
+	if len(flags) == 0 {
+		return cfg
+	}
+	return config.DedupSSHHosts(flags)
 }
 
 const usage = `Usage: stillsuit [stillsuit flags] [claude args]
@@ -157,6 +203,10 @@ Stillsuit flags:
                       path. Repeat for more.
   --aws-profile NAME  Give the session credentials for this AWS profile.
                       Repeat for more. Replaces aws_profiles from the config.
+  --ssh-host USER@HOST
+                      Allow SSH logins as USER on HOST through the host
+                      ssh-agent. USER@HOST:PORT works too. Repeat for more.
+                      Replaces ssh_hosts from the config.
   --config PATH       Read the config from this file instead of
                       ~/.config/stillsuit/config.json. The file must exist.
   --rebuild           Rebuild the image to get the newest gh, Claude Code and

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"stillsuit/internal/config"
 )
 
 func TestParseArgsAfterDoubleDash(t *testing.T) {
@@ -57,6 +59,9 @@ func TestResolveProfiles(t *testing.T) {
 	}
 	if got := resolveProfiles(cfg, []string{"b", "c"}); !reflect.DeepEqual(got, []string{"b", "c"}) {
 		t.Errorf("got %v", got)
+	}
+	if got := resolveProfiles(cfg, []string{"b", "c", "b"}); !reflect.DeepEqual(got, []string{"b", "c"}) {
+		t.Errorf("duplicate: got %v", got)
 	}
 }
 
@@ -186,5 +191,69 @@ func TestParseArgsBadAddDir(t *testing.T) {
 func TestUsageHasAddDir(t *testing.T) {
 	if !strings.Contains(usage, "--add-dir PATH") {
 		t.Error("usage misses --add-dir")
+	}
+}
+
+func TestParseArgsSSHHost(t *testing.T) {
+	a, err := parseArgs([]string{"--ssh-host", "u@h", "-p", "--ssh-host=git@g.example.com:2222", "x", "--", "--ssh-host", "v@h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []config.SSHHost{{User: "u", Host: "h"}, {User: "git", Host: "g.example.com", Port: 2222}}
+	if !reflect.DeepEqual(a.SSHHosts, want) {
+		t.Errorf("ssh hosts: %+v", a.SSHHosts)
+	}
+	if !reflect.DeepEqual(a.ClaudeArgs, []string{"-p", "x", "--", "--ssh-host", "v@h"}) {
+		t.Errorf("claude args: %v", a.ClaudeArgs)
+	}
+}
+
+func TestParseArgsBadSSHHost(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		msg  string
+	}{
+		{[]string{"--ssh-host"}, "needs a value"},
+		{[]string{"--ssh-host", ""}, "needs USER@HOST"},
+		{[]string{"--ssh-host="}, "needs USER@HOST"},
+		{[]string{"--ssh-host", "--rebuild"}, "needs USER@HOST"},
+		{[]string{"--ssh-host=-u@h"}, "needs USER@HOST"},
+		{[]string{"--ssh-host", "h"}, "exactly one @"},
+		{[]string{"--ssh-host=u@h:0"}, "leading zero"},
+		{[]string{"--ssh-host", "u@1.2.3"}, "four parts"},
+		{[]string{"--ssh-host", "u@*.example.com"}, "wildcard"},
+		{[]string{"--ssh-host", "u@[::1]:22"}, "brackets"},
+		{[]string{"--ssh-host", "u@h", "--ssh-host", "u@h."}, `"u@h."`},
+	} {
+		_, err := parseArgs(tc.args)
+		if err == nil || !strings.Contains(err.Error(), tc.msg) || !strings.Contains(err.Error(), "--ssh-host") {
+			t.Errorf("%q: err = %v, want %q", tc.args, err, tc.msg)
+		}
+	}
+	if code := run([]string{"--ssh-host=u@"}); code != 2 {
+		t.Errorf("bad --ssh-host: code %d, want 2", code)
+	}
+}
+
+func TestResolveSSHHosts(t *testing.T) {
+	cfg := []config.SSHHost{{User: "a", Host: "h"}}
+	if got := resolveSSHHosts(cfg, nil); !reflect.DeepEqual(got, cfg) {
+		t.Errorf("got %+v", got)
+	}
+	flags := []config.SSHHost{
+		{User: "b", Host: "h"},
+		{User: "b", Host: "H", Port: 22},
+		{User: "c", Host: "h", Port: 2222},
+		{User: "b", Host: "h"},
+	}
+	want := []config.SSHHost{{User: "b", Host: "h"}, {User: "c", Host: "h", Port: 2222}}
+	if got := resolveSSHHosts(cfg, flags); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestUsageHasSSHHost(t *testing.T) {
+	if !strings.Contains(usage, "--ssh-host USER@HOST") {
+		t.Error("usage misses --ssh-host")
 	}
 }
