@@ -9,6 +9,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Component | What it does | Runs on |
 | --- | --- | --- |
 | GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to allowed ones. See [github-proxy.md](spec/github-proxy.md). | host |
+| SSH agent filter | Serves a filtered ssh-agent to the container over TCP. Checks binds and sign requests against the `user@host` allowlist and passes allowed ones to the host agent. See [ssh.md](spec/ssh.md). | host |
 | CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
 | Image build | Builds the image from an embedded Containerfile. Bakes in the stillsuit CA, the optional upstream proxy CA and the `gh` wrapper. See [image.md](spec/image.md). | host (podman build) |
 | Claude dir prep | Builds the Claude config the container sees: read-only mounts of shared config, a generated `claude.json` and managed settings. See [container.md](spec/container.md). | host |
@@ -16,6 +17,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the project dir, the added dirs and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
+| SSH relay | Turns the TCP port of the agent filter into the unix socket in `SSH_AUTH_SOCK`. Only with SSH hosts. See [image.md](spec/image.md#the-ssh-relay). | container |
 | Claude Code, git, gh, aws | The agent and its tools. They see only the mounts, the env and the proxy. | container |
 
 ## Main flows
@@ -60,6 +62,29 @@ Writes take the same path. They need a repo rule with `write`.
 
 See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
+### An SSH login
+
+The private key stays in the host agent. The filter knows the target by its host key, taken from the host `~/.ssh/known_hosts` at start.
+
+```
+container                       agent filter (host)              host ssh-agent
+---------                       -------------------              --------------
+ssh user@host
+ key exchange with the host
+ agent socket --> SSH relay
+   TCP + password ----------->  check password
+ session-bind --------------->  verify the host signature,
+                                host key allowed?  ------------>  bind passed on
+ sign request --------------->  user auth for this session,
+                                user@host allowed?
+                                  deny:  failure to the client
+                                  allow: ---------------------->  signs
+ <----------------------------  signature <----------------------
+```
+
+- With `ssh -A`, each hop is a forwarding bind and must be an allowed host. The last bind names the login target.
+- Other agent messages, such as adding or removing keys, are denied and never reach the host agent.
+
 ### Session start and stop
 
 The cheap checks come first, so a missing login fails before the slow image build. `internal/app` owns the order. See [session.md](spec/session.md) for the full list.
@@ -68,7 +93,7 @@ The cheap checks come first, so a missing login fails before the slow image buil
 start                                       stop (also after a failed start)
 -----                                       ----
 1. checks: not root, project dir            1. remove the container
-2. open the log                             2. stop the GitHub proxy
+2. open the log                             2. stop the GitHub proxy and the SSH agent filter
 3. preflight, sweep dead sessions           3. delete the session dir
 4. create the session dir                   4. close the log
 5. GitHub token, Claude token
@@ -76,8 +101,9 @@ start                                       stop (also after a failed start)
 7. AWS credentials
 8. Claude dir
 9. start the GitHub proxy
-10. merge the contributions
-11. run the container and wait
+10. SSH dir, start the SSH agent filter
+11. merge the contributions
+12. run the container and wait
 ```
 
 Each start step that sets something up registers its undo step. A failure undoes only what ran before it.
@@ -153,16 +179,19 @@ host (trusted)                          container (untrusted)
 GitHub token (memory only)              project dir (rw)
 CA private key                          proxy URL and password (env)
 SSO session, gh login data              AWS role credentials (ro mount)
+SSH private keys (host ssh-agent)       agent filter address and password (env)
+host ~/.ssh                             ssh config, known_hosts of allowed hosts (ro mounts)
 host Claude config, other projects      Claude token (env)
 GitHub proxy and its rules              stillsuit CA cert (public)
+SSH agent filter and its allowlist
 session log                             shared Claude config (ro mounts)
                                         transcripts of this project (rw)
 ```
 
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
 - Writes: the project dir, the transcripts of this project and its own tmpfs `HOME`. Shared Claude config and the AWS dir are read-only.
-- Reaches: the GitHub proxy, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
-- Stays on the host: the GitHub token, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
+- Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
+- Stays on the host: the GitHub token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
 
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 
@@ -179,6 +208,8 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/ghproxy` | GitHub proxy |
 | `internal/ghproxy/rules` | request rules, no I/O |
 | `internal/ghproxy/fakegithub` | fake GitHub for tests |
+| `internal/sshagent` | SSH agent filter, host agent connection, known_hosts lookup |
+| `internal/sshagent/rules` | bind and sign checks, no I/O |
 | `internal/ca` | stillsuit CA |
 | `internal/image` | image build and embedded files |
 | `internal/claudedir` | Claude dir prep |
@@ -196,4 +227,6 @@ Import rules:
 - `internal/ghproxy` imports `internal/config` for the rule list and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation it returns "needs lookup" with the node id and type. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
+- `internal/sshagent` imports `internal/config` for the `ssh_hosts` list. `internal/sshagent/rules` imports no other stillsuit package.
+- The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.
 - `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.

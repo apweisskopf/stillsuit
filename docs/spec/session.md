@@ -9,7 +9,7 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 1. Refuse to run as root.
 2. Check the project dir and the added dirs, see [cli.md](cli.md).
 3. Open the session log.
-4. Preflight, see [cli.md](cli.md). Check `proxy_ca_file`.
+4. Preflight, see [cli.md](cli.md). Check `proxy_ca_file`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
 5. Remove containers and session dirs left by crashed runs (sweep, below).
 6. Create the session dir. Check that the project, added dir and home paths can be mounted.
 7. Get the GitHub token, then the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
@@ -17,21 +17,22 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 9. Write the AWS credentials for each profile.
 10. Prepare the Claude dir, see [container.md](container.md).
 11. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
-12. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error.
-13. Start the container and wait for it.
+12. With SSH hosts, write the session `ssh/` dir and start the SSH agent filter, see [ssh.md](ssh.md).
+13. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error.
+14. Start the container and wait for it.
 
 ## Stop
 
 Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
 1. Remove the container (`podman rm -f --ignore`). It is registered before the container starts, so a container that podman left behind after an error is removed too.
-2. Stop the proxy. It closes the listener and all open connections.
+2. Stop the GitHub proxy and the SSH agent filter. Each closes its listener and all open connections.
 3. Delete the session dir and release its lock.
 4. Close the log file. The log is kept.
 
 A failing step undoes only what was set up before it. A failing cleanup step does not stop the others. Its error is printed.
 
-Guarantee: after exit there is no container, no listening proxy and no session dir. This is checked by hand, see [../testing.md](../testing.md).
+Guarantee: after exit there is no container, no listening proxy or agent filter and no session dir. This is checked by hand, see [../testing.md](../testing.md).
 
 ## Signals
 
@@ -45,7 +46,7 @@ Guarantee: after exit there is no container, no listening proxy and no session d
 
 - `~/.local/state/stillsuit/sessions/<random>`, mode 0700. The state dir is mode 0700 too.
 - It is under the home dir, not the system temp dir, because podman machine on macOS does not share the temp dir.
-- It holds the generated files: AWS credentials, `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
+- It holds the generated files: AWS credentials, the `ssh/` dir, `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
 - Deleted at exit.
 - A lock (`flock` on `.lock` in the dir) is held for the whole session. A dead process frees it, which marks the session as dead.
 
@@ -65,6 +66,6 @@ If a run crashes (for example `kill -9`), the next run removes the leftover dir 
 - `~/.local/state/stillsuit/logs/<time>-<random>.log`, mode 0600, in a dir with mode 0700. One file per run.
 - It is outside the session dir, so it survives the cleanup.
 - On an error stillsuit prints the log path.
-- It holds the session steps, the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the AWS profile names with expiry times, the Claude dir notes, and the container start and exit.
-- It never holds a token, the proxy password or AWS secrets.
+- It holds the session steps, the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the Claude dir notes, and the container start and exit.
+- It never holds a token, the proxy password, the agent filter password, SSH sign data or AWS secrets.
 - Logs are not rotated.

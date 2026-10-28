@@ -6,6 +6,7 @@
 | `gh` placeholder token | a dummy value | nowhere, it is not valid |
 | AWS role credentials | yes, short-lived | the session dir, read-only mount |
 | Claude Code token | yes, 1 year | `~/.config/stillsuit/claude-token` on the host |
+| SSH private keys | never | the host ssh-agent, behind the SSH agent filter |
 
 ## GitHub
 
@@ -51,6 +52,14 @@ Known quirks:
 - Long-running SDK processes keep credentials in memory until restart. The AWS CLI reads the file on every call.
 - The agent can read and copy the credentials. They expire with the permission set session duration, 1 to 12 hours, and cannot be revoked early.
 - Mount test with podman: a directory mount shows in-place writes at once. An atomic rename leaves a gap or breaks a single-file mount. Hence the directory mount and the in-place write.
+
+## SSH
+
+The keys stay in the host ssh-agent. The container gets a filtered agent that signs logins for the configured `user@host` pairs only. The host is known by its host key from the host `~/.ssh/known_hosts`. See [ssh.md](ssh.md).
+
+- No key is created, copied or added.
+- The agent can list the public keys and their comments. It cannot read a private key.
+- Use ends with the session. What a login does on the remote host can last longer, see [overview.md](overview.md#accepted-risks).
 
 ## Claude Code token
 
