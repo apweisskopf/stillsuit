@@ -12,12 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"stillsuit/internal/claudedir"
+	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/fakegithub"
 	"stillsuit/internal/ghproxy/rules"
@@ -58,6 +60,10 @@ func TestSessionIntegration(t *testing.T) {
 	t.Run("read", func(t *testing.T) {
 		fake := fakegithub.New(t)
 		rc := rules.Config{HasSection: true, Rules: []rules.Rule{{Match: fakegithub.Repo, Permission: rules.PermRead}}}
+		// An added dir next to the project, mounted read-write at its path.
+		added := h.tempDir(t, "added-")
+		h.addDirs = []string{added}
+		defer func() { h.addDirs = nil }()
 		script := `
 echo "== lsremote"
 git ls-remote ` + fakegithub.RepoURL + ` HEAD && echo LSREMOTE_OK
@@ -80,6 +86,7 @@ fi
 [ -e "$HOME/.claude.json" ] && echo claudejson_exists
 [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && echo oauth_token_set
 touch "$PWD/created-in-container" && echo project_write_ok
+touch "` + added + `/created-in-container" && echo added_write_ok
 `
 		hostSettings := filepath.Join(home, ".claude", "settings.json")
 		settingsBefore, settingsErr := os.ReadFile(hostSettings)
@@ -87,7 +94,7 @@ touch "$PWD/created-in-container" && echo project_write_ok
 
 		for _, want := range []string{
 			"LSREMOTE_OK", fake.Head + "\tHEAD", "login=" + fakegithub.Login, "claudejson_exists",
-			"oauth_token_set", "project_write_ok",
+			"oauth_token_set", "project_write_ok", "added_write_ok",
 			"denied by GitHub proxy", "needs permission write", "push_exit=128",
 		} {
 			if !strings.Contains(out, want) {
@@ -117,16 +124,56 @@ touch "$PWD/created-in-container" && echo project_write_ok
 			}
 		}
 
-		// The file from the container belongs to the developer.
-		st2, err := os.Stat(filepath.Join(proj, "created-in-container"))
-		if err != nil {
-			t.Fatalf("file not created: %v", err)
-		}
-		if uid := st2.Sys().(*syscall.Stat_t).Uid; int(uid) != os.Getuid() {
-			t.Errorf("file owner uid = %d, want %d", uid, os.Getuid())
+		// The files from the container belong to the developer.
+		for _, dir := range []string{proj, added} {
+			st2, err := os.Stat(filepath.Join(dir, "created-in-container"))
+			if err != nil {
+				t.Fatalf("file not created: %v", err)
+			}
+			if uid := st2.Sys().(*syscall.Stat_t).Uid; int(uid) != os.Getuid() {
+				t.Errorf("file owner uid in %s = %d, want %d", dir, uid, os.Getuid())
+			}
 		}
 		if !strings.Contains(logData, "allow GET api.github.com /user") {
 			t.Error("gh request did not go through the proxy")
+		}
+	})
+
+	t.Run("added parent", func(t *testing.T) {
+		fake := fakegithub.New(t)
+		// An added dir that contains the project. The project mount sits on
+		// top of its mount.
+		parent := h.tempDir(t, "parent-")
+		if err := os.WriteFile(filepath.Join(parent, "parent-file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.addDirs, h.projParent, h.markProject = []string{parent}, parent, "created-by-test"
+		defer func() { h.addDirs, h.projParent, h.markProject = nil, "", "" }()
+		script := `
+[ -e "$PWD/created-by-test" ] && echo project_content_ok
+[ -e "` + parent + `/parent-file" ] && echo parent_content_ok
+touch "$PWD/created-in-container" && echo project_write_ok
+touch "` + parent + `/created-in-container" && echo parent_write_ok
+`
+		out, _, proj := h.run(t, fake, rules.Config{}, script)
+
+		if filepath.Dir(proj) != parent {
+			t.Fatalf("project %s is not in %s", proj, parent)
+		}
+		for _, want := range []string{"project_content_ok", "parent_content_ok", "project_write_ok", "parent_write_ok"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q", want)
+			}
+		}
+		for _, dir := range []string{proj, parent} {
+			if _, err := os.Stat(filepath.Join(dir, "created-in-container")); err != nil {
+				t.Errorf("file not created in %s: %v", dir, err)
+			}
+		}
+		// The shell command replaces claude, so its argv cannot show the
+		// arg. The unit tests check that BuildArgs puts it there.
+		if !slices.Contains(h.claudeArgs, "--add-dir="+parent) {
+			t.Errorf("claude args %v lack --add-dir=%s", h.claudeArgs, parent)
 		}
 	})
 
@@ -192,6 +239,38 @@ type sessionHarness struct {
 	home     string
 	cfgDir   string
 	imageTag *string
+	// addDirs go to the next run as --add-dir values.
+	addDirs []string
+	// projParent, if set, is the dir the next run makes its project in.
+	projParent string
+	// markProject, if set, is a file the next run makes in its project
+	// before the session starts.
+	markProject string
+	// claudeArgs are the claude args of the last run's contributions. The
+	// shell command replaces claude, so they never reach an argv.
+	claudeArgs []string
+}
+
+// tempDir makes a dir that the container can mount and removes it at the
+// end of the test. It returns the resolved path. podman machine shares the
+// home dir, not /tmp.
+func (h *sessionHarness) tempDir(t *testing.T, prefix string) string {
+	t.Helper()
+	base := filepath.Join(h.home, ".cache", "stillsuit-test")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	// The container sees only the resolved path.
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }
 
 // run runs one session with the fake GitHub, the rules and the script in
@@ -205,11 +284,19 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	if err := os.MkdirAll(base, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if h.projParent != "" {
+		base = h.projParent
+	}
 	proj, err := os.MkdirTemp(base, "app-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(proj) })
+	if h.markProject != "" {
+		if err := os.WriteFile(filepath.Join(proj, h.markProject), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	resolved, err := filepath.EvalSymlinks(proj)
 	if err != nil {
 		t.Fatal(err)
@@ -247,6 +334,11 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		*h.imageTag = tag
 		return tag, err
 	}
+	runContainerReal := st.runContainer
+	st.runContainer = func(ctx context.Context, spec container.Spec) (int, error) {
+		h.claudeArgs = spec.Contribution.ClaudeArgs
+		return runContainerReal(ctx, spec)
+	}
 	st.ghToken = func(context.Context) (string, error) { return fakegithub.Token, nil }
 	startProxyReal := st.startProxy
 	st.startProxy = func(ctx context.Context, c ghproxy.Config) (proxy, error) {
@@ -270,6 +362,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		ConfigDir:   h.cfgDir,
 		Home:        home,
 		ProjectDir:  proj,
+		AddDirs:     h.addDirs,
 		GitHubRules: rc,
 		ClaudeArgs:  []string{script},
 		Stdin:       strings.NewReader(""),

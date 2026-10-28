@@ -94,9 +94,13 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 	}
 	args = append(args, "--mount", "type=tmpfs,destination="+spec.HomeDir+",tmpfs-mode=0700,U=true")
 
-	mounts := append([]session.Mount{{Host: spec.Workdir, Container: spec.Workdir}},
-		spec.Contribution.Mounts...)
+	mounts := append(dirMounts(spec.Workdir, spec.AddDirs), spec.Contribution.Mounts...)
+	seen := map[string]bool{}
 	for _, m := range mounts {
+		if seen[m.Container] {
+			return Built{}, fmt.Errorf("container: two mounts at %s", m.Container)
+		}
+		seen[m.Container] = true
 		v, err := mountArg(m)
 		if err != nil {
 			return Built{}, err
@@ -122,6 +126,32 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 	}
 	args = append(args, spec.ClaudeArgs...)
 	return Built{Args: args, Env: env}, nil
+}
+
+// dirMounts returns the read-write mounts of the project dir and the added
+// dirs, each at its host path. An added dir that contains the project dir
+// comes before it, so the project mount sits on top. The others follow the
+// project dir in the given order.
+func dirMounts(workdir string, added []string) []session.Mount {
+	var before, after []session.Mount
+	for _, d := range added {
+		m := session.Mount{Host: d, Container: d}
+		if contains(d, workdir) {
+			before = append(before, m)
+		} else {
+			after = append(after, m)
+		}
+	}
+	// Parents first, in case two of them contain the project dir.
+	sort.SliceStable(before, func(i, j int) bool { return len(before[i].Host) < len(before[j].Host) })
+	out := append(before, session.Mount{Host: workdir, Container: workdir})
+	return append(out, after...)
+}
+
+// contains reports whether p is strictly inside dir.
+func contains(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func mountArg(m session.Mount) (string, error) {

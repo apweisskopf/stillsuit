@@ -25,6 +25,11 @@ type Spec struct {
 	// Workdir is the working dir inside the container. It is the resolved
 	// project path. It is mounted read-write at the same path.
 	Workdir string
+	// AddDirs are more host dirs, mounted read-write at the same path. Each
+	// must be absolute with symlinks resolved. A dir that contains Workdir
+	// is mounted before Workdir, the others after it in the given order.
+	// internal/app leaves out dirs that are visible through another mount.
+	AddDirs []string
 	// HomeDir is the host home path. It becomes HOME in the container.
 	HomeDir string
 	// UID and GID run the container process. Run fills them from the host

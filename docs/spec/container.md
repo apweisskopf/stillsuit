@@ -1,6 +1,6 @@
 # Container
 
-The container runs `claude` from the [image](image.md) with the project dir mounted. Every run starts from the image. Nothing survives except the mounted host dirs.
+The container runs `claude` from the [image](image.md) with the project dir and the added dirs mounted. Every run starts from the image. Nothing survives except the mounted host dirs.
 
 ## Run settings
 
@@ -30,6 +30,7 @@ The path does not exist in the image. `HOME` is an empty tmpfs (mode 0700, owned
 | Host | Container | Mode |
 | --- | --- | --- |
 | project dir, symlinks resolved | same path | rw |
+| each added dir, symlinks resolved, see [cli.md](cli.md#added-dirs) | same path | rw |
 | session `aws/` (only with AWS profiles) | `~/.aws` | ro |
 | session `claude/` | `~/.claude` | rw |
 | session `claude.json` | `~/.claude.json` | rw |
@@ -43,6 +44,8 @@ Rules:
 
 - Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh` or `~/.ssh`.
 - Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
+- The project dir and the added dirs come right after the `HOME` tmpfs. An added dir that contains the project dir comes before the project dir. Otherwise the project dir comes first, then the added dirs in the order given.
+- An added dir under `HOME` sits on top of the tmpfs like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
 - Symlinks of the top-level entries are resolved on the host. A symlink inside `skills/` and similar dirs that points outside `~/.claude` is dead in the container.
 - Mount targets inside the session `claude/` dir are created on the host by stillsuit, as the developer. If podman created them, they would belong to the subuid of container root and the session dir could not be deleted on Linux.
 - The `~/.claude/projects/<this project>/memory/` dir is created on the host if missing, so podman does not create the mount point.
@@ -75,7 +78,7 @@ stillsuit writes a minimal file per run. Nothing is copied from the host. It hol
 - `hasSeenAutoModeEntryWarning: true`
 - `projects.<resolved path>.hasTrustDialogAccepted: true`
 
-Without them the welcome screen, the auto mode intro and the trust dialog appear. The project key must be the resolved path. On macOS `/tmp` only mounts as `/private/tmp`.
+Without them the welcome screen, the auto mode intro and the trust dialog appear. The project key must be the resolved path. Added dirs get no entry, only the project dir is trusted. On macOS `/tmp` only mounts as `/private/tmp`.
 
 The file is a single-file mount and must be writable. Claude Code writes a temp file and renames it. The rename fails with `EBUSY` and Claude Code falls back to an in-place write, which works. The keys are undocumented, so check them again on a new Claude Code version.
 
@@ -157,7 +160,7 @@ Rules:
 
 ### Git
 
-- Identity: `user.name` and `user.email` are read from the host git config as seen from the project dir. No other git config or dotfile is copied.
+- Identity: `user.name` and `user.email` are read from the host git config as seen from the project dir. No other git config or dotfile is copied. The env vars apply in added dirs too, so an added repo with its own identity on the host gets the identity of the project dir.
 - `GIT_CONFIG_*` entries, in this order:
   - `http.https://github.com/.proxy` = the GitHub proxy URL
   - `url.https://github.com/.insteadOf` = `git@github.com:`
@@ -209,4 +212,4 @@ Rules:
 - Accepted risk: the container can reach every service on the host loopback, not only the stillsuit proxy. This is the same as on macOS. The proxy tunnel still refuses loopback targets.
 - Pasta is required. Podman fails with its own error if it is missing.
 - The first container start after an image rebuild is slow. Podman chowns the image for `keep-id` (`storage-chown-by-maps`). Later starts are fast. The delay is not measured yet.
-- Files created in the project dir belong to the developer, and `HOME` is writable. The container integration tests check both on Ubuntu.
+- Files created in the project dir and in added dirs belong to the developer, and `HOME` is writable. The container integration tests check both on Ubuntu.

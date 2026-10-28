@@ -1,15 +1,16 @@
 # CLI
 
 ```
-stillsuit [--aws-profile NAME]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
+stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
 ```
 
-stillsuit runs in the current dir. That dir is the project.
+stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts more dirs next to it, see [Added dirs](#added-dirs).
 
 ## Flags
 
 | Flag | Meaning |
 | --- | --- |
+| `--add-dir PATH` | Mount this host dir into the container and give it to claude. Takes exactly one value. Repeatable. `--add-dir=PATH` works too. Startup only, there is no config key. See [Added dirs](#added-dirs). |
 | `--aws-profile NAME` | Give the session credentials for this AWS profile. Repeatable. `--aws-profile=NAME` works too. Flags replace `aws_profiles` from the config file. |
 | `--config PATH` | Read the config from this file instead of `~/.config/stillsuit/config.json`. `--config=PATH` works too. See [Config file](#config-file). |
 | `--rebuild` | Rebuild the image to get the newest gh, Claude Code and mise. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
@@ -24,8 +25,45 @@ Rules:
 - A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
 - An empty `--config` value is an error too.
 - An empty `--aws-profile` value, or one that starts with `-`, is an error.
+- An empty `--add-dir` value, or one that starts with `-`, is an error. Write `./-dir` for a dir whose name starts with `-`.
+- `--add-dir` takes one value, unlike claude's own `--add-dir`. In `--add-dir a b`, `b` goes to claude as a normal argument. Repeat the flag for more dirs.
+- `--add-dir` after a bare `--` goes to claude unchanged. stillsuit mounts nothing for it.
 - `--bare` before `--` is refused. It ignores `CLAUDE_CODE_OAUTH_TOKEN`, so claude would start without a login.
 - `--version` is left to claude.
+
+## Added dirs
+
+`--add-dir PATH` makes another host dir available in the container, typically a sibling or parent git repo. claude still starts in the project dir.
+
+Path handling:
+
+- A bare `~` and a leading `~/` are expanded to the home dir. A path that starts with `~` followed by anything else, for example `~user/x`, is an error with exit code 2.
+- A relative path is relative to the current dir.
+- Symlinks are resolved. The resolved path is used from then on.
+- The path must exist and be a dir. Otherwise stillsuit exits with code 2, and the message names the path as given.
+- Each added dir goes through the same checks as the project dir, see [Refused dirs](#refused-dirs).
+
+Overlaps, compared on resolved paths:
+
+| Case | Own mount | `--add-dir` for claude |
+| --- | --- | --- |
+| equal to the project dir | no | no |
+| given twice | once | once |
+| inside the project dir | no, visible through the project mount | yes |
+| inside another added dir | no, visible through the outer mount | yes |
+| contains the project dir | yes, before the project mount, see [container.md](container.md#mounts) | yes |
+| none of the above | yes | yes |
+
+None of these cases is an error.
+
+What claude gets:
+
+- Each added dir is mounted read-write at its resolved path, so `../other` resolves the same inside the container as on the host.
+- stillsuit passes each dir to claude as one argument `--add-dir=<resolved path>`, in the order given, as the table above says. claude's own `--add-dir` takes several values, so the `=` form keeps a following argument from being read as another dir. These come after the `--model` flag that stillsuit may add and before the developer's claude args.
+- Only the project dir is trusted in `~/.claude.json`. Transcripts and history stay keyed on the project dir alone. See [container.md](container.md#claudejson).
+- The git identity is read from the project dir and applies in added dirs too, see [container.md](container.md#git).
+
+Dirs cannot be added to a running session.
 
 ## Config file
 
@@ -81,22 +119,27 @@ The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md
 | claude's code | claude ran and exited |
 | 0 | `--help` |
 | 1 | startup failed (preflight, token, image, proxy, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON |
-| 2 | bad arguments, `--bare`, or a refused project dir (list below) |
+| 2 | bad arguments, `--bare`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
 | 125, 126, 127 | podman itself failed. stillsuit returns the code with an error message |
 
 On every error after the session log is open, stillsuit prints its path.
 
-## Refused project dirs
+## Refused dirs
 
-stillsuit exits with code 2 when the project dir (with symlinks resolved) is:
+These rules apply to the project dir and to every added dir. stillsuit exits with code 2 when the dir (with symlinks resolved) is:
 
 - `/`, the home dir, or a parent of the home dir
 - `~/.config` itself
-- equal to, a parent of or inside one of: `~/.config/stillsuit`, the stillsuit state dir, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.claude`
+- equal to, a parent of or inside one of: `~/.config/stillsuit`, the stillsuit state dir, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.claude`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/Library`
+- equal to, a parent of or inside a system dir: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/tmp`, and on macOS also `/private` and `/System`
 
-stillsuit exits with code 1 when the project path or the home path contains `:` or `,`. These cannot be written safely in a mount argument. On macOS the project should be under the home dir, because podman machine shares only the home dir.
+System dirs hold host sockets, such as ssh-agent, gpg-agent and the podman API socket. The podman socket would let the agent start a container with the whole disk. Other system dirs hide parts of the image and break the container. "A parent of" matters: `/var` contains `/var/run`. Each system dir is checked as written and with symlinks resolved, because on macOS `/tmp`, `/var` and `/etc` point into `/private`, and on Linux `/var/run` usually points to `/run`. A system dir that does not exist is skipped. Other dirs such as `/opt`, `/srv`, `/mnt` and `/home` are allowed.
+
+For an added dir, the message names the path as given and the resolved path, and says it came from `--add-dir`. The message for a missing path or a path that is not a dir also names the path as given.
+
+stillsuit exits with code 1 when the project path, an added dir path or the home path contains `:` or `,`. These cannot be written safely in a mount argument. On macOS the project and the added dirs should be under the home dir, because podman machine shares only the home dir.
 
 stillsuit refuses to run as root (uid 0) and exits with code 1. The container user mapping needs a normal user.
 

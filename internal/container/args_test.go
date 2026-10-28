@@ -326,3 +326,70 @@ func TestNoProxyVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestDirMounts(t *testing.T) {
+	const proj = "/home/u/w/proj"
+	tests := []struct {
+		name  string
+		added []string
+		want  []string
+	}{
+		{"none", nil, []string{proj}},
+		{"siblings in given order", []string{"/home/u/w/b", "/home/u/w/a"}, []string{proj, "/home/u/w/b", "/home/u/w/a"}},
+		{"parent first", []string{"/home/u/x", "/home/u/w", "/home/u/y"}, []string{"/home/u/w", proj, "/home/u/x", "/home/u/y"}},
+		{"outer parent first", []string{"/home/u/w", "/home/u"}, []string{"/home/u", "/home/u/w", proj}},
+		{"prefix is not a parent", []string{"/home/u/w/pro"}, []string{proj, "/home/u/w/pro"}},
+	}
+	for _, tc := range tests {
+		var got []string
+		for _, m := range dirMounts(proj, tc.added) {
+			if m.Host != m.Container || m.ReadOnly {
+				t.Errorf("%s: mount %+v", tc.name, m)
+			}
+			got = append(got, m.Host)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestBuildArgsAddDirs(t *testing.T) {
+	s := baseSpec()
+	s.AddDirs = []string{"/home/u/other", "/home"}
+	s.Contribution.ClaudeArgs = []string{"--model", "opus", "--add-dir=/home/u/other", "--add-dir=/home"}
+	b, err := BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vols []string
+	tmpfs := -1
+	for i, a := range b.Args {
+		if a == "-v" {
+			if tmpfs < 0 {
+				t.Errorf("-v before the HOME tmpfs")
+			}
+			vols = append(vols, b.Args[i+1])
+		}
+		if strings.HasPrefix(a, "type=tmpfs") {
+			tmpfs = i
+		}
+	}
+	wantVols := []string{"/home:/home", "/home/u/proj:/home/u/proj", "/home/u/other:/home/u/other", "/tmp/aws:/home/u/.aws:ro"}
+	if !reflect.DeepEqual(vols, wantVols) {
+		t.Errorf("mounts:\n got %q\nwant %q", vols, wantVols)
+	}
+	wantTail := []string{"stillsuit:abc", "claude", "--model", "opus", "--add-dir=/home/u/other", "--add-dir=/home",
+		"-p", "hello world", "--flag=x"}
+	if tail := b.Args[len(b.Args)-len(wantTail):]; !reflect.DeepEqual(tail, wantTail) {
+		t.Errorf("tail:\n got %q\nwant %q", tail, wantTail)
+	}
+}
+
+func TestBuildArgsRefusesTwoMountsAtOnePath(t *testing.T) {
+	s := baseSpec()
+	s.AddDirs = []string{"/home/u/.aws"}
+	if _, err := BuildArgs(s, nil, false); err == nil || !strings.Contains(err.Error(), "two mounts") {
+		t.Errorf("err = %v", err)
+	}
+}

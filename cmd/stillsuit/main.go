@@ -53,6 +53,7 @@ func run(argv []string) int {
 	code, err := app.Run(ctx, app.Options{
 		ConfigDir:   dir,
 		ProjectDir:  project,
+		AddDirs:     args.AddDirs,
 		AWSProfiles: resolveProfiles(cfg.AWSProfiles, args.AWSProfiles),
 		ProxyCAFile: cfg.ProxyCAFile,
 		GitHubRules: ghproxy.RulesFromConfig(cfg),

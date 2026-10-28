@@ -1,7 +1,7 @@
 // Package app wires the packages into one session. It owns the start
 // and stop order.
 //
-// Start: project dir guard, log, preflight, container sweep, dir sweep,
+// Start: project dir and added dir guard, log, preflight, container sweep, dir sweep,
 // session, GitHub token, Claude token, CA, image, AWS credentials, Claude
 // dir, GitHub proxy, container. The cheap checks come first, so a missing
 // login fails before the slow image build. Stop, in reverse and also after
@@ -43,6 +43,9 @@ type Options struct {
 	Home string
 	// ProjectDir is mounted read-write. Symlinks are resolved.
 	ProjectDir string
+	// AddDirs are the --add-dir values as given. Run resolves them, see
+	// resolveAddDirs.
+	AddDirs []string
 	// AWSProfiles get credentials in the session.
 	AWSProfiles []string
 	// ProxyCAFile is passed to the GitHub proxy as ExtraCAFile and to the
@@ -239,7 +242,18 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	}
 
 	// Before any side effect.
+	// The session, the workdir, the mounts and claude get the project path
+	// in one spelling, the one on disk.
+	project, err := resolveProject(o.ProjectDir)
+	if err != nil {
+		return 2, err
+	}
+	o.ProjectDir = project
 	if err := checkProjectDir(o.ProjectDir, home, o.ConfigDir); err != nil {
+		return 2, err
+	}
+	added, err := resolveAddDirs(o.AddDirs, o.ProjectDir, home, o.ConfigDir)
+	if err != nil {
 		return 2, err
 	}
 
@@ -279,7 +293,12 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	}
 	cl.add("remove session dir", s.Close)
 	s.Logf("session start dir=%s project=%s", s.Dir, s.ProjectPath)
-	for _, p := range []string{s.ProjectPath, home} {
+	paths := []string{s.ProjectPath, home}
+	for _, d := range added {
+		s.Logf("added dir %s mount=%t claude=%t", d.Path, d.Mount, d.ClaudeArg)
+		paths = append(paths, d.Path)
+	}
+	for _, p := range paths {
 		if err := container.CheckPath(p); err != nil {
 			return fail(err)
 		}
@@ -335,6 +354,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err != nil {
 		return fail(fmt.Errorf("merge: %w", err))
 	}
+	// After the --model flag of the claude dir and before the developer's
+	// claude args.
+	merged.ClaudeArgs = append(merged.ClaudeArgs, addDirClaudeArgs(added)...)
 
 	if startCtx.Err() != nil {
 		return interrupted(startCtx)
@@ -347,6 +369,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	code, err = st.runContainer(ctx, container.Spec{
 		Image:        tag,
 		Workdir:      s.ProjectPath,
+		AddDirs:      addDirMounts(added),
 		HomeDir:      home,
 		Name:         name,
 		SessionID:    filepath.Base(s.Dir),
