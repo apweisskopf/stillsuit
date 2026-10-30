@@ -21,6 +21,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"stillsuit/internal/nfs"
 	"stillsuit/internal/session"
 )
 
@@ -29,6 +30,10 @@ const ManagedSettingsPath = "/etc/claude-code/managed-settings.json"
 
 // stderr is where the notices about removed hooks go.
 var stderr io.Writer = os.Stderr
+
+// IsNFS reports whether a path is on NFS. Tests replace it, also tests
+// in internal/app.
+var IsNFS = nfs.Is
 
 // readOnlyEntries are the parts of ~/.claude shared read-only.
 var readOnlyEntries = []string{"plugins", "skills", "agents", "commands", "CLAUDE.md"}
@@ -47,6 +52,9 @@ func Prepare(ctx context.Context, s *session.Session, claudeArgs []string) (sess
 
 	// The projects dir must exist on the host before it can be mounted.
 	// memory/ is created too, so podman does not create the mount point.
+	if err := makeProjectDir(projDir); err != nil {
+		return session.Contribution{}, fmt.Errorf("create project dir: %w", err)
+	}
 	if err := os.MkdirAll(memDir, 0o700); err != nil {
 		return session.Contribution{}, fmt.Errorf("create project dir: %w", err)
 	}
@@ -182,6 +190,64 @@ func Prepare(ctx context.Context, s *session.Session, claudeArgs []string) (sess
 	}, nil
 }
 
+// makeProjectDir creates dir and its parents if dir is missing. dir is
+// the outer mount of the empty memory/ mount. On NFS the container
+// runtime needs go+x on it to create the memory/ target, so there it is
+// created 0711. Elsewhere it is 0700. A dir that exists is left as it is.
+func makeProjectDir(dir string) error {
+	if _, err := os.Stat(dir); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	onNFS, err := IsNFS(parent)
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0o700)
+	if onNFS {
+		mode = 0o711
+	}
+	if err := os.Mkdir(dir, mode); err != nil {
+		// Another session created it in between. It is not ours to change.
+		if errors.Is(err, fs.ErrExist) {
+			return nil
+		}
+		return err
+	}
+	// The umask may have removed go+x.
+	return os.Chmod(dir, mode)
+}
+
+// mkdirAllTraversable is os.MkdirAll with mode 0755 for the dirs it creates,
+// whatever the umask. Mount targets in the session claude/ dir lie inside
+// the claude/ mount, so on NFS the container runtime needs go+x on the
+// dirs on their way. Dirs that exist are left as they are.
+func mkdirAllTraversable(dir string) error {
+	var missing []string
+	for d := dir; ; d = filepath.Dir(d) {
+		_, err := os.Stat(d)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) || d == filepath.Dir(d) {
+			return err
+		}
+		missing = append(missing, d)
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		if err := os.Mkdir(missing[i], 0o755); err != nil {
+			return err
+		}
+		if err := os.Chmod(missing[i], 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // makeTarget creates the mount target for host at target. It is a dir if
 // host is a dir, else an empty file.
 func makeTarget(target, host string) error {
@@ -190,9 +256,9 @@ func makeTarget(target, host string) error {
 		return err
 	}
 	if fi.IsDir() {
-		return os.MkdirAll(target, 0o755)
+		return mkdirAllTraversable(target)
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+	if err := mkdirAllTraversable(filepath.Dir(target)); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o644)

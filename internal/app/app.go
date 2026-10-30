@@ -3,7 +3,7 @@
 //
 // Start: project dir and added dir guard, log, preflight, container sweep, dir sweep,
 // session, GitHub token, Claude token, CA, image, AWS credentials, Claude
-// dir, GitHub proxy, SSH dir and SSH agent filter, container. The cheap
+// dir, GitHub proxy, SSH dir and SSH agent filter, NFS check, container. The cheap
 // checks come first, so a missing login fails before the slow image build.
 // Stop, in reverse and also after a failed start: container, SSH agent
 // filter, proxy, session dir, log file.
@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,6 +35,7 @@ import (
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/image"
+	"stillsuit/internal/nfs"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
 )
@@ -108,6 +110,8 @@ type steps struct {
 	startProxy      func(ctx context.Context, c ghproxy.Config) (proxy, error)
 	sshDir          func(s *session.Session, hosts []sshagent.HostKeys) (session.Contribution, error)
 	startSSHFilter  func(ctx context.Context, c sshagent.Config) (sshFilter, error)
+	// isNFS is nil where the NFS check does not apply, see checkNFS.
+	isNFS           func(path string) (bool, error)
 	newName         func() string
 	runContainer    func(ctx context.Context, spec container.Spec) (int, error)
 	removeContainer func(name string) error
@@ -134,10 +138,21 @@ func realSteps() steps {
 		startSSHFilter: func(ctx context.Context, c sshagent.Config) (sshFilter, error) {
 			return sshagent.Start(ctx, c)
 		},
+		isNFS:           linuxOnly(nfs.Is),
 		newName:         container.NewName,
 		runContainer:    container.Run,
 		removeContainer: removeContainer,
 	}
+}
+
+// linuxOnly returns f on Linux and nil elsewhere. On macOS podman machine
+// reaches the home dir through the VM share, not as a subuid, so the NFS
+// check does not apply.
+func linuxOnly(f func(string) (bool, error)) func(string) (bool, error) {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	return f
 }
 
 // Run runs one session and returns the exit code of claude. The returned
@@ -401,6 +416,19 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// After the --model flag of the claude dir and before the developer's
 	// claude args.
 	merged.ClaudeArgs = append(merged.ClaudeArgs, addDirClaudeArgs(added)...)
+
+	// All mounts are known only now. The check runs before the container,
+	// which would fail with "Permission denied".
+	if st.isNFS != nil {
+		mounts := container.Mounts(container.Spec{
+			Workdir:      s.ProjectPath,
+			AddDirs:      addDirMounts(added),
+			Contribution: merged,
+		})
+		if err := checkNFS(mounts, st.isNFS); err != nil {
+			return fail(err)
+		}
+	}
 
 	if startCtx.Err() != nil {
 		return interrupted(startCtx)

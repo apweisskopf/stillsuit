@@ -336,8 +336,8 @@ func TestDirMounts(t *testing.T) {
 	}{
 		{"none", nil, []string{proj}},
 		{"siblings in given order", []string{"/home/u/w/b", "/home/u/w/a"}, []string{proj, "/home/u/w/b", "/home/u/w/a"}},
-		{"parent first", []string{"/home/u/x", "/home/u/w", "/home/u/y"}, []string{"/home/u/w", proj, "/home/u/x", "/home/u/y"}},
-		{"outer parent first", []string{"/home/u/w", "/home/u"}, []string{"/home/u", "/home/u/w", proj}},
+		{"parent replaces the project", []string{"/home/u/x", "/home/u/w", "/home/u/y"}, []string{"/home/u/x", "/home/u/w", "/home/u/y"}},
+		{"two parents", []string{"/home/u/w", "/home/u"}, []string{"/home/u/w", "/home/u"}},
 		{"prefix is not a parent", []string{"/home/u/w/pro"}, []string{proj, "/home/u/w/pro"}},
 	}
 	for _, tc := range tests {
@@ -375,7 +375,8 @@ func TestBuildArgsAddDirs(t *testing.T) {
 			tmpfs = i
 		}
 	}
-	wantVols := []string{"/home:/home", "/home/u/proj:/home/u/proj", "/home/u/other:/home/u/other", "/tmp/aws:/home/u/.aws:ro"}
+	// /home contains the project dir, so the project dir has no mount.
+	wantVols := []string{"/home/u/other:/home/u/other", "/home:/home", "/tmp/aws:/home/u/.aws:ro"}
 	if !reflect.DeepEqual(vols, wantVols) {
 		t.Errorf("mounts:\n got %q\nwant %q", vols, wantVols)
 	}

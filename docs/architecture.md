@@ -102,7 +102,7 @@ start                                       stop (also after a failed start)
 8. Claude dir
 9. start the GitHub proxy
 10. SSH dir, start the SSH agent filter
-11. merge the contributions
+11. merge the contributions, check nested mounts on NFS
 12. run the container and wait
 ```
 
@@ -213,6 +213,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/ca` | stillsuit CA |
 | `internal/image` | image build and embedded files |
 | `internal/claudedir` | Claude dir prep |
+| `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
 | `internal/claudetoken` | Claude token |
 | `internal/awscreds` | AWS credential writer |
 | `internal/container` | container run |
