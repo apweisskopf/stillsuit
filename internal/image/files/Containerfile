@@ -84,6 +84,13 @@ ENV PATH=/opt/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 COPY gh-wrapper.sh /usr/local/bin/gh
 RUN chmod 0755 /usr/local/bin/gh
 
+# SSH relay and its start script. Used only with SSH hosts. The relay runs
+# with /usr/bin/python3, so a python3 from mise cannot replace it.
+COPY ssh-relay.py /usr/local/lib/stillsuit/ssh-relay.py
+COPY ssh-start.sh /usr/local/bin/stillsuit-ssh-start
+RUN chmod 0644 /usr/local/lib/stillsuit/ssh-relay.py \
+    && chmod 0755 /usr/local/lib/stillsuit /usr/local/bin/stillsuit-ssh-start
+
 # Last, so a new CA only rebuilds the layers below. update-ca-certificates
 # trusts this one and the upstream proxy CA.
 COPY ca.crt /usr/local/share/ca-certificates/stillsuit-ca.crt

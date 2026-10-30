@@ -40,13 +40,14 @@ Rules:
 
 `go test ./...`. No podman, no network, no real credentials. External commands are replaced by fakes: a fake `podman`, `aws` or `gh` on `PATH`, or an unexported hook. Covered areas:
 
-- flag parsing, config loading, the project dir guard, added dir resolution and overlaps, the on-disk spelling of paths on a case-insensitive filesystem, preflight, the start and stop order with failing steps, signal exit codes
+- flag parsing, config loading, the project dir guard, added dir resolution and overlaps, the on-disk spelling of paths on a case-insensitive filesystem, preflight with the SSH host agent and known_hosts checks, the start and stop order with failing steps, the SSH steps only with SSH hosts, signal exit codes
 - CA creation, modes and leaf certificates
 - GitHub rules (table tests with allowed and denied cases, GraphQL strictness) and the proxy (fake upstream)
-- the generated `podman run` and `podman build` args, the mount order with added dirs, the `--add-dir` args for claude, the proxy env rewrite, the image tag
+- the generated `podman run` and `podman build` args, the SSH start script in front of claude, exit code 122 reported as an SSH relay failure, the mount order with added dirs, the `--add-dir` args for claude, the proxy env rewrite, the image tag
 - the Claude dir mounts, project dir name, `claude.json` and managed settings
 - the Claude token file and the AWS credential files, including refusal of long-lived profiles
 - session dir, lock and sweep
+- SSH agent filter, with host keys generated in the test, crafted binds and sign data, and a fake host agent: allowed and denied pairs, every bind and sign reason in [spec/ssh.md](spec/ssh.md#logging), forwarding chains, binds passed on to the fake agent, a bind the fake agent refuses that the filter still accepts with an `agent-bind-fail` line, denied messages never reaching it, the log escaping of user names (quotes, `\xNN`, the 64-byte cut with `...`, an empty user), the password check, the known_hosts lookup (plain, hashed, `[host]:port`, `@revoked`, `@cert-authority`) and the `ssh_hosts` and `--ssh-host` rules
 
 ### Integration
 
@@ -61,13 +62,15 @@ Rules:
 | `internal/ghproxy` git, curl, gh | short | git and gh on the host through the proxy. With a read config a push is denied. With a write config a push, a release with an asset and an allowed mutation reach the fake |
 | `internal/image` `TestEnsureAndTrust` | about 2 min | first build, second run reuses it, curl trusts a leaf, git has no certificate error, `gh`, `aws` and `claude` run, the wrapper refuses without its variable, `DISABLE_AUTOUPDATER=1` |
 | `internal/image` `TestProxyCATrust` | about 75 s | both CAs are in the store, curl trusts a leaf from the test proxy CA |
+| `internal/image` `TestSSHRelay` | not measured | the relay against a TCP stub with a password check: `ssh-add -l` lists the stub key, socket dir 0700 and socket 0600, the command runs in place of the start script with its exit code, a wrong password gets no agent, exit 122 without the filter env |
 | `internal/container` | about 75 s | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is writable, the exit code passes through, the container is gone, a missing image gives a podman error |
 | `internal/claudedir` `TestMountsInContainer` | short | host memory and other projects are hidden, `settings.json` is a replaceable copy, status line files are read-only, transcripts reach the host |
 | `internal/claudedir` `TestClaudeStartsWithoutPrompts` | short | no welcome screen, no auto mode intro, no trust dialog, auto mode on. Skipped without `STILLSUIT_TEST_CLAUDE_TOKEN` |
 | `internal/awscreds` `TestRealProfile` | short | `aws sts get-caller-identity` works with only the written files. Skipped without `STILLSUIT_TEST_AWS_PROFILE` |
+| `internal/app` `TestSessionIntegration/ssh` | not measured | local sshd test containers on one podman network, with generated host keys, and a test key in a fake host agent on a unix socket. No real host. `ssh` as an allowed pair works, another user fails with the agent refusal, an unknown host fails with the known_hosts guard message, `ssh -A` to an allowed hop and on to a second allowed host works, a hop to a host that is not allowed fails, `ssh-add` of a key fails and the fake agent keeps one key, `/etc/stillsuit/ssh` holds only `known_hosts` and `config`, `/etc/ssh/ssh_config.d/stillsuit.conf` is that `config`, there is no `~/.ssh`, the log has the allow and deny lines with their reasons, and a start script whose relay cannot create its socket exits 122 before claude runs, with the relay message |
 | `internal/app` `TestSessionIntegration` | about 90 s | a full session with a fake Claude token and the fake GitHub. See below |
 
-`TestSessionIntegration` runs four sessions: one with a `read` rule, one with a `write` rule, one with no `github` section and one with an added dir that contains the project dir. It checks in the container: `git ls-remote` of the fake repo, `gh api user`, with a read config `git push` fails with the proxy 403 and with a write config it lands in the bare repo, with no section `git ls-remote` and `gh api user` fail with `no github section` and the fake gets no request, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir and in an added dir belongs to the developer. With an added dir that contains the project dir, both are writable, the project path shows the project files, and the contributions give claude `--add-dir=<path>`. The shell command replaces claude, so its argv is checked only in unit tests. After the run: no container, the proxy port is closed, the session dir is gone, and the log holds neither token nor the proxy password.
+`TestSessionIntegration` runs six sessions: one with a `read` rule, one with a `write` rule, one with no `github` section, one with an added dir that contains the project dir and two with SSH hosts, see the row above. It checks in the container: `git ls-remote` of the fake repo, `gh api user`, with a read config `git push` fails with the proxy 403 and with a write config it lands in the bare repo, with no section `git ls-remote` and `gh api user` fail with `no github section` and the fake gets no request, without SSH hosts there is no `~/.ssh`, `/etc/stillsuit/ssh`, `/etc/ssh/ssh_config.d/stillsuit.conf`, `SSH_AUTH_SOCK` or filter env, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir and in an added dir belongs to the developer. With an added dir that contains the project dir, both are writable, the project path shows the project files, and the contributions give claude `--add-dir=<path>`. The shell command replaces claude, so its argv is checked only in unit tests. After the run: no container, the proxy port and the agent filter port are closed, the session dir is gone, and the log holds neither token nor the proxy password nor the filter password.
 
 Optional variables:
 
@@ -187,7 +190,7 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
 13. [ ] Expired SSO. Run `aws sso logout`, then `stillsuit --aws-profile <p>`. Pass: `aws sso login` starts once, the session starts, and `aws sts get-caller-identity --profile <p>` works. If no login starts, record the stderr text of `aws configure export-credentials`, since the matcher uses fixed phrases that the AWS CLI may change.
 14. [ ] Image build behind a proxy. Proxy rows only. Remove the image (`podman rmi`), then run `stillsuit`. Pass: the build finishes. Run `stillsuit --rebuild`, then `stillsuit --rebuild-all`. Pass: each build finishes. In the `--rebuild` output, the refresh step runs again and no later step shows "Using cache". A plain `stillsuit` after that prints no build output. Also build once with a fake `HTTPS_PROXY` that has a password, for example `http://user:secret@proxy.example:3128`. Pass: `podman history --no-trunc <image>` does not show `secret`.
 15. [ ] Secrets are not visible. Pass for each item:
-    - In a session, `~/.config/stillsuit`, `~/.config/gh` and `~/.ssh` do not exist, and `find ~ -name 'ca-key.pem'` finds nothing.
+    - In a session without SSH hosts, `~/.config/stillsuit`, `~/.config/gh` and `~/.ssh` do not exist, and `find ~ -name 'ca-key.pem'` finds nothing. With SSH hosts, `~/.ssh` does not exist, `/etc/stillsuit/ssh` holds only `known_hosts` and `config`, and `ssh-add -L` shows public keys only.
     - On the host, after the session, the session log holds none of the output of `gh auth token`, the Claude token or the proxy password. Compare on the host with `grep -c`, never inside the container.
     - The session log has mode 0600, its dir is 0700, and the session dir was 0700 while the session ran.
 16. [ ] The proxy itself. Pass for each item:
@@ -204,6 +207,12 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
 19. [ ] Host `NO_PROXY` without a proxy. On the host set `NO_PROXY=github.com` and no `HTTP_PROXY` or `HTTPS_PROXY`. Run `stillsuit`. Pass: `git ls-remote` on a private repo works in the session, and `stillsuit` is the only source of proxy variables in `env`. On macOS, run it with a podman machine that was started with a proxy set, since the machine may keep the old values.
 20. [ ] Resume in a symlinked project dir. Make a symlink to a project dir. Run `claude` in the symlink on the host, say something, exit. Run `stillsuit --resume` in the symlink. Pass: the earlier turns show.
 21. [ ] SSH remotes use HTTPS. In a session, in a repo whose `origin` is `git@github.com:<owner>/<repo>.git` and in a `ssh://git@github.com/<owner>/<repo>.git` form, run `git ls-remote origin`. Pass: it succeeds through the GitHub proxy and the session log shows an `allow` line for `info/refs`. Also run `git config --get-regexp 'url\..*insteadof'` and check that both rewrite rules are listed. Use a public or fake repo, never a push.
+22. [ ] SSH on macOS and on Linux. Set one `ssh_hosts` entry for a test host you control. Pass for each item:
+    - `ssh <user>@<host> true` works in the session. If it fails, record `ssh -G <user>@<host> | grep -i knownhostsfile`, `getent passwd $(id -u)` and `ls -ln /etc/stillsuit/ssh /etc/ssh/ssh_config.d` in the session.
+    - another user on that host, and a host not in the list, fail. The session log has the deny lines.
+    - `ssh -A` to the host, then `ssh-add -l` there, lists the keys.
+    - without `SSH_AUTH_SOCK` on the host, `stillsuit` exits 1 in the preflight with one clear line.
+    - during a session, `lsof -iTCP -sTCP:LISTEN -P | grep stillsuit` shows `127.0.0.1` only for the filter port too.
 
 ### Single checks
 

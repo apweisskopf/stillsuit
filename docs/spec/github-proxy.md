@@ -4,7 +4,7 @@ The proxy runs inside `stillsuit` on the host. It holds the GitHub token and add
 
 Which repos the agent can reach, and whether it can write, comes from the `github` section of the config file, see [Access rules](#access-rules). Without that section, all GitHub access is denied.
 
-The agent uses normal `git` and `gh`. Their GitHub traffic goes through the proxy. Everything else keeps its normal path. A request that skips the proxy reaches GitHub without a token. It fails or stays anonymous. Nothing leaks, so egress needs no lockdown.
+The agent uses normal `git` and `gh`. Their GitHub traffic goes through the proxy. Everything else keeps its normal path. A request that skips the proxy reaches GitHub without a token. It fails or stays anonymous. Nothing leaks, so egress needs no lockdown. The one exception is an `ssh_hosts` entry for GitHub, which lets ssh use the developer's own key, see [ssh.md](ssh.md#allowlist).
 
 ## Listener and access
 

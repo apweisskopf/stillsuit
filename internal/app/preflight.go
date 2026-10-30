@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/session"
+	"stillsuit/internal/sshagent"
 )
 
 // claudeTokenFile is the token file name inside the config dir, see
@@ -24,6 +26,14 @@ type env struct {
 	// run runs a command with a timeout and returns its combined output.
 	run  func(ctx context.Context, name string, args ...string) (string, error)
 	stat func(path string) (os.FileInfo, error)
+	// getenv reads a host env var.
+	getenv func(key string) string
+	// checkAgent asks the host agent for its keys, see
+	// sshagent.CheckHostAgent.
+	checkAgent func(socket string) (int, error)
+	// loadHostKeys looks up the SSH hosts in a known_hosts file, see
+	// sshagent.LoadHostKeys.
+	loadHostKeys func(path string, hosts []config.SSHHost) ([]sshagent.HostKeys, []error)
 }
 
 func hostEnv() env {
@@ -35,17 +45,32 @@ func hostEnv() env {
 			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 			return string(out), err
 		},
-		stat: os.Stat,
+		stat:         os.Stat,
+		getenv:       os.Getenv,
+		checkAgent:   sshagent.CheckHostAgent,
+		loadHostKeys: sshagent.LoadHostKeys,
 	}
 }
 
-func realPreflight(ctx context.Context, o Options) error {
+// sshSetup is what the preflight found for the SSH steps. It is empty
+// without SSH hosts.
+type sshSetup struct {
+	// agentSocket is SSH_AUTH_SOCK on the host, read once.
+	agentSocket string
+	// hostKeys are the allowed hosts with their keys, in config order.
+	hostKeys []sshagent.HostKeys
+	// warnings do not stop the start. Run prints them.
+	warnings []string
+}
+
+func realPreflight(ctx context.Context, o Options) (sshSetup, error) {
 	return preflight(ctx, hostEnv(), o)
 }
 
 // preflight checks the host before any side effect or slow step. It
-// returns one line per problem.
-func preflight(ctx context.Context, e env, o Options) error {
+// returns one line per problem. With SSH hosts it also returns the host
+// agent socket and the host keys for the SSH steps.
+func preflight(ctx context.Context, e env, o Options) (sshSetup, error) {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
@@ -74,7 +99,24 @@ func preflight(ctx context.Context, e env, o Options) error {
 			add("claude not found in PATH, it is needed once to create the token")
 		}
 	}
-	return errors.Join(errs...)
+	var ssh sshSetup
+	if len(o.SSHHosts) > 0 {
+		ssh.agentSocket = e.getenv("SSH_AUTH_SOCK")
+		if ssh.agentSocket == "" {
+			add("SSH hosts are set but SSH_AUTH_SOCK is unset or empty, start an ssh-agent on the host")
+		} else if n, err := e.checkAgent(ssh.agentSocket); err != nil {
+			errs = append(errs, err)
+		} else if n == 0 {
+			ssh.warnings = append(ssh.warnings, fmt.Sprintf("the ssh-agent at %s holds no keys, add one with ssh-add on the host", ssh.agentSocket))
+		}
+		var keyErrs []error
+		ssh.hostKeys, keyErrs = e.loadHostKeys(filepath.Join(o.Home, ".ssh", "known_hosts"), o.SSHHosts)
+		errs = append(errs, keyErrs...)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return sshSetup{}, err
+	}
+	return ssh, nil
 }
 
 // lastLine returns the last non-empty line of out, or err if there is none.

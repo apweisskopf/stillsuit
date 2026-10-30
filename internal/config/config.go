@@ -19,6 +19,9 @@ import (
 type Config struct {
 	// AWSProfiles are used when no --aws-profile flag is given.
 	AWSProfiles []string `json:"aws_profiles"`
+	// SSHHosts are used when no --ssh-host flag is given. They are
+	// checked and have no duplicates.
+	SSHHosts []SSHHost `json:"-"`
 	// ProxyCAFile is a PEM file with extra CA certificates for the GitHub
 	// proxy's upstream TLS. Set it if an HTTP proxy on the way inspects TLS.
 	ProxyCAFile string `json:"proxy_ca_file"`
@@ -49,6 +52,7 @@ const (
 // so a missing section can be told apart from an empty list.
 type file struct {
 	AWSProfiles []string        `json:"aws_profiles"`
+	SSHHosts    json.RawMessage `json:"ssh_hosts"`
 	ProxyCAFile string          `json:"proxy_ca_file"`
 	GitHub      json.RawMessage `json:"github"`
 }
@@ -75,9 +79,9 @@ func Path(dir string) string {
 
 // Load reads the config file. With required false, a missing file returns
 // the defaults. With required true, a missing or unreadable file is an
-// error. Unknown fields, empty or duplicate profiles, a relative
-// proxy_ca_file and a bad github rule are errors. Errors name the file. A
-// leading ~ in proxy_ca_file is expanded.
+// error. Unknown fields, empty or duplicate profiles, a bad or duplicate
+// ssh_hosts entry, a relative proxy_ca_file and a bad github rule are
+// errors. Errors name the file. A leading ~ in proxy_ca_file is expanded.
 func Load(path string, required bool) (Config, error) {
 	var c Config
 	b, err := os.ReadFile(path)
@@ -101,6 +105,13 @@ func Load(path string, required bool) (Config, error) {
 	}
 	c.AWSProfiles = f.AWSProfiles
 	c.ProxyCAFile = f.ProxyCAFile
+	if f.SSHHosts != nil {
+		hosts, err := parseSSHHosts(f.SSHHosts)
+		if err != nil {
+			return Config{}, fmt.Errorf("config %s: %w", path, err)
+		}
+		c.SSHHosts = hosts
+	}
 	if f.GitHub != nil {
 		c.HasGitHub = true
 		rules, err := parseGitHub(f.GitHub)

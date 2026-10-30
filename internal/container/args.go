@@ -14,6 +14,18 @@ import (
 
 const hostName = proxyenv.HostName
 
+// The SSH relay in the image, see Spec.SSH.
+const (
+	// SSHStartScript starts the relay, waits for its socket and then runs
+	// its args in its place.
+	SSHStartScript = "/usr/local/bin/stillsuit-ssh-start"
+	// SSHAuthSock is the relay socket.
+	SSHAuthSock = "/tmp/stillsuit-ssh/agent.sock"
+	// ExitSSHRelay is the exit code of SSHStartScript when the relay
+	// socket does not show up.
+	ExitSSHRelay = 122
+)
+
 // Built is the result of BuildArgs.
 type Built struct {
 	// Args are the arguments for `podman`, starting with "run".
@@ -118,6 +130,9 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 	}
 
 	args = append(args, spec.Image)
+	if spec.SSH {
+		args = append(args, SSHStartScript)
+	}
 	if len(spec.Command) > 0 {
 		args = append(args, spec.Command...)
 	} else {
@@ -173,7 +188,7 @@ var noProxyVars = []string{"NO_PROXY", "no_proxy"}
 // ownedEnv are the keys that BuildArgs sets itself. A contribution must not
 // set them, because one of the two values would silently win.
 var ownedEnv = func() map[string]bool {
-	m := map[string]bool{"HOME": true}
+	m := map[string]bool{"HOME": true, "SSH_AUTH_SOCK": true}
 	for _, k := range append(append([]string{}, proxyVars...), noProxyVars...) {
 		m[k] = true
 	}
@@ -198,6 +213,12 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 		env[k] = v
 	}
 	env["HOME"] = spec.HomeDir
+	if spec.SSH {
+		if env[session.EnvSSHAgent] == "" || env[session.EnvSSHAgentPassword] == "" {
+			return nil, fmt.Errorf("container: SSH is set but %s or %s is missing", session.EnvSSHAgent, session.EnvSSHAgentPassword)
+		}
+		env["SSH_AUTH_SOCK"] = SSHAuthSock
+	}
 
 	host := map[string]string{}
 	for _, kv := range hostEnv {

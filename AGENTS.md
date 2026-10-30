@@ -47,7 +47,7 @@ Describe the project, not a personal setup. No host names, IP addresses, user na
 
 ## Docs
 
-- `docs/spec/`: behavior. `overview.md` first, then `cli.md`, `github-proxy.md`, `credentials.md`, `image.md`, `container.md` and `session.md`.
+- `docs/spec/`: behavior. `overview.md` first, then `cli.md`, `github-proxy.md`, `ssh.md`, `credentials.md`, `image.md`, `container.md` and `session.md`.
 - `docs/architecture.md`: components, main flows, trust boundaries, code structure and import rules.
 - `docs/testing.md`: build and test commands, test levels, manual checklist.
 - `docs/roadmap.md`: follow-ups.

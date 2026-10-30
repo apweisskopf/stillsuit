@@ -9,11 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"stillsuit/internal/ca"
+	"stillsuit/internal/container"
+	"stillsuit/internal/session"
 )
 
 func TestTagStableAndSensitive(t *testing.T) {
@@ -359,5 +362,46 @@ cat "$d/proxy-ca.crt"; echo "size=$(wc -c < "$d/proxy-ca.crt" | tr -d ' ')"`)
 	}
 	if strings.TrimSpace(out.String()) != "size=0" {
 		t.Errorf("proxy-ca.crt not empty without a proxy CA:\n%s", out.String())
+	}
+}
+
+// The start script, the relay, the Containerfile and the container package
+// agree on the paths and the exit code.
+func TestSSHRelayPaths(t *testing.T) {
+	read := func(name string) string {
+		b, err := files.ReadFile("files/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	start, relay, cf := read("ssh-start.sh"), read("ssh-relay.py"), read("Containerfile")
+	if !strings.Contains(start, "sock="+container.SSHAuthSock+"\n") {
+		t.Errorf("start script does not use %s", container.SSHAuthSock)
+	}
+	if !strings.Contains(relay, `SOCK = SOCK_DIR + "/agent.sock"`) || !strings.Contains(relay, `SOCK_DIR = "`+filepath.Dir(container.SSHAuthSock)+`"`) {
+		t.Errorf("relay does not use %s", container.SSHAuthSock)
+	}
+	if !strings.Contains(start, "exit "+strconv.Itoa(container.ExitSSHRelay)+"\n") {
+		t.Errorf("start script does not exit %d", container.ExitSSHRelay)
+	}
+	if !strings.HasSuffix(start, "\nexec \"$@\"\n") {
+		t.Error("start script does not end with exec \"$@\"")
+	}
+	if !strings.Contains(start, "/usr/bin/python3 -I /usr/local/lib/stillsuit/ssh-relay.py &") {
+		t.Error("start script does not run the relay with /usr/bin/python3")
+	}
+	for _, want := range []string{
+		"COPY ssh-relay.py /usr/local/lib/stillsuit/ssh-relay.py\n",
+		"COPY ssh-start.sh " + container.SSHStartScript + "\n",
+	} {
+		if !strings.Contains(cf, want) {
+			t.Errorf("Containerfile has no %q", want)
+		}
+	}
+	for _, env := range []string{session.EnvSSHAgent, session.EnvSSHAgentPassword} {
+		if !strings.Contains(relay, `"`+env+`"`) {
+			t.Errorf("relay does not read %s", env)
+		}
 	}
 }

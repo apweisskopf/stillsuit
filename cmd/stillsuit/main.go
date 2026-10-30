@@ -55,6 +55,7 @@ func run(argv []string) int {
 		ProjectDir:  project,
 		AddDirs:     args.AddDirs,
 		AWSProfiles: resolveProfiles(cfg.AWSProfiles, args.AWSProfiles),
+		SSHHosts:    resolveSSHHosts(cfg.SSHHosts, args.SSHHosts),
 		ProxyCAFile: cfg.ProxyCAFile,
 		GitHubRules: ghproxy.RulesFromConfig(cfg),
 		Rebuild:     args.Rebuild,

@@ -3,9 +3,10 @@
 //
 // Start: project dir and added dir guard, log, preflight, container sweep, dir sweep,
 // session, GitHub token, Claude token, CA, image, AWS credentials, Claude
-// dir, GitHub proxy, container. The cheap checks come first, so a missing
-// login fails before the slow image build. Stop, in reverse and also after
-// a failed start: container, proxy, session dir, log file.
+// dir, GitHub proxy, SSH dir and SSH agent filter, container. The cheap
+// checks come first, so a missing login fails before the slow image build.
+// Stop, in reverse and also after a failed start: container, SSH agent
+// filter, proxy, session dir, log file.
 package app
 
 import (
@@ -28,11 +29,13 @@ import (
 	"stillsuit/internal/ca"
 	"stillsuit/internal/claudedir"
 	"stillsuit/internal/claudetoken"
+	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
+	"stillsuit/internal/sshagent"
 )
 
 // Options is the input to Run.
@@ -48,6 +51,9 @@ type Options struct {
 	AddDirs []string
 	// AWSProfiles get credentials in the session.
 	AWSProfiles []string
+	// SSHHosts are the allowed SSH logins, without duplicates. Without
+	// them there is no SSH dir, no agent filter and no relay.
+	SSHHosts []config.SSHHost
 	// ProxyCAFile is passed to the GitHub proxy as ExtraCAFile and to the
 	// image build.
 	ProxyCAFile string
@@ -79,11 +85,17 @@ type proxy interface {
 	Close() error
 }
 
+// sshFilter is the part of sshagent.Filter that app uses.
+type sshFilter interface {
+	Contribution() session.Contribution
+	Close() error
+}
+
 // steps are the actions of a session. Tests replace them.
 type steps struct {
 	geteuid         func() int
 	openLog         func(home string) (io.WriteCloser, string, error)
-	preflight       func(ctx context.Context, o Options) error
+	preflight       func(ctx context.Context, o Options) (sshSetup, error)
 	sweepContainers func(home string) ([]string, error)
 	sweep           func(home string) ([]string, error)
 	newSession      func(project, home string, log io.Writer) (*session.Session, error)
@@ -94,6 +106,8 @@ type steps struct {
 	ensureImage     func(ctx context.Context, o image.Options) (string, error)
 	ghToken         func(ctx context.Context) (string, error)
 	startProxy      func(ctx context.Context, c ghproxy.Config) (proxy, error)
+	sshDir          func(s *session.Session, hosts []sshagent.HostKeys) (session.Contribution, error)
+	startSSHFilter  func(ctx context.Context, c sshagent.Config) (sshFilter, error)
 	newName         func() string
 	runContainer    func(ctx context.Context, spec container.Spec) (int, error)
 	removeContainer func(name string) error
@@ -115,6 +129,10 @@ func realSteps() steps {
 		ghToken:         ghproxy.TokenFromGH,
 		startProxy: func(ctx context.Context, c ghproxy.Config) (proxy, error) {
 			return ghproxy.Start(ctx, c)
+		},
+		sshDir: sshagent.WriteDir,
+		startSSHFilter: func(ctx context.Context, c sshagent.Config) (sshFilter, error) {
+			return sshagent.Start(ctx, c)
 		},
 		newName:         container.NewName,
 		runContainer:    container.Run,
@@ -233,6 +251,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		}
 		home = h
 	}
+	o.Home = home
 
 	// The container runs as the host user. For uid 0 that is the image
 	// default (root), which the user mapping is built to avoid. This comes
@@ -264,8 +283,13 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	logPath = path
 	cl.add("close log", func() error { return logFile.Close() })
 
-	if err := st.preflight(startCtx, o); err != nil {
+	ssh, err := st.preflight(startCtx, o)
+	if err != nil {
 		return fail(err)
+	}
+	for _, w := range ssh.warnings {
+		fmt.Fprintf(o.Stderr, "stillsuit: warning: %s\n", w)
+		fmt.Fprintf(logFile, "warning: %s\n", w)
 	}
 	var proxyCA []byte
 	if o.ProxyCAFile != "" {
@@ -350,7 +374,27 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	}
 	cl.add("stop proxy", px.Close)
 
-	merged, err := session.Merge(tokenC, awsC, dirC, px.Contribution())
+	// Nothing SSH-related without SSH hosts: no dir, no filter, no env.
+	var sshDirC, filterC session.Contribution
+	useSSH := len(o.SSHHosts) > 0
+	if useSSH {
+		if sshDirC, err = st.sshDir(s, ssh.hostKeys); err != nil {
+			return fail(fmt.Errorf("ssh dir: %w", err))
+		}
+		// The filter outlives startCtx. It stops through Close.
+		f, err := st.startSSHFilter(context.Background(), sshagent.Config{
+			Hosts:       ssh.hostKeys,
+			AgentSocket: ssh.agentSocket,
+			Log:         s.Log,
+		})
+		if err != nil {
+			return fail(fmt.Errorf("ssh agent filter: %w", err))
+		}
+		cl.add("stop ssh agent filter", f.Close)
+		filterC = f.Contribution()
+	}
+
+	merged, err := session.Merge(tokenC, awsC, dirC, px.Contribution(), sshDirC, filterC)
 	if err != nil {
 		return fail(fmt.Errorf("merge: %w", err))
 	}
@@ -375,6 +419,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		SessionID:    filepath.Base(s.Dir),
 		ClaudeArgs:   o.ClaudeArgs,
 		Command:      o.command,
+		SSH:          useSSH,
 		Contribution: merged,
 		Stdin:        o.Stdin,
 		Stdout:       o.Stdout,
@@ -384,6 +429,11 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	s.Logf("container exit code=%d err=%v", code, err)
 	if err != nil && code == 0 {
 		code = 1
+	}
+	// A claude exit with the same code gets the same message. claude is
+	// not known to use it.
+	if err == nil && useSSH && code == container.ExitSSHRelay {
+		err = fmt.Errorf("the SSH relay in the container did not start (exit %d), see its output above", code)
 	}
 	// A signal that ended the run gives its code, not what podman returned.
 	var se *SignalError

@@ -18,6 +18,7 @@ stillsuit builds its image locally from an embedded Containerfile. The first run
 - The stillsuit CA certificate in the system trust store.
 - The upstream proxy CA in the system trust store, if `proxy_ca_file` is set.
 - A `gh` wrapper at `/usr/local/bin/gh`, ahead of the real `/usr/bin/gh` in `PATH`.
+- The SSH relay and its start script, see [The SSH relay](#the-ssh-relay).
 - `DISABLE_AUTOUPDATER=1`. Claude Code never updates itself. Use `stillsuit --rebuild`.
 - `LANG=C.UTF-8` and `EDITOR=vi`.
 
@@ -35,6 +36,19 @@ Claude Code, gh and mise are the latest versions at build time, on purpose.
 - Without `STILLSUIT_GITHUB_PROXY` it exits 1 with a message and never talks to GitHub directly.
 - It unsets `GITHUB_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `GH_ENTERPRISE_TOKEN`, `NO_PROXY` and `no_proxy`. A `NO_PROXY` with `github.com` would skip the proxy.
 - It sets `HTTPS_PROXY` and `https_proxy` to the GitHub proxy URL and a dummy `GH_TOKEN=stillsuit-dummy-token`, then runs the real `gh`. `gh` refuses to run when logged out, which is why the dummy exists.
+
+## The SSH relay
+
+ssh needs a unix socket for `SSH_AUTH_SOCK`. The SSH agent filter on the host listens on TCP, see [ssh.md](ssh.md#in-the-container). The relay connects the two.
+
+- openssh-client from Debian stays as it is. Debian stable ships OpenSSH 10, which sends `session-bind@openssh.com`. No other ssh change is needed.
+- Its `/etc/ssh/ssh_config` includes `/etc/ssh/ssh_config.d/*.conf` before its own `Host *` block. The first value ssh reads wins, so the stillsuit config mounted there wins over the Debian defaults, see [ssh.md](ssh.md#in-the-container).
+- The relay is a small script run with `/usr/bin/python3` by absolute path, so a `python3` installed with mise cannot replace it.
+- The start script `/usr/local/bin/stillsuit-ssh-start` is used only when SSH hosts are set, see [container.md](container.md#command). It starts the relay in the background, waits up to 5 seconds for the socket and then runs its args in its place. stillsuit passes `claude` and the claude args. If the socket does not show up, it prints a message and exits 122. stillsuit then reports that the SSH relay failed, see [cli.md](cli.md#exit-codes).
+- The relay binds the socket under a temp name in the same dir, starts listening and then renames it to `agent.sock`. The start script never sees a socket that refuses connections.
+- The relay reads the filter address and the password from `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`.
+- The relay does not contact the filter at start. It dials the filter for each client connection. The filter is started before the container, so it is normally up. If a dial fails, the relay closes that client connection and ssh goes on without an agent. This is intended: the relay has no other way to report the error, and the filter log shows nothing for it.
+- If the relay dies during the session, SSH stops working until the next session. It is not restarted.
 
 ## Tag and rebuild
 
@@ -63,7 +77,7 @@ The layer order keeps builds fast:
 2. All Debian packages, with one `apt-get update`. The install and `update-ca-certificates` come first, which also trusts the proxy CA from layer 1. Then the layer downloads the apt keys with curl and writes the sources for gh, Claude Code and mise. It installs nothing from them and runs no second `apt-get update`.
 3. The AWS CLI.
 4. The refresh layer: one `apt-get update`, then gh, Claude Code and mise from their repos, and the mise self-update marker. It comes after a build arg that gets a new value on every build. So every build redoes this layer and the ones after it. The command of this layer uses the value, so the cache misses even on podman versions that ignore a changed build arg alone. The build arg is not part of the tag hash.
-5. Env vars, the mise dir, the gh wrapper and the stillsuit CA.
+5. Env vars, the mise dir, the gh wrapper, the SSH relay and the stillsuit CA.
 
 ## CAs
 

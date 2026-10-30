@@ -393,3 +393,79 @@ func TestBuildArgsRefusesTwoMountsAtOnePath(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func sshSpec() Spec {
+	s := baseSpec()
+	s.SSH = true
+	s.Contribution.Env[session.EnvSSHAgent] = "host.containers.internal:4000"
+	s.Contribution.Env[session.EnvSSHAgentPassword] = "pw"
+	return s
+}
+
+func TestSSHStartScript(t *testing.T) {
+	s := sshSpec()
+	s.Contribution.ClaudeArgs = []string{"--model", "opus"}
+	b, err := BuildArgs(s, []string{"SSH_AUTH_SOCK=/host/agent.sock"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := b.Args[len(b.Args)-8:]
+	want := []string{"stillsuit:abc", "/usr/local/bin/stillsuit-ssh-start", "claude", "--model", "opus", "-p", "hello world", "--flag=x"}
+	if !reflect.DeepEqual(tail, want) {
+		t.Errorf("command %q, want %q", tail, want)
+	}
+	if b.Env["SSH_AUTH_SOCK"] != "/tmp/stillsuit-ssh/agent.sock" {
+		t.Errorf("SSH_AUTH_SOCK = %q", b.Env["SSH_AUTH_SOCK"])
+	}
+	if b.Env[session.EnvSSHAgent] != "host.containers.internal:4000" || b.Env[session.EnvSSHAgentPassword] != "pw" {
+		t.Errorf("env: %v", b.Env)
+	}
+	for _, a := range b.Args {
+		if a == "pw" || strings.Contains(a, "/host/agent.sock") {
+			t.Errorf("secret or host socket in args: %q", a)
+		}
+	}
+
+	// A test command goes after the start script too.
+	s.Command = []string{"sh", "-c"}
+	s.ClaudeArgs = []string{"id"}
+	b, err = BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail = b.Args[len(b.Args)-5:]
+	want = []string{"stillsuit:abc", "/usr/local/bin/stillsuit-ssh-start", "sh", "-c", "id"}
+	if !reflect.DeepEqual(tail, want) {
+		t.Errorf("command %q, want %q", tail, want)
+	}
+}
+
+func TestNoSSH(t *testing.T) {
+	b, err := BuildArgs(baseSpec(), []string{"SSH_AUTH_SOCK=/host/agent.sock"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.Env["SSH_AUTH_SOCK"]; ok {
+		t.Error("SSH_AUTH_SOCK set without SSH")
+	}
+	for _, a := range b.Args {
+		if a == SSHStartScript {
+			t.Error("start script without SSH")
+		}
+	}
+}
+
+func TestSSHErrors(t *testing.T) {
+	s := baseSpec()
+	s.Contribution.Env["SSH_AUTH_SOCK"] = "/x"
+	if _, err := BuildArgs(s, nil, false); err == nil {
+		t.Error("contribution sets SSH_AUTH_SOCK: no error")
+	}
+	for _, k := range []string{session.EnvSSHAgent, session.EnvSSHAgentPassword} {
+		s := sshSpec()
+		delete(s.Contribution.Env, k)
+		if _, err := BuildArgs(s, nil, false); err == nil {
+			t.Errorf("SSH without %s: no error", k)
+		}
+	}
+}

@@ -4,7 +4,11 @@ package image
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -12,11 +16,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
+
 	"stillsuit/internal/ca"
 	"stillsuit/internal/container"
+	"stillsuit/internal/session"
 )
 
 func podman(t *testing.T, args ...string) string {
@@ -184,5 +193,109 @@ func TestProxyCATrust(t *testing.T) {
 		if !strings.Contains(bundle, strings.TrimSpace(string(c.CertPEM()))) {
 			t.Errorf("%s missing from the system store", name)
 		}
+	}
+}
+
+// The SSH relay against a TCP stub of the agent filter. The stub checks
+// the password line and then serves an agent with one key.
+func TestSSHRelay(t *testing.T) {
+	c, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	tag, err := Ensure(t.Context(), Options{CACertPEM: c.CertPEM(), Out: &out})
+	if err != nil {
+		t.Fatalf("Ensure: %v\n%s", err, out.String())
+	}
+	t.Cleanup(func() { exec.Command("podman", "rmi", "-f", tag).Run() })
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr := agent.NewKeyring()
+	if err := kr.Add(agent.AddedKey{PrivateKey: priv, Comment: "stub key"}); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const password = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var authFails atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+				line := make([]byte, len(password)+1)
+				if _, err := io.ReadFull(conn, line); err != nil || string(line) != password+"\n" {
+					authFails.Add(1)
+					return
+				}
+				conn.SetReadDeadline(time.Time{})
+				agent.ServeAgent(kr, conn)
+			}()
+		}
+	}()
+	addr := "host.containers.internal:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+
+	run := func(env []string, cmd ...string) (string, int) {
+		args := []string{"run", "--rm", "--init", "--userns=keep-id", "--user", "1000:1000",
+			"--cap-drop=ALL", "--security-opt=no-new-privileges"}
+		args = append(args, container.NetworkArgs(container.HostPlatform())...)
+		for _, e := range env {
+			args = append(args, "-e", e)
+		}
+		args = append(args, "-e", "SSH_AUTH_SOCK="+container.SSHAuthSock, tag, container.SSHStartScript)
+		b, err := exec.Command("podman", append(args, cmd...)...).CombinedOutput()
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return string(b), ee.ExitCode()
+		} else if err != nil {
+			t.Fatalf("podman: %v\n%s", err, b)
+		}
+		return string(b), 0
+	}
+	good := []string{session.EnvSSHAgent + "=" + addr, session.EnvSSHAgentPassword + "=" + password}
+
+	o, code := run(good, "sh", "-c", "stat -c '%a %u' /tmp/stillsuit-ssh "+container.SSHAuthSock+" && ssh-add -l && ssh-add -l")
+	fp := ssh.FingerprintSHA256(signer.PublicKey())
+	if code != 0 || !strings.Contains(o, "700 1000\n600 1000\n") || strings.Count(o, fp+" stub key (ED25519)") != 2 {
+		t.Errorf("relay: exit %d\n%s", code, o)
+	}
+	if n := authFails.Load(); n != 0 {
+		t.Errorf("%d auth failures with the right password", n)
+	}
+
+	// The command and its args run in place of the script.
+	if o, code := run(good, "sh", "-c", "exit 7"); code != 7 {
+		t.Errorf("exit code %d, want 7\n%s", code, o)
+	}
+
+	// A wrong password gets no agent. ssh-add fails, the relay stays.
+	bad := []string{session.EnvSSHAgent + "=" + addr, session.EnvSSHAgentPassword + "=" + strings.Repeat("0", 64)}
+	o, code = run(bad, "sh", "-c", "ssh-add -l; echo rc=$?")
+	if code != 0 || strings.Contains(o, fp) || strings.Contains(o, "rc=0") || !strings.Contains(o, "rc=") {
+		t.Errorf("wrong password: exit %d\n%s", code, o)
+	}
+	if n := authFails.Load(); n != 1 {
+		t.Errorf("%d auth failures, want 1", n)
+	}
+
+	// No filter address: the relay exits, so the socket never shows up.
+	o, code = run(nil, "sh", "-c", "echo claude ran")
+	if code != container.ExitSSHRelay || strings.Contains(o, "claude ran") || !strings.Contains(o, "SSH relay did not start") {
+		t.Errorf("no relay: exit %d\n%s", code, o)
 	}
 }

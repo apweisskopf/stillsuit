@@ -1,7 +1,7 @@
 # CLI
 
 ```
-stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
+stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
 ```
 
 stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts more dirs next to it, see [Added dirs](#added-dirs).
@@ -12,6 +12,7 @@ stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts m
 | --- | --- |
 | `--add-dir PATH` | Mount this host dir into the container and give it to claude. Takes exactly one value. Repeatable. `--add-dir=PATH` works too. Startup only, there is no config key. See [Added dirs](#added-dirs). |
 | `--aws-profile NAME` | Give the session credentials for this AWS profile. Repeatable. `--aws-profile=NAME` works too. Flags replace `aws_profiles` from the config file. |
+| `--ssh-host USER@HOST` | Allow SSH logins as this user on this host, through the host ssh-agent. Takes `USER@HOST` or `USER@HOST:PORT`. Repeatable. The `=` form works too. Flags replace `ssh_hosts` from the config file. See [ssh.md](ssh.md). |
 | `--config PATH` | Read the config from this file instead of `~/.config/stillsuit/config.json`. `--config=PATH` works too. See [Config file](#config-file). |
 | `--rebuild` | Rebuild the image to get the newest gh, Claude Code and mise. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
 | `--rebuild-all` | Rebuild every layer of the image, also the Debian packages and the AWS CLI. If both flags are given, `--rebuild-all` wins. |
@@ -24,7 +25,8 @@ Rules:
 - stillsuit flags are found anywhere before a bare `--`. After `--`, nothing is parsed.
 - A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
 - An empty `--config` value is an error too.
-- An empty `--aws-profile` value, or one that starts with `-`, is an error.
+- An empty `--aws-profile` value, or one that starts with `-`, is an error. A duplicate counts once.
+- An empty `--ssh-host` value, one that starts with `-`, or one that breaks the [SSH host rules](#ssh-hosts), is an error. A duplicate counts once.
 - An empty `--add-dir` value, or one that starts with `-`, is an error. Write `./-dir` for a dir whose name starts with `-`.
 - `--add-dir` takes one value, unlike claude's own `--add-dir`. In `--add-dir a b`, `b` goes to claude as a normal argument. Repeat the flag for more dirs.
 - `--add-dir` after a bare `--` goes to claude unchanged. stillsuit mounts nothing for it.
@@ -74,6 +76,7 @@ Dirs cannot be added to a running session.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `aws_profiles` | none | List of AWS profile names used when no `--aws-profile` flag is given. Flags replace the list. |
+| `ssh_hosts` | none | List of `user@host` or `user@host:port` entries used when no `--ssh-host` flag is given. Flags replace the list. See [SSH hosts](#ssh-hosts) and [ssh.md](ssh.md). |
 | `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS. A leading `~/` is expanded to the home dir. The GitHub proxy, the image and the image build all trust it, see [image.md](image.md). |
 | `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied. See below. |
 
@@ -81,10 +84,11 @@ The file is read strictly. These are errors, and the message names the file:
 
 - unknown keys
 - a key that appears twice in one object, compared without case
-- an empty or duplicated profile name
+- an empty or duplicated profile name. A duplicate `--aws-profile` flag is not an error, it counts once.
 - a relative `proxy_ca_file` after `~/` expansion
 - a `github` rule with unknown keys, a missing `match` or `permissions`, or an unknown permission name
 - a `github` match that is not `owner/repo`, that has an empty part, that has a character other than letters, digits, `-`, `_`, `.` and `*`, or that has a `.` in the owner part. GitHub owner names have no dots.
+- an `ssh_hosts` value that is not a list of strings, an entry that breaks the [SSH host rules](#ssh-hosts), or a duplicate entry. A duplicate `--ssh-host` flag is not an error, it counts once. This is the same as for AWS profiles.
 
 ### The `github` section
 
@@ -105,11 +109,32 @@ The file is read strictly. These are errors, and the message names the file:
 
 The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md#access-rules). Rules and permission sets are separate on purpose, so custom sets and finer rules can come later without a change of shape.
 
+### SSH hosts
+
+```json
+{
+  "ssh_hosts": ["deploy@build.example.com", "git@git.example.com:2222"]
+}
+```
+
+The same rules apply to `ssh_hosts` entries and `--ssh-host` values:
+
+- The form is `user@host` or `user@host:port`, with exactly one `@`.
+- The user is not empty, uses letters, digits, `.`, `_` and `-`, and does not start with `-`.
+- The host is a DNS name or an IPv4 address. A DNS name has labels of letters, digits and `-`, split by `.`. A label is not empty and does not start or end with `-`. No trailing dot.
+- A host whose labels are all digits is an IPv4 address, never a DNS name. It must have four parts from 0 to 255, with no leading zero. So `256.1.1.1`, `01.2.3.4` and `1.2.3` are refused.
+- No wildcards, no IPv6 literals and no brackets.
+- The port, if given, is digits from 1 to 65535 with no leading zero.
+- Two entries are duplicates when the user is equal, the host is equal without case and the port is equal. A missing port counts as 22.
+
+An empty list, or no key, means no SSH access. The meaning of an entry is in [ssh.md](ssh.md#allowlist).
+
 `proxy_ca_file` must exist and hold at least one PEM certificate. This is checked before the slow steps.
 
 ## Environment
 
 - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (and the lowercase names) are respected, see [container.md](container.md) and [github-proxy.md](github-proxy.md).
+- `SSH_AUTH_SOCK` names the host ssh-agent. It is used only when SSH hosts are set, see [ssh.md](ssh.md#host-agent).
 - No other variable changes stillsuit.
 
 ## Exit codes
@@ -118,10 +143,11 @@ The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, token, image, proxy, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON |
+| 1 | startup failed (preflight, token, image, proxy, SSH agent filter, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON |
 | 2 | bad arguments, `--bare`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
+| 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only with SSH hosts. A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |
 | 125, 126, 127 | podman itself failed. stillsuit returns the code with an error message |
 
 On every error after the session log is open, stillsuit prints its path.
@@ -152,3 +178,5 @@ Before any side effect or slow step, stillsuit checks the host. It prints one li
 - `aws` is missing while AWS profiles are set
 - `claude` is missing while no Claude token file exists
 - `proxy_ca_file` does not exist
+- SSH hosts are set and `SSH_AUTH_SOCK` is unset or empty, or the agent does not answer, see [ssh.md](ssh.md#host-agent)
+- an SSH host has no usable key in `~/.ssh/known_hosts`, one line per entry, see [ssh.md](ssh.md#host-keys)

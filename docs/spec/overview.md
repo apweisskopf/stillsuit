@@ -1,6 +1,6 @@
 # Overview
 
-stillsuit runs Claude Code in a rootless podman container on a developer machine. The agent works with GitHub and AWS without holding real credentials. A Dune stillsuit keeps every drop of water in. This one keeps the credentials in.
+stillsuit runs Claude Code in a rootless podman container on a developer machine. The agent works with GitHub, AWS and SSH without holding real credentials. A Dune stillsuit keeps every drop of water in. This one keeps the credentials in.
 
 The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Run it in a project dir and it starts a container with Claude Code inside.
 
@@ -8,6 +8,7 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 
 - GitHub: access per repo, set in the config. `read` or `write` for each matching repo, nothing for the rest. No config means no access.
 - AWS: role credentials for chosen profiles
+- SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
 - Claude Code: works with a regular Anthropic subscription
 - Works with and without an upstream proxy
 - macOS and Linux hosts, podman only (no docker)
@@ -26,7 +27,7 @@ One Go binary on the host does everything. It starts the container and serves it
 
 The host needs podman, gh, the `claude` CLI and, for AWS profiles, AWS CLI v2.
 
-Details are in [cli.md](cli.md), [github-proxy.md](github-proxy.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
+Details are in [cli.md](cli.md), [github-proxy.md](github-proxy.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
 
 ## Threat model
 
@@ -36,6 +37,7 @@ What stillsuit protects:
 
 - The GitHub token never enters the container. The proxy on the host adds it to allowed requests.
 - The CA private key, the SSO session and the `gh` login data stay on the host.
+- SSH private keys stay in the host ssh-agent. The agent filter signs only logins for allowed `user@host` pairs.
 - Host files outside the mounts are not visible.
 - The sandbox cannot change how `claude` behaves on the host (settings, hooks, plugins, MCP servers).
 
@@ -44,18 +46,19 @@ What stillsuit does not protect:
 - Anything the container can read can be sent out. Egress is open.
 - Credentials that the container holds (AWS role credentials, Claude token) can be copied.
 - Anything the agent writes to the project dir or to an added dir.
+- Anything an allowed SSH login can do on the remote host.
 
 Rule: nothing long-lived goes into the container, except the Claude token.
 
 ## Requirements and status
 
-| Requirement | GitHub | AWS | Claude |
-| --- | --- | --- | --- |
-| Narrow | partly. Git and REST are limited to the repos in the config. GraphQL queries and account-level reads are not tied to a repo. | as narrow as the chosen profile | inference only |
-| Short-lived | yes, no credential in the container | until the credentials expire (1 to 12 hours) | no, the token lives 1 year |
-| Not extractable | yes | no, readable and copyable | no, readable and copyable |
-| Universal | yes | yes | yes |
-| Not brittle | yes, the proxy denies anything unknown | yes | yes |
+| Requirement | GitHub | AWS | SSH | Claude |
+| --- | --- | --- | --- | --- |
+| Narrow | partly. Git and REST are limited to the repos in the config. GraphQL queries and account-level reads are not tied to a repo. | as narrow as the chosen profile | the `user@host` pairs in the config, as far as the remote account allows | inference only |
+| Short-lived | yes, no credential in the container | until the credentials expire (1 to 12 hours) | yes, no key in the container. Changes made on the remote host can last. | no, the token lives 1 year |
+| Not extractable | yes | no, readable and copyable | yes | no, readable and copyable |
+| Universal | yes | yes | yes, needs only the host agent and `known_hosts` | yes |
+| Not brittle | yes, the proxy denies anything unknown | yes | yes, the filter denies anything unknown | yes |
 
 ## Accepted risks
 
@@ -84,6 +87,13 @@ These are project decisions. Do not raise them again without new facts.
 | Tunnel clients that half-close a connection may hang until the idle timeout. | Tunnel clients are TLS clients that do not half-close. |
 | An added repo with its own `user.name` or `user.email` on the host commits with the identity of the project dir. | The identity is passed as env vars, which apply in every dir. One identity per session keeps it simple. |
 | Races between two first runs. | The CA file is created with `O_EXCL`, so one start wins. |
+| Root on an SSH forwarding hop can use the forwarded agent while the connection is open. | It only gets signatures for allowed `user@host` pairs. Every hop in the chain is checked, see [ssh.md](ssh.md#agent-forwarding-and-jump-hosts). |
+| An allowed SSH login can make changes that outlive the session, for example a new key in the remote `authorized_keys`. | The remote account is the limit, like the server is for GitHub `write`. Allow only accounts where that is acceptable. |
+| An `ssh_hosts` entry for GitHub, by name, by IP or by any name with GitHub's host key, lets ssh reach GitHub with the developer's own key. That skips the `github` rules of the GitHub proxy. | Adding it is the developer's explicit choice. stillsuit does not refuse it. |
+| The container can open many SSH agent connections. Each one opens a connection to the host agent, so the host agent can reach its fd limit (256 by default for ssh-agent on macOS). The developer cannot use the agent until the session ends, also outside stillsuit. | There is no limit on concurrent connections, the same as for the GitHub proxy. A limit can come later. |
+| Any process in the container can use the SSH agent filter. | The allowlist is the limit. The filter password only keeps out host processes and other containers. |
+| The container can list the public keys of the host agent and their comments. | Public keys are not secret. The private keys stay in the host agent. |
+| The filter trusts the host `~/.ssh/known_hosts`. A wrong key there is trusted too. Hosts that share a host key count as one host. | stillsuit trusts the host it runs on. The host key is the identity of a host. |
 
 ## Rejected ideas
 
@@ -102,6 +112,9 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Bind the GitHub proxy to `0.0.0.0` or another non-loopback address | It would expose the proxy to the LAN. |
 | Reach the proxy through the bridge gateway IP or `--add-host ...:host-gateway` | Both fail on podman machine. |
 | Docker as a runtime | Podman is the only supported runtime. |
+| Outbound network filtering for SSH | It sees addresses and ports only. It cannot check the user or the hosts behind a jump host. |
+| Passing the host ssh-agent socket into the container | The agent could sign anything with every key. podman machine cannot pass a unix socket anyway. |
+| Copying `~/.ssh/config`, or host aliases in `ssh_hosts` | Entries use real host names. Nothing from `~/.ssh` is copied except the `known_hosts` lines of allowed hosts. |
 | Mount `.git/hooks`, `.git/config`, `.claude/` and `.mcp.json` read-only | Blocks the worst paths but breaks git commands that write config. |
 | Refuse to start when the proxy URL holds a user name and password | Proxy credentials in the URL are a user choice. |
 | Pin or blank the host settings `env` in the managed settings | No security gain, the agent can change its own env anyway. |

@@ -17,6 +17,7 @@ import (
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
+	"stillsuit/internal/sshagent"
 )
 
 type recorder struct {
@@ -31,6 +32,11 @@ type recorder struct {
 	home    string
 	// claudeDirArgs are the claude args the claudeDir step got.
 	claudeDirArgs []string
+	// ssh is returned by preflight.
+	ssh sshSetup
+	// sshDirHosts and filterConfig are what the SSH steps got.
+	sshDirHosts  []sshagent.HostKeys
+	filterConfig sshagent.Config
 }
 
 type fakeLog struct {
@@ -46,6 +52,16 @@ func (p fakeProxy) Contribution() session.Contribution {
 	return session.Contribution{Env: map[string]string{session.EnvGitHubProxy: "http://x"}}
 }
 func (p fakeProxy) Close() error { p.r.events = append(p.r.events, "close proxy"); return nil }
+
+type fakeFilter struct{ r *recorder }
+
+func (f fakeFilter) Contribution() session.Contribution {
+	return session.Contribution{Env: map[string]string{
+		session.EnvSSHAgent:         "host.containers.internal:4000",
+		session.EnvSSHAgentPassword: "pw",
+	}}
+}
+func (f fakeFilter) Close() error { f.r.events = append(f.r.events, "close ssh filter"); return nil }
 
 // step records the event and fails if it is the chosen one.
 func (r *recorder) step(name string) error {
@@ -65,7 +81,9 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			}
 			return fakeLog{io.Discard, r}, "/fake/log", nil
 		},
-		preflight: func(context.Context, Options) error { return r.step("preflight") },
+		preflight: func(context.Context, Options) (sshSetup, error) {
+			return r.ssh, r.step("preflight")
+		},
 		sweepContainers: func(string) ([]string, error) {
 			return nil, r.step("container sweep")
 		},
@@ -98,6 +116,22 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 				return nil, err
 			}
 			return fakeProxy{r}, nil
+		},
+		sshDir: func(s *session.Session, hosts []sshagent.HostKeys) (session.Contribution, error) {
+			r.sshDirHosts = hosts
+			if err := r.step("sshdir"); err != nil {
+				return session.Contribution{}, err
+			}
+			return session.Contribution{Mounts: []session.Mount{{
+				Host: filepath.Join(s.Dir, "ssh"), Container: sshagent.ContainerDir, ReadOnly: true,
+			}}}, nil
+		},
+		startSSHFilter: func(_ context.Context, c sshagent.Config) (sshFilter, error) {
+			r.filterConfig = c
+			if err := r.step("ssh filter"); err != nil {
+				return nil, err
+			}
+			return fakeFilter{r}, nil
 		},
 		newName: func() string { return "stillsuit-test" },
 		runContainer: func(_ context.Context, spec container.Spec) (int, error) {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"stillsuit/internal/claudedir"
+	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/fakegithub"
@@ -215,6 +216,10 @@ git ls-remote ` + fakegithub.RepoURL + ` HEAD 2>&1
 echo "lsremote_exit=$?"
 gh api user >/dev/null 2>&1
 echo "gh_exit=$?"
+[ -e "$HOME/.ssh" ] || [ -e /etc/stillsuit/ssh ] || [ -e /etc/ssh/ssh_config.d/stillsuit.conf ] && echo ssh_dir_exists
+[ -n "$SSH_AUTH_SOCK" ] && echo ssh_auth_sock_set
+env | grep -q '^STILLSUIT_SSH' && echo ssh_agent_env_set
+true
 `
 		out, _, _ := h.run(t, fake, rules.Config{}, script)
 
@@ -226,10 +231,18 @@ echo "gh_exit=$?"
 		if strings.Contains(out, "lsremote_exit=0") || strings.Contains(out, "gh_exit=0") {
 			t.Error("a GitHub request worked without a github section")
 		}
+		// Without SSH hosts there is nothing of SSH in the container.
+		for _, bad := range []string{"ssh_dir_exists", "ssh_auth_sock_set", "ssh_agent_env_set"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("output has %q without SSH hosts", bad)
+			}
+		}
 		if reqs := fake.Requests(); len(reqs) != 0 {
 			t.Errorf("the fake GitHub got %d requests", len(reqs))
 		}
 	})
+
+	t.Run("ssh", func(t *testing.T) { testSSHSession(t, h) })
 }
 
 const fakeClaudeToken = "sk-ant-oat01-fake-token-for-the-app-test"
@@ -249,6 +262,18 @@ type sessionHarness struct {
 	// claudeArgs are the claude args of the last run's contributions. The
 	// shell command replaces claude, so they never reach an argv.
 	claudeArgs []string
+	// sshHosts and ssh go to the next run as SSH hosts and as the result
+	// of the preflight.
+	sshHosts []config.SSHHost
+	ssh      sshSetup
+	// editSpec, if set, changes the container spec of the next run.
+	editSpec func(*container.Spec)
+	// wantCode is the exit code the next run must have. A run with a
+	// code other than 0 must also return an error, which goes to runErr.
+	wantCode int
+	runErr   error
+	// stderr is the stderr of the last run.
+	stderr string
 }
 
 // tempDir makes a dir that the container can mount and removes it at the
@@ -311,9 +336,11 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	st := realSteps()
 	// The real preflight asks gh for its login and the real container
 	// sweep touches the developer's containers. Neither belongs in this test.
-	st.preflight = func(context.Context, Options) error { return nil }
+	// The SSH part comes from the test, not from the host agent and the
+	// developer's known_hosts.
+	st.preflight = func(context.Context, Options) (sshSetup, error) { return h.ssh, nil }
 	st.sweepContainers = func(string) ([]string, error) { return nil, nil }
-	var logPath, sessionDir, name, proxyURL string
+	var logPath, sessionDir, name, proxyURL, filterAddr, filterPassword string
 	openLogReal := st.openLog
 	st.openLog = func(h string) (io.WriteCloser, string, error) {
 		f, p, err := openLogReal(h)
@@ -337,6 +364,11 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	runContainerReal := st.runContainer
 	st.runContainer = func(ctx context.Context, spec container.Spec) (int, error) {
 		h.claudeArgs = spec.Contribution.ClaudeArgs
+		filterAddr = spec.Contribution.Env[session.EnvSSHAgent]
+		filterPassword = spec.Contribution.Env[session.EnvSSHAgentPassword]
+		if h.editSpec != nil {
+			h.editSpec(&spec)
+		}
 		return runContainerReal(ctx, spec)
 	}
 	st.ghToken = func(context.Context) (string, error) { return fakegithub.Token, nil }
@@ -363,6 +395,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		Home:        home,
 		ProjectDir:  proj,
 		AddDirs:     h.addDirs,
+		SSHHosts:    h.sshHosts,
 		GitHubRules: rc,
 		ClaudeArgs:  []string{script},
 		Stdin:       strings.NewReader(""),
@@ -372,11 +405,16 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	})
 	out := stdout.String()
 	t.Logf("stdout:\n%s", out)
-	if err != nil || code != 0 {
+	h.runErr = err
+	h.stderr = stderr.String()
+	if code != h.wantCode || (err != nil) != (h.wantCode != 0) {
 		t.Fatalf("code=%d err=%v\nstderr:\n%s", code, err, tail(stderr.String()))
 	}
 	if strings.Contains(out, fakegithub.Token) {
 		t.Error("GitHub token in the output")
+	}
+	if filterPassword != "" && (strings.Contains(out, filterPassword) || strings.Contains(stderr.String(), filterPassword)) {
+		t.Error("SSH filter password in the output")
 	}
 
 	// After the run.
@@ -394,6 +432,17 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		c.Close()
 		t.Error("proxy port still open")
 	}
+	// The SSH agent filter runs only with SSH hosts and is gone after
+	// the run.
+	if (filterAddr != "") != (len(h.sshHosts) > 0) {
+		t.Errorf("filter address %q with %d SSH hosts", filterAddr, len(h.sshHosts))
+	}
+	if _, port, ok := strings.Cut(filterAddr, ":"); ok {
+		if c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), time.Second); err == nil {
+			c.Close()
+			t.Error("SSH agent filter port still open")
+		}
+	}
 	if _, err := os.Stat(sessionDir); !os.IsNotExist(err) {
 		t.Errorf("session dir %s still exists", sessionDir)
 	}
@@ -402,7 +451,11 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		t.Fatalf("log: %v", err)
 	}
 	t.Logf("log %s:\n%s", logPath, logData)
-	for _, secret := range []string{fakegithub.Token, fakeClaudeToken, u.User.String()} {
+	secrets := []string{fakegithub.Token, fakeClaudeToken, u.User.String()}
+	if filterPassword != "" {
+		secrets = append(secrets, filterPassword)
+	}
+	for _, secret := range secrets {
 		if strings.Contains(string(logData), secret) {
 			t.Error("a secret is in the log")
 		}

@@ -25,6 +25,10 @@ Claude Code runs in auto mode. It does not prompt, but a classifier blocks risky
 
 The path does not exist in the image. `HOME` is an empty tmpfs (mode 0700, owned by the developer) and the mounts below sit on top of it. So there is no `.gitconfig`, no shell dotfile and no host config in `HOME`. Other dirs that podman would create as implicit parents of a mount (for example `~/.cache` for a mount at `~/.cache/x`) would be root-owned. Direct children of `HOME` that are mount points are fine.
 
+## Command
+
+The container runs `claude` with the claude args, see [cli.md](cli.md). With SSH hosts it puts `/usr/local/bin/stillsuit-ssh-start` in front of `claude`. That script starts the SSH relay and then runs `claude` and the args in its place, see [image.md](image.md#the-ssh-relay). If the relay does not start, the script exits 122 before claude runs.
+
 ## Mounts
 
 | Host | Container | Mode |
@@ -32,6 +36,8 @@ The path does not exist in the image. `HOME` is an empty tmpfs (mode 0700, owned
 | project dir, symlinks resolved | same path | rw |
 | each added dir, symlinks resolved, see [cli.md](cli.md#added-dirs) | same path | rw |
 | session `aws/` (only with AWS profiles) | `~/.aws` | ro |
+| session `ssh/` (only with SSH hosts), see [ssh.md](ssh.md#in-the-container) | `/etc/stillsuit/ssh` | ro |
+| session `ssh/config` (only with SSH hosts) | `/etc/ssh/ssh_config.d/stillsuit.conf` | ro |
 | session `claude/` | `~/.claude` | rw |
 | session `claude.json` | `~/.claude.json` | rw |
 | session `managed-settings.json` | `/etc/claude-code/managed-settings.json` | ro |
@@ -42,7 +48,7 @@ The path does not exist in the image. `HOME` is an empty tmpfs (mode 0700, owned
 
 Rules:
 
-- Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh` or `~/.ssh`.
+- Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, the host `~/.ssh` or anything at `~/.ssh`.
 - Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
 - The project dir and the added dirs come right after the `HOME` tmpfs. An added dir that contains the project dir comes before the project dir. Otherwise the project dir comes first, then the added dirs in the order given.
 - An added dir under `HOME` sits on top of the tmpfs like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
@@ -146,6 +152,9 @@ Not handled:
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | `1` |
 | `STILLSUIT_GITHUB_PROXY` | the GitHub proxy URL with the session password |
 | `AWS_PROFILE` | only with exactly one AWS profile, see [credentials.md](credentials.md) |
+| `SSH_AUTH_SOCK` | `/tmp/stillsuit-ssh/agent.sock`, only with SSH hosts, see [ssh.md](ssh.md) |
+| `STILLSUIT_SSH_AGENT` | `host.containers.internal:<port>` of the SSH agent filter, only with SSH hosts |
+| `STILLSUIT_SSH_AGENT_PASSWORD` | the filter password, only with SSH hosts |
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` | git config, see below |
 | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | from the host git config, each only if set |
 | `GIT_TERMINAL_PROMPT` | `0`, so git fails at once instead of asking for a password |
@@ -153,7 +162,7 @@ Not handled:
 
 Rules:
 
-- No other host variable passes. `GH_TOKEN` is not passed and no GitHub token is set.
+- No other host variable passes. `GH_TOKEN` is not passed and no GitHub token is set. The host `SSH_AUTH_SOCK` is not passed.
 - Values reach podman through its own environment, so secrets do not show in the process list.
 - A package cannot set a variable that the container package owns (`HOME`, proxy variables, git identity, `GIT_TERMINAL_PROMPT`). That is an error.
 - The `env` block of the host Claude `settings.json` still applies inside Claude Code and can override these. See [overview.md](overview.md).
@@ -171,7 +180,9 @@ Rules:
 
 No egress lockdown. Only git and gh traffic to GitHub goes through the GitHub proxy. All other traffic keeps its normal path. So anything readable in the container can leak, see [overview.md](overview.md).
 
-The container reaches the host loopback through `host.containers.internal`. The GitHub proxy listens on `127.0.0.1` only.
+The container reaches the host loopback through `host.containers.internal`. The GitHub proxy and the SSH agent filter listen on `127.0.0.1` only.
+
+SSH to the allowed hosts goes out directly, like all other traffic. The agent filter decides which logins can be signed, see [ssh.md](ssh.md).
 
 ### Upstream proxy env
 
@@ -208,7 +219,7 @@ Default pasta does not reach a `127.0.0.1` listener on the host. `host.container
 
 Rules:
 
-- The proxy still listens on `127.0.0.1` only. Binding it to a non-loopback address is ruled out.
+- The proxy and the SSH agent filter still listen on `127.0.0.1` only. Binding them to a non-loopback address is ruled out.
 - Accepted risk: the container can reach every service on the host loopback, not only the stillsuit proxy. This is the same as on macOS. The proxy tunnel still refuses loopback targets.
 - Pasta is required. Podman fails with its own error if it is missing.
 - The first container start after an image rebuild is slow. Podman chowns the image for `keep-id` (`storage-chown-by-maps`). Later starts are fast. The delay is not measured yet.
