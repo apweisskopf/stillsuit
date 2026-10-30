@@ -23,7 +23,44 @@ func lockDir(dir string) (*os.File, error) {
 		f.Close()
 		return nil, err
 	}
+	afterLock(dir)
+	// A sweep may have deleted .lock between our open and our lock. Then
+	// we hold a lock on a deleted file, which protects nothing.
+	if err := checkLockFile(f, filepath.Join(dir, lockName)); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return f, nil
+}
+
+// afterLock runs between taking the lock and checking the lock file.
+// Tests replace it to simulate a sweep in that gap.
+var afterLock = func(dir string) {}
+
+// errLockFileGone means the locked file is no longer the lock file.
+var errLockFileGone = errors.New("lock file was deleted while locking")
+
+// checkLockFile checks that f is still the file at path: it is not deleted
+// and path has the same inode on the same device.
+func checkLockFile(f *os.File, path string) error {
+	locked, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st, ok := locked.Sys().(*syscall.Stat_t); ok && st.Nlink == 0 {
+		return errLockFileGone
+	}
+	cur, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return errLockFileGone
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(locked, cur) {
+		return errLockFileGone
+	}
+	return nil
 }
 
 // lockDirIfExists is like lockDir but does not create the lock file. It

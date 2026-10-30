@@ -48,15 +48,13 @@ func Sweep(homeDir string) ([]string, error) {
 				continue
 			}
 		}
-		if err := os.RemoveAll(dir); err != nil {
+		// removeDir releases the lock before it deletes .lock.
+		if err := removeDir(dir, lock); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 		} else {
 			removed = append(removed, dir)
-		}
-		if lock != nil {
-			lock.Close()
 		}
 	}
 	return removed, firstErr
