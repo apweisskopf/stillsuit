@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/session"
+	"stillsuit/internal/sshagent"
 )
 
 func TestCheckProjectDir(t *testing.T) {
@@ -227,6 +229,10 @@ func TestPreflight(t *testing.T) {
 		lookPath: func(string) (string, error) { return "/bin/x", nil },
 		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
 		stat:     func(string) (os.FileInfo, error) { return nil, nil },
+		// Without SSH hosts none of these may be used.
+		getenv:       func(string) string { panic("getenv without SSH hosts") },
+		checkAgent:   func(string) (int, error) { panic("checkAgent without SSH hosts") },
+		loadHostKeys: func(string, []config.SSHHost) ([]sshagent.HostKeys, []error) { panic("loadHostKeys without SSH hosts") },
 	}
 	missing := func(names ...string) func(string) (string, error) {
 		return func(n string) (string, error) {
@@ -278,7 +284,7 @@ func TestPreflight(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := ok
 			tc.mod(&e)
-			err := preflight(t.Context(), e, tc.o)
+			_, err := preflight(t.Context(), e, tc.o)
 			if tc.want == nil {
 				if err != nil {
 					t.Fatalf("err = %v", err)

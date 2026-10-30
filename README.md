@@ -37,7 +37,7 @@ On macOS, start `podman machine` first. The machine must share your home dir, wh
 ## Usage
 
 ```
-stillsuit [--aws-profile NAME]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
+stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
 ```
 
 Examples:
@@ -46,7 +46,9 @@ Examples:
 stillsuit                              # like claude, in the current dir
 stillsuit -p "explain this repo"       # arguments go to claude
 stillsuit --resume
+stillsuit --add-dir ../shared-lib      # repeatable, mounted read-write
 stillsuit --aws-profile dev-readonly   # repeatable
+stillsuit --ssh-host git@example.com   # repeatable, uses your ssh-agent
 stillsuit --rebuild                    # rebuild the image, for a newer Claude Code
 stillsuit --rebuild-all                # rebuild every layer, also the Debian packages
 ```
@@ -66,6 +68,7 @@ Every other argument goes to `claude` unchanged. A claude value that looks like 
     { "match": "*/*", "permissions": "read" }
   ],
   "aws_profiles": ["dev-readonly"],
+  "ssh_hosts": ["deploy@build.example.com", "deploy@db.example.com:2222"],
   "proxy_ca_file": "/path/to/extra-ca.pem"
 }
 ```
@@ -74,6 +77,7 @@ Every other argument goes to `claude` unchanged. A claude value that looks like 
 | --- | --- |
 | `github` | Ordered list of rules. Each has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`). The first match wins. A repo with no match is denied. Without this key, all GitHub access is denied. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
+| `ssh_hosts` | SSH logins the agent may use, as `user@host` or `user@host:port`. Each host needs a line in `~/.ssh/known_hosts`. Jump hosts need their own entry. Uses your ssh-agent, so `SSH_AUTH_SOCK` must be set. Flags replace this list. |
 | `proxy_ca_file` | Absolute path, or starting with `~/`, to a PEM file with extra CA certificates. Set it if an upstream proxy inspects TLS. |
 
 If you are behind an upstream proxy, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container as they are. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.
@@ -83,6 +87,7 @@ If you are behind an upstream proxy, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` 
 - The `env` block in your Claude `settings.json` also applies inside the container. It can override variables that stillsuit sets, such as the proxy or auth variables, and break stillsuit.
 - Helpers in your Claude `settings.json` that use host paths fail in the container. This covers `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`. stillsuit does not turn them off.
 - A status line or hook runs in the container only if its command is a file under `~/.claude`, or `bash` or `sh` followed by such a file. stillsuit checks and mounts only that one file, read-only. It does not check the rest of the command line. A symlink that points outside `~/.claude`, and files such as `.credentials.json`, `history.jsonl`, `projects/` and `settings*.json`, do not count. stillsuit removes every unsupported status line or hook from the container copy of `settings.json` and prints one line for each. Tools such as `jq` must be in the image.
+- An `ssh_hosts` entry for GitHub lets ssh reach GitHub with your own key. That skips the `github` rules.
 - Symlinked skills, agents, commands or plugins that point outside `~/.claude` do not work in the container. The link target is not mounted.
 
 ## Logs
