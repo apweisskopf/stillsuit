@@ -94,6 +94,8 @@ These are project decisions. Do not raise them again without new facts.
 | Any process in the container can use the SSH agent filter. | The allowlist is the limit. The filter password only keeps out host processes and other containers. |
 | The container can list the public keys of the host agent and their comments. | Public keys are not secret. The private keys stay in the host agent. |
 | The filter trusts the host `~/.ssh/known_hosts`. A wrong key there is trusted too. Hosts that share a host key count as one host. | stillsuit trusts the host it runs on. The host key is the identity of a host. |
+| Some dirs allow `go+x`: the session `claude/` dir always, and on NFS `~/.claude/projects/<this project>/`. Other users can pass through them, but cannot list them. | Nested mounts on NFS need it, see [container.md](container.md#nfs). The session dir, the state dir and a home dir at 0700 stay closed to other users. |
+| With home on NFS shared by several machines, the sweep on one machine can remove the session dir of a live session on another machine. It happens when file locks are not shared between the machines, for example with a `nolock` mount. | Sessions usually start from one machine. Sessions on the same machine see each other's locks. A guard that limits the sweep to its own machine can come later. |
 
 ## Rejected ideas
 
@@ -127,3 +129,7 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | An OS keyring for the Claude token | Out of scope. |
 | `CLAUDE_CONFIG_DIR` instead of the single-file `~/.claude.json` mount | It changes where Claude Code looks for everything else. Revisit only if the in-place fallback goes away. |
 | The undocumented `CLAUDE_CODE_SANDBOXED` variable | Undocumented, so stillsuit does not use it. |
+| Run without `--userns=keep-id` | Nested mounts on NFS would work, but files in the project would not belong to the developer. |
+| Move the session dir to `$XDG_RUNTIME_DIR` | It needs a fallback when it is unset. podman machine on macOS shares only the home dir. Mode 0711 on the dirs stillsuit creates solves the problem with less change. |
+| Make the session `claude/` dir 0711 only on NFS | One mode on every host is simpler and gets tested everywhere. The session dir and the state dir stay 0700. |
+| Fix the mode of the developer's dirs automatically | stillsuit never changes the mode of a dir it did not create. It prints the `chmod` command instead. |

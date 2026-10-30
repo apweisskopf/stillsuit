@@ -53,7 +53,7 @@ Overlaps, compared on resolved paths:
 | given twice | once | once |
 | inside the project dir | no, visible through the project mount | yes |
 | inside another added dir | no, visible through the outer mount | yes |
-| contains the project dir | yes, before the project mount, see [container.md](container.md#mounts) | yes |
+| contains the project dir | yes. The project dir gets no mount of its own, it is visible through this one, see [container.md](container.md#mounts) | yes |
 | none of the above | yes | yes |
 
 None of these cases is an error.
@@ -143,7 +143,7 @@ An empty list, or no key, means no SSH access. The meaning of an entry is in [ss
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, token, image, proxy, SSH agent filter, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON |
+| 1 | startup failed (preflight, token, image, proxy, SSH agent filter, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
 | 2 | bad arguments, `--bare`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
@@ -166,6 +166,8 @@ System dirs hold host sockets, such as ssh-agent, gpg-agent and the podman API s
 For an added dir, the message names the path as given and the resolved path, and says it came from `--add-dir`. The message for a missing path or a path that is not a dir also names the path as given.
 
 stillsuit exits with code 1 when the project path, an added dir path or the home path contains `:` or `,`. These cannot be written safely in a mount argument. On macOS the project and the added dirs should be under the home dir, because podman machine shares only the home dir.
+
+stillsuit exits with code 1 when a nested mount on NFS passes a dir without `go+x`. The message names the dirs and prints the `chmod go+x` command to fix them. See [container.md](container.md#nfs).
 
 stillsuit refuses to run as root (uid 0) and exits with code 1. The container user mapping needs a normal user.
 
