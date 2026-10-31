@@ -42,7 +42,7 @@ Containment:
 Other:
 
 - more mounts: add dirs to a running session. `--add-dir` covers sibling repos and trees of repos at startup.
-- read-only added dirs, for example `--add-dir PATH:ro`, for reference material the agent must not change
+- read-only added dirs, for example `--add-dir PATH:ro`, for reference material the agent must not change. A read-only added dir that contains the project dir needs the nested project mount, and so the `go+x` rule on NFS, see [spec/container.md](spec/container.md#nfs).
 - issue trackers and wikis, through a proxy or an MCP server
 - GitHub roadmap check: anything announced for downscoped tokens, a fine-grained PAT API or agent tokens
 - check whether a GitHub-specific proxy already exists that filters git, REST and GraphQL by repo

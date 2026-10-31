@@ -18,7 +18,7 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 10. Prepare the Claude dir, see [container.md](container.md).
 11. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
 12. With SSH hosts, write the session `ssh/` dir and start the SSH agent filter, see [ssh.md](ssh.md).
-13. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error.
+13. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error. On Linux and NFS, check that each nested mount can reach its target, see [container.md](container.md#nfs).
 14. Start the container and wait for it.
 
 ## Stop
@@ -27,12 +27,17 @@ Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
 1. Remove the container (`podman rm -f --ignore`). It is registered before the container starts, so a container that podman left behind after an error is removed too.
 2. Stop the GitHub proxy and the SSH agent filter. Each closes its listener and all open connections.
-3. Delete the session dir and release its lock.
+3. Delete the session dir. The lock is released before the lock file is deleted, see [Session dir](#session-dir):
+   1. Delete everything in the dir except `.lock`, while the lock is held.
+   2. Release the lock.
+   3. Delete `.lock` and the dir. A file or dir that is already gone counts as deleted.
 4. Close the log file. The log is kept.
 
 A failing step undoes only what was set up before it. A failing cleanup step does not stop the others. Its error is printed.
 
 Guarantee: after exit there is no container, no listening proxy or agent filter and no session dir. This is checked by hand, see [../testing.md](../testing.md).
+
+One exception on NFS: another stillsuit start can have `.lock` open in the short gap between steps 3.2 and 3.3. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
 
 ## Signals
 
@@ -44,18 +49,28 @@ Guarantee: after exit there is no container, no listening proxy or agent filter 
 
 ## Session dir
 
-- `~/.local/state/stillsuit/sessions/<random>`, mode 0700. The state dir is mode 0700 too.
+- `~/.local/state/stillsuit/sessions/<random>`, mode 0700. The state dir is mode 0700 too. The `claude/` dir inside is mode 0711, see [container.md](container.md#nfs).
 - It is under the home dir, not the system temp dir, because podman machine on macOS does not share the temp dir.
 - It holds the generated files: AWS credentials, the `ssh/` dir, `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
 - Deleted at exit.
 - A lock (`flock` on `.lock` in the dir) is held for the whole session. A dead process frees it, which marks the session as dead.
+- After a new session takes the lock, it checks that `.lock` is still the file it locked: the file at that path has the same inode, and the locked file has a link count above 0. Otherwise a sweep or a stop deleted `.lock` in between. The new session then gives up that dir and creates a new one.
+- Whoever deletes a session dir, the session itself or the sweep, releases the lock before it deletes `.lock`. On NFS, deleting a file that is still open leaves a hidden `.nfs` file behind, and then the dir cannot be removed.
+
+Releasing the lock first is safe:
+
+- When the session releases it, the container is gone and the proxy and the agent filter are stopped. Nothing in the dir is still in use.
+- A sweep that finds the lock free in this gap deletes the same dir. Both want it gone, and neither fails on a file that is already gone.
+- A new session that locks `.lock` in this gap fails the check above and moves to a new dir. It never runs on a deleted lock file.
+
+If deleting some files fails, or another process still has `.lock` open on NFS, the dir stays behind. It has no lock file then, so a sweep removes it once it is older than 1 minute.
 
 ## Sweep
 
 At every start, before the new session exists:
 
 1. Remove containers that carry the label `stillsuit.session=<id>` where the session of that id is dead.
-2. Remove session dirs that are dead.
+2. Remove session dirs that are dead, in the same order as the stop step: everything except `.lock` while the sweep holds the lock, then release the lock, then delete `.lock` and the dir.
 
 A session is dead when its dir is gone, its lock is free, or the dir has no lock file and is older than 1 minute. A live session in another project is never touched, because its lock is held. Sweep errors are only logged. On systems without file locks the sweep does nothing.
 

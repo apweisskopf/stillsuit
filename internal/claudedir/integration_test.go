@@ -138,6 +138,15 @@ func setup(t *testing.T) *testHome {
 			t.Fatal(err)
 		}
 	}
+	// On NFS the memory/ mount needs go+x on the project dir. stillsuit
+	// refuses to start without it, so do what its error message says.
+	if onNFS, err := IsNFS(claudeDir); err != nil {
+		t.Fatal(err)
+	} else if onNFS {
+		if err := os.Chmod(filepath.Dir(memDir), 0o711); err != nil {
+			t.Fatal(err)
+		}
+	}
 	files := map[string]string{
 		// A status line script under ~/.claude stays. A hook that calls a
 		// host tool is removed from the settings copy.

@@ -23,12 +23,14 @@ type Spec struct {
 	// Image is the tag from image.Ensure.
 	Image string
 	// Workdir is the working dir inside the container. It is the resolved
-	// project path. It is mounted read-write at the same path.
+	// project path. It is mounted read-write at the same path, unless an
+	// added dir contains it.
 	Workdir string
 	// AddDirs are more host dirs, mounted read-write at the same path. Each
-	// must be absolute with symlinks resolved. A dir that contains Workdir
-	// is mounted before Workdir, the others after it in the given order.
-	// internal/app leaves out dirs that are visible through another mount.
+	// must be absolute with symlinks resolved. They are mounted after
+	// Workdir in the given order. A dir that contains Workdir replaces the
+	// mount of Workdir. internal/app leaves out dirs that are visible
+	// through another mount.
 	AddDirs []string
 	// HomeDir is the host home path. It becomes HOME in the container.
 	HomeDir string

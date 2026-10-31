@@ -91,7 +91,7 @@ func resolveAddDir(given, cwd, home string) (string, error) {
 //   - equal to the project dir: no mount, no claude arg
 //   - inside the project dir or inside another added dir: no mount, claude arg
 //   - anything else, also a dir that contains the project dir: mount and
-//     claude arg
+//     claude arg. The project dir then has no mount, see container.Mounts
 func planAddedDirs(project string, dirs []AddedDir) []AddedDir {
 	var out []AddedDir
 	for i, d := range dirs {

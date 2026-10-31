@@ -33,7 +33,7 @@ The container runs `claude` with the claude args, see [cli.md](cli.md). With SSH
 
 | Host | Container | Mode |
 | --- | --- | --- |
-| project dir, symlinks resolved | same path | rw |
+| project dir, symlinks resolved. Not mounted when an added dir contains it | same path | rw |
 | each added dir, symlinks resolved, see [cli.md](cli.md#added-dirs) | same path | rw |
 | session `aws/` (only with AWS profiles) | `~/.aws` | ro |
 | session `ssh/` (only with SSH hosts), see [ssh.md](ssh.md#in-the-container) | `/etc/stillsuit/ssh` | ro |
@@ -50,11 +50,37 @@ Rules:
 
 - Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, the host `~/.ssh` or anything at `~/.ssh`.
 - Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
-- The project dir and the added dirs come right after the `HOME` tmpfs. An added dir that contains the project dir comes before the project dir. Otherwise the project dir comes first, then the added dirs in the order given.
+- The project dir and the added dirs come right after the `HOME` tmpfs. The project dir comes first, then the added dirs in the order given.
+- An added dir that contains the project dir replaces the project mount. Both would be read-write at the same path, so the project dir has no mount of its own. podman binds the added dir recursively, so the project dir is visible through it. claude still starts in the project dir.
 - An added dir under `HOME` sits on top of the tmpfs like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
 - Symlinks of the top-level entries are resolved on the host. A symlink inside `skills/` and similar dirs that points outside `~/.claude` is dead in the container.
 - Mount targets inside the session `claude/` dir are created on the host by stillsuit, as the developer. If podman created them, they would belong to the subuid of container root and the session dir could not be deleted on Linux.
 - The `~/.claude/projects/<this project>/memory/` dir is created on the host if missing, so podman does not create the mount point.
+- Nested mounts on NFS have extra rules, see [NFS](#nfs).
+
+### NFS
+
+A nested mount on NFS fails unless the dirs on its way allow `go+x`. The container runtime creates and opens each mount target as container root. With `--userns=keep-id` that is a subuid of the developer on the host. When the target lies inside another bind mount whose source is on NFS, the NFS server checks that subuid against the dirs on the way. It ignores the capabilities of the user namespace. podman then stops with `Permission denied`. The error is podman's. It names the parent of the failing mount, not the dir that lacks the bit.
+
+The group bits count too. The runtime keeps the supplementary groups of the developer, and the NFS client sends them to the server. The group of a dir in the home dir is usually one of them, often the primary group. The server then checks the group bits and not the other bits. So `o+x` alone is not enough, mode 0701 fails.
+
+What the server checks:
+
+- Every dir from the root of the outer mount down to the parent of the target needs `go+x`. Mode 0711 is enough, 0701 is not.
+- The mode of the target itself does not matter.
+- Dirs above the source of the outer mount do not matter. The runtime opens mount sources as the developer, so the home dir and `~/.claude` can stay 0700.
+- Mounts that are not nested work at any mode. Local file systems are not affected.
+
+Rules:
+
+- The session `claude/` dir is mode 0711 on every host, not only on NFS. The session dir and the state dir stay 0700, so other users still cannot reach it.
+- Dirs that stillsuit creates in the session `claude/` dir on the way to a mount target allow `go+x`.
+- If stillsuit creates `~/.claude/projects/<this project>/` on NFS, it creates it with mode 0711. It is the outer mount of the empty `memory/` mount.
+- stillsuit never changes the mode of a dir it did not create.
+- On Linux, at start, stillsuit checks the dirs it did not create, see [session.md](session.md#start) step 13. For each nested mount whose outer mount source is on NFS, every dir from the root of the outer mount down to the parent of the target must allow `go+x`. stillsuit finds NFS with `statfs`. Dirs on a local file system are never checked. On macOS podman machine reaches the home dir through the VM share, not as a subuid, so there is no check.
+- If a dir fails the check, stillsuit exits with code 1 before the container starts. The message says the dirs are on NFS and need `go+x`, and names each one. It prints the command to fix it: `chmod go+x` followed by all failing dirs as absolute paths, quoted for the shell where needed.
+
+With the mounts above, the only dir of the developer that the check can fail on is an existing `~/.claude/projects/<this project>/`. The project dir and the added dirs never nest, because a dir inside another one gets no mount of its own, see [cli.md](cli.md#added-dirs).
 
 ### Why the Claude dir looks like this
 

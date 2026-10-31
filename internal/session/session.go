@@ -6,8 +6,10 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -77,7 +79,8 @@ func New(projectDir, homeDir string, log io.Writer) (*Session, error) {
 		log = io.Discard
 	}
 	// A concurrent sweep may remove the new dir before we lock it. Then
-	// we try again with a new dir.
+	// we try again with a new dir. lockDir also fails if the sweep
+	// deleted .lock between our open and our lock.
 	for range 5 {
 		dir, err := os.MkdirTemp(base, "")
 		if err != nil {
@@ -85,7 +88,7 @@ func New(projectDir, homeDir string, log io.Writer) (*Session, error) {
 		}
 		lock, err := lockSessionDir(dir)
 		if err != nil {
-			os.RemoveAll(dir)
+			removeDir(dir, nil)
 			continue
 		}
 		return &Session{Dir: dir, ProjectPath: resolved, HomeDir: homeDir, Log: log, lock: lock}, nil
@@ -105,8 +108,13 @@ func EnsurePrivateDir(dir string) error {
 	return os.Chmod(dir, 0o700)
 }
 
+// ClaudeSubdir is the subdir that becomes ~/.claude in the container. It is
+// mode 0711, because the container runtime creates mount targets inside it
+// as a subuid. On NFS the server checks go+x on it for that subuid.
+const ClaudeSubdir = "claude"
+
 // Subdir creates and returns a directory inside the session dir, mode 0700.
-// name must be one clean path element.
+// ClaudeSubdir gets mode 0711. name must be one clean path element.
 func (s *Session) Subdir(name string) (string, error) {
 	if name == "" || name == "." || name == ".." || name != filepath.Base(name) || name != filepath.Clean(name) {
 		return "", fmt.Errorf("session: bad subdir name %q", name)
@@ -114,6 +122,12 @@ func (s *Session) Subdir(name string) (string, error) {
 	p := filepath.Join(s.Dir, name)
 	if err := os.MkdirAll(p, 0o700); err != nil {
 		return "", err
+	}
+	if name == ClaudeSubdir {
+		// Chmod, so the umask and an existing dir do not matter.
+		if err := os.Chmod(p, 0o711); err != nil {
+			return "", err
+		}
 	}
 	return p, nil
 }
@@ -123,12 +137,48 @@ func (s *Session) Logf(format string, args ...any) {
 	fmt.Fprintf(s.Log, format+"\n", args...)
 }
 
-// Close deletes the session directory and releases its lock.
+// Close deletes the session directory and releases its lock, see removeDir.
 func (s *Session) Close() error {
-	err := os.RemoveAll(s.Dir)
-	if s.lock != nil {
-		s.lock.Close()
-		s.lock = nil
-	}
+	err := removeDir(s.Dir, s.lock)
+	s.lock = nil
 	return err
+}
+
+// removeDir deletes a session dir in this order:
+//
+//  1. everything except the lock file, while the lock is held
+//  2. release the lock by closing lock, which may be nil
+//  3. the lock file and the dir
+//
+// On NFS, deleting a file that is still open leaves a hidden .nfs file,
+// and then the dir cannot be removed. A file or dir that is already gone
+// counts as deleted. It returns the first error. Step 3 runs even after
+// an error, so a dir that stays behind has no lock file and a later sweep
+// removes it.
+// beforeUnlock runs in removeDir after the content is deleted and before
+// the lock is released. Tests replace it to check the order.
+var beforeUnlock = func(dir string) {}
+
+func removeDir(dir string, lock *os.File) error {
+	var firstErr error
+	keep := func(err error) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	keep(err)
+	for _, e := range entries {
+		if e.Name() == lockName {
+			continue
+		}
+		keep(os.RemoveAll(filepath.Join(dir, e.Name())))
+	}
+	beforeUnlock(dir)
+	if lock != nil {
+		lock.Close()
+	}
+	keep(os.Remove(filepath.Join(dir, lockName)))
+	keep(os.Remove(dir))
+	return firstErr
 }
