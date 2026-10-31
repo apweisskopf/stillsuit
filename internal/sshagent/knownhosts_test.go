@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"stillsuit/internal/config"
+	"stillsuit/internal/sshagent/rules"
 )
 
 func edKey(t *testing.T) ssh.PublicKey {
@@ -283,5 +284,34 @@ func TestLoadHostKeysUnreadable(t *testing.T) {
 	_, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@a.example.com"), host(t, "u@b.example.com")})
 	if len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
 		t.Fatalf("errors: %v", errs)
+	}
+}
+
+// A host certificate around an @revoked plain key is denied, since the
+// plain key is not allowed.
+func TestRevokedKeyBlocksCert(t *testing.T) {
+	h := newHostSigner(t)
+	path := writeKnownHosts(t,
+		line("h.example.com", h.PublicKey()),
+		line("h.example.com", edKey(t)),
+		line("@revoked *", h.PublicKey()),
+	)
+	got, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@h.example.com")})
+	if len(errs) != 0 || len(got) != 1 {
+		t.Fatalf("got %d hosts, errors %v", len(got), errs)
+	}
+	cert := &ssh.Certificate{Key: h.PublicKey(), CertType: ssh.HostCert, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, newHostSigner(t)); err != nil {
+		t.Fatal(err)
+	}
+	sid := bytes.Repeat([]byte{1}, 32)
+	sig, err := h.Sign(rand.Reader, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := allowlist(got)
+	m := append([]byte{27}, wire("session-bind@openssh.com", cert.Marshal(), sid, ssh.Marshal(sig), false)...)
+	if d := rules.NewConn(a).Decide(m); d.Action != rules.Deny || d.Reason != rules.ReasonHostUnknown {
+		t.Errorf("cert around revoked key: %s", d)
 	}
 }

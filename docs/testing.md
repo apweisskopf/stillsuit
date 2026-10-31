@@ -213,6 +213,7 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
     - `ssh -A` to the host, then `ssh-add -l` there, lists the keys.
     - without `SSH_AUTH_SOCK` on the host, `stillsuit` exits 1 in the preflight with one clear line.
     - during a session, `lsof -iTCP -sTCP:LISTEN -P | grep stillsuit` shows `127.0.0.1` only for the filter port too.
+    - a host whose sshd has a `HostCertificate`, with only its plain key in `~/.ssh/known_hosts`: `ssh <user>@<host> true` works.
 23. [ ] Home on NFS. Linux only. Put the home dir, `~/.claude`, the state dir and the projects on NFS (v3 or v4, `sec=sys`). The home dir, `~/.claude` and the state dir have mode 0700. Pass for each item:
     - In a new project dir, `stillsuit` starts. `~/.claude/projects/<project>/` is created with mode 0711, and the session `claude/` dir has mode 0711 while the session runs (`stat -c %a`). A file created in the project dir is owned by the developer.
     - With `~/.claude/projects/<project>/` at mode 0700, `stillsuit` exits 1 before the container starts. The error names that dir and prints `chmod go+x <dir>`. After running that command, `stillsuit` starts.

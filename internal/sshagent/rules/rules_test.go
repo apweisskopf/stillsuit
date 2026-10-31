@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/binary"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -520,4 +521,148 @@ func TestQuoteUser(t *testing.T) {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
+}
+
+// certBlob returns a host certificate for the key of h, signed by a
+// fresh CA. The CA is trusted nowhere.
+func certBlob(t *testing.T, h hostKey) []byte {
+	t.Helper()
+	cert := &ssh.Certificate{
+		Key:             h.s.PublicKey(),
+		CertType:        ssh.HostCert,
+		ValidPrincipals: []string{"h.example.com"},
+		ValidBefore:     ssh.CertTimeInfinity,
+	}
+	if err := cert.SignCert(rand.Reader, signer(t, "ed25519")); err != nil {
+		t.Fatal(err)
+	}
+	return cert.Marshal()
+}
+
+// certBindMsg builds a valid session-bind for h that carries a host
+// certificate for its key, the way OpenSSH sends it after it negotiated a
+// certificate algorithm.
+func certBindMsg(t *testing.T, h hostKey, sid []byte, fwd bool) []byte {
+	t.Helper()
+	return msg(msgExtension, extSessionBind, certBlob(t, h), sid, h.sig(t, sid), fwd)
+}
+
+func TestBindHostCert(t *testing.T) {
+	h, unknown := newHost(t), newHost(t)
+	rsaHost := hostKey{s: signer(t, "rsa"), algo: ssh.KeyAlgoRSASHA512}
+	ecHost := hostKey{s: signer(t, "p256"), algo: ssh.KeyAlgoECDSA256}
+	al := NewAllowlist()
+	al.Add("u", "h.example.com", [][]byte{h.blob(), rsaHost.blob(), ecHost.blob()})
+
+	// A certificate for an allowed key passes, as the plain key.
+	c := NewConn(al)
+	d := c.Decide(certBindMsg(t, h, sid(1), true))
+	want(t, "cert allowed", d, PassBind, "")
+	if d.String() != "allow bind h.example.com fwd=yes key="+fingerprint(h.blob()) {
+		t.Errorf("cert allowed: %q", d.String())
+	}
+	want(t, "cert rsa", NewConn(al).Decide(certBindMsg(t, rsaHost, sid(1), false)), PassBind, "")
+	want(t, "cert ecdsa", NewConn(al).Decide(certBindMsg(t, ecHost, sid(1), false)), PassBind, "")
+
+	// A certificate for an unknown key is denied, whatever it says.
+	d = NewConn(al).Decide(certBindMsg(t, unknown, sid(1), false))
+	want(t, "cert unknown", d, Deny, ReasonHostUnknown)
+	if d.Key != fingerprint(unknown.blob()) {
+		t.Errorf("cert unknown: key %s", d.Key)
+	}
+
+	// The signature must be by the key in the certificate.
+	cb := certBlob(t, h)
+	want(t, "cert other sig", NewConn(al).Decide(msg(msgExtension, extSessionBind, cb, sid(1), unknown.sig(t, sid(1)), false)), Deny, ReasonBindSignature)
+	// A certificate around an unknown key with a signature by an allowed
+	// key does not verify either.
+	want(t, "cert swap", NewConn(al).Decide(msg(msgExtension, extSessionBind, certBlob(t, unknown), sid(1), h.sig(t, sid(1)), false)), Deny, ReasonBindSignature)
+	// A cut certificate does not parse.
+	want(t, "cert cut", NewConn(al).Decide(msg(msgExtension, extSessionBind, cb[:len(cb)-10], sid(1), h.sig(t, sid(1)), false)), Deny, ReasonParse)
+
+	// The certificate and the plain key are the same host key for the
+	// equal bind and conflict checks.
+	want(t, "plain after cert", c.Decide(bindMsg(t, h, sid(1), true)), Success, "")
+	want(t, "cert again", c.Decide(certBindMsg(t, h, sid(1), true)), Success, "")
+	want(t, "cert conflict", c.Decide(certBindMsg(t, rsaHost, sid(1), true)), Deny, ReasonBindConflict)
+	if len(c.binds) != 1 {
+		t.Errorf("binds: %d", len(c.binds))
+	}
+}
+
+func TestSignHostCert(t *testing.T) {
+	key := signer(t, "ed25519").PublicKey().Marshal()
+	algo := ssh.KeyAlgoED25519
+	h := newHost(t)
+	al := NewAllowlist()
+	al.Add("deploy", "h.example.com", [][]byte{h.blob()})
+	s := sid(7)
+	hostbound := func(hk []byte) []byte {
+		return signMsg(key, msg(s, msgUserauthRequest, "deploy", serviceConnection, methodHostbound, true, algo, key, hk))
+	}
+
+	cb := certBlob(t, h)
+	for name, bindFn := range map[string]func(*testing.T, hostKey, []byte, bool) []byte{
+		"cert bind":  certBindMsg,
+		"plain bind": bindMsg,
+	} {
+		c := NewConn(al)
+		want(t, name+" setup", c.Decide(bindFn(t, h, s, false)), PassBind, "")
+		for sub, tc := range map[string]struct {
+			msg    []byte
+			action Action
+			reason Reason
+		}{
+			"publickey":           {signMsg(key, userauthData(s, "deploy", algo, key)), Pass, ""},
+			"hostbound cert":      {hostbound(certBlob(t, h)), Pass, ""},
+			"hostbound plain":     {hostbound(h.blob()), Pass, ""},
+			"hostbound other":     {hostbound(certBlob(t, newHost(t))), Deny, ReasonSessionMatch},
+			"hostbound bad key":   {hostbound(h.blob()[:20]), Deny, ReasonSessionMatch},
+			"hostbound cut cert":  {hostbound(cb[:len(cb)-10]), Deny, ReasonSessionMatch},
+			"hostbound other sid": {signMsg(key, msg(sid(8), msgUserauthRequest, "deploy", serviceConnection, methodHostbound, true, algo, key, certBlob(t, h))), Deny, ReasonSessionMatch},
+			"other user":          {signMsg(key, msg(s, msgUserauthRequest, "root", serviceConnection, methodHostbound, true, algo, key, certBlob(t, h))), Deny, ReasonUserNotAllowed},
+		} {
+			want(t, name+" "+sub, c.Decide(tc.msg), tc.action, tc.reason)
+		}
+	}
+}
+
+// No field of the certificate is checked: a user certificate that expired
+// long ago, with a broken CA signature, around an allowed key passes.
+func TestBindHostCertFieldsIgnored(t *testing.T) {
+	h := newHost(t)
+	al := NewAllowlist()
+	al.Add("u", "h.example.com", [][]byte{h.blob()})
+	cert := &ssh.Certificate{
+		Key:             h.s.PublicKey(),
+		CertType:        ssh.UserCert,
+		KeyId:           "someone else",
+		ValidPrincipals: []string{"other.example.com"},
+		ValidAfter:      1,
+		ValidBefore:     2,
+		Permissions:     ssh.Permissions{CriticalOptions: map[string]string{"force-command": "false"}},
+	}
+	if err := cert.SignCert(rand.Reader, signer(t, "ed25519")); err != nil {
+		t.Fatal(err)
+	}
+	cert.Signature.Blob[0] ^= 0xff
+	m := msg(msgExtension, extSessionBind, cert.Marshal(), sid(1), h.sig(t, sid(1)), false)
+	want(t, "fields ignored", NewConn(al).Decide(m), PassBind, "")
+}
+
+// Plain host keys are compared as exact blobs. An RSA key with extra
+// leading zero bytes in e and n parses to the allowed key, but its blob
+// differs.
+func TestBindPlainKeyExactBlob(t *testing.T) {
+	h := hostKey{s: signer(t, "rsa"), algo: ssh.KeyAlgoRSASHA512}
+	al := NewAllowlist()
+	al.Add("u", "h.example.com", [][]byte{h.blob()})
+	pub := h.s.PublicKey().(ssh.CryptoPublicKey).CryptoPublicKey().(*rsa.PublicKey)
+	e := big.NewInt(int64(pub.E)).Bytes()
+	padded := msg(ssh.KeyAlgoRSA, append([]byte{0, 0}, e...), append([]byte{0, 0}, pub.N.Bytes()...))
+	if _, err := ssh.ParsePublicKey(padded); err != nil {
+		t.Fatalf("padded key does not parse: %v", err)
+	}
+	m := msg(msgExtension, extSessionBind, padded, sid(1), h.sig(t, sid(1)), false)
+	want(t, "padded", NewConn(al).Decide(m), Deny, ReasonHostUnknown)
 }

@@ -174,6 +174,7 @@ type Conn struct {
 
 // bind is an accepted session-bind.
 type bind struct {
+	// hostKey is the plain key blob, never a certificate.
 	hostKey   []byte
 	sessionID []byte
 	fwd       bool

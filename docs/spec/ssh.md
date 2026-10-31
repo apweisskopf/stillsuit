@@ -43,6 +43,12 @@ Lookup:
 - Any key type counts. Comments, blank lines and lines that do not parse are skipped, like ssh does.
 - A host can have several keys. All of them count.
 
+A host that offers a host certificate works when its plain key is in `~/.ssh/known_hosts`. The filter uses the key inside the certificate, see [Binds](#binds). To add the plain key, check its fingerprint and run:
+
+```
+ssh-keyscan -t ed25519 HOST >> ~/.ssh/known_hosts
+```
+
 An allowed host with no usable key is a startup error with exit code 1. The message names the entry and says to connect once on the host to add the key. A missing `~/.ssh/known_hosts` is the same error for every entry.
 
 The key set is fixed for the session. Later changes to `~/.ssh/known_hosts` have no effect.
@@ -129,6 +135,8 @@ A bind is checked in this order. The first check that fails denies it with the r
 
 Host keys are compared as exact key blobs.
 
+A host key that is a certificate counts as the plain key inside it, for every check here and for sign requests. The signature must verify with that key. That key is compared in its canonical form. No field of the certificate is checked. It grants nothing. Only `@revoked` plain keys count. An `@revoked` line that names a certificate has no effect, since no field of the certificate is checked. Proper certificate revocation comes with `@cert-authority` support. OpenSSH sends the certificate when it negotiated a certificate algorithm, even when it then falls back to the plain key in known_hosts.
+
 An accepted bind gets `SSH_AGENT_SUCCESS`. The filter also passes it on to the host agent. The answer of the host agent does not change the reply to the client. A failure from the host agent gets an `agent-bind-fail` line. The reasons:
 
 - Host agents without session-bind support must work. They answer the extension with a failure.
@@ -145,7 +153,7 @@ A sign request is allowed when all of these hold:
 - the last bind is a bind for login, not a forwarding bind
 - the data to sign is an SSH user auth request with nothing left over: message 50, service `ssh-connection`, method `publickey` or `publickey-hostbound-v00@openssh.com`, and the signature flag set
 - the session id in the data equals the session id of the last bind
-- for `publickey-hostbound-v00@openssh.com`, the host key in the data equals the host key of the last bind, as exact blobs
+- for `publickey-hostbound-v00@openssh.com`, the host key in the data equals the host key of the last bind, as exact blobs. A certificate counts as the plain key inside it.
 - the user in the data and the host of the last bind form an allowed pair
 
 Binds for other hosts are denied, so every hop in the chain is an allowed host.
@@ -186,7 +194,7 @@ During the session:
 
 ## Logging
 
-One line per request goes to the session log, see [session.md](session.md#logs). It holds the decision, the message kind and the reason. Keys show as SHA256 fingerprints. Sign data, signatures, session ids and the password are never logged.
+One line per request goes to the session log, see [session.md](session.md#logs). It holds the decision, the message kind and the reason. Keys show as SHA256 fingerprints. A bind with a host certificate shows the plain key inside it. Sign data, signatures, session ids and the password are never logged.
 
 The user name in a sign line comes from container data. It is written in double quotes when it has a character outside letters, digits, `.`, `_` and `-`. Inside the quotes, `"`, `\`, bytes outside printable ASCII and spaces are written as `\xNN`. The raw name is cut to 64 bytes first, then escaped. A cut name gets `...` right after it. An empty user shows as `""`.
 
@@ -229,7 +237,7 @@ Other line kinds: `auth-fail`, `agent-error` and `agent-bind-fail`.
 
 ## Out of scope
 
-- host certificates (`@cert-authority`)
+- trust through host certificates (`@cert-authority`)
 - IPv6 address literals as host
 - SSH signatures that are not a login, such as git commit signing
 - adding keys from the container

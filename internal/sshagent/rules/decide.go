@@ -32,11 +32,15 @@ func (c *Conn) bind(r *reader) Decision {
 		return d
 	}
 	d.Fwd = fwd
-	key, err := ssh.ParsePublicKey(hostKey)
-	if err != nil {
+	key, plain, ok := plainHostKey(hostKey)
+	if !ok {
 		d.Reason = ReasonParse
 		return d
 	}
+	// From here on the host key is the plain key, also for a
+	// certificate.
+	hostKey = plain
+	d.Key = fingerprint(hostKey)
 	sr := newReader(sigBlob)
 	sig := &ssh.Signature{Format: string(sr.string()), Blob: sr.string()}
 	if !sr.done() {
@@ -143,9 +147,12 @@ func (c *Conn) sign(b []byte) Decision {
 		d.Reason = ReasonSessionMatch
 		return d
 	}
-	if u.method == methodHostbound && !bytes.Equal(u.hostKey, last.hostKey) {
-		d.Reason = ReasonSessionMatch
-		return d
+	if u.method == methodHostbound {
+		_, hk, ok := plainHostKey(u.hostKey)
+		if !ok || !bytes.Equal(hk, last.hostKey) {
+			d.Reason = ReasonSessionMatch
+			return d
+		}
 	}
 	if !c.allow.keys[string(last.hostKey)].users[u.user] {
 		d.Reason = ReasonUserNotAllowed
@@ -153,6 +160,26 @@ func (c *Conn) sign(b []byte) Decision {
 	}
 	d.Action = Pass
 	return d
+}
+
+// plainHostKey parses a host key blob and returns the key and its blob.
+// A plain key keeps its exact blob. For a host certificate it returns the
+// key inside it and the blob of that key. No field of the certificate is
+// checked. It grants nothing, the plain key must be allowed on its own.
+func plainHostKey(blob []byte) (ssh.PublicKey, []byte, bool) {
+	key, err := ssh.ParsePublicKey(blob)
+	if err != nil {
+		return nil, nil, false
+	}
+	cert, ok := key.(*ssh.Certificate)
+	if !ok {
+		return key, blob, true
+	}
+	key = cert.Key
+	if _, nested := key.(*ssh.Certificate); nested {
+		return nil, nil, false
+	}
+	return key, key.Marshal(), true
 }
 
 // userauth is the data of a publickey user auth request.
