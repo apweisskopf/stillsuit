@@ -226,7 +226,7 @@ SSH to the allowed hosts goes out directly, like all other traffic. The agent fi
 | --- | --- | --- |
 | Runtime | podman machine, which must share the home dir (the default) | rootless podman with pasta |
 | Reach the host loopback | `host.containers.internal` is forwarded to the host loopback by gvproxy | stillsuit adds the pasta mapping below |
-| Tested | yes | Ubuntu 26.04, podman 5.7, all integration tests pass. SELinux hosts are not supported |
+| Tested | yes | Ubuntu 26.04 with podman 5.7, all integration tests pass. Ubuntu 24.04 with podman 4.9, the container integration tests pass. SELinux hosts are not supported |
 
 ### macOS
 
@@ -242,6 +242,19 @@ Default pasta does not reach a `127.0.0.1` listener on the host. `host.container
 --network pasta:--map-host-loopback,169.254.1.2
 --add-host host.containers.internal:169.254.1.2
 ```
+
+Pasta before version 2024_08_14 has no `--map-host-loopback`, for example on Ubuntu 24.04. stillsuit checks `pasta --help` for the option. Without it, the container gets `169.254.1.2` as gateway and pasta maps the gateway to the host loopback:
+
+```
+--network pasta:--map-gw,-4,-a,169.254.1.3,-n,16,-g,169.254.1.2
+--add-host host.containers.internal:169.254.1.2
+```
+
+- `--map-gw` is a podman option. It drops the `--no-map-gw` that podman passes by default.
+- `-4` gives the container IPv4 only. Old pasta also maps the IPv6 gateway to the host loopback, so a listener on the host `::1` would be reachable.
+- The container address is not `169.254.1.1`, newer podman uses that one for DNS.
+
+stillsuit checks the pasta that podman runs, from `podman info`. That one may be outside `PATH`, for example in `/usr/libexec/podman`. If podman names none, stillsuit checks the pasta on `PATH`. If stillsuit finds no pasta or cannot read its help within 5 seconds, it uses the args for new pasta. Podman then fails if pasta is missing or old.
 
 Rules:
 

@@ -92,7 +92,7 @@ func TestEnsureAndTrust(t *testing.T) {
 	run := func(env []string, cmd ...string) (string, error) {
 		args := []string{"run", "--rm", "--userns=keep-id", "--user", "1000:1000",
 			"--cap-drop=ALL", "--security-opt=no-new-privileges"}
-		args = append(args, container.NetworkArgs(container.HostPlatform())...)
+		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
 		args = append(args, env...)
 		args = append(args, tag)
 		args = append(args, cmd...)
@@ -187,7 +187,7 @@ func TestProxyCATrust(t *testing.T) {
 	run := func(cmd ...string) (string, error) {
 		args := []string{"run", "--rm", "--userns=keep-id", "--user", "1000:1000",
 			"--cap-drop=ALL", "--security-opt=no-new-privileges"}
-		args = append(args, container.NetworkArgs(container.HostPlatform())...)
+		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
 		args = append(args, tag)
 		b, err := exec.Command("podman", append(args, cmd...)...).CombinedOutput()
 		return string(b), err
@@ -268,7 +268,7 @@ func TestSSHRelay(t *testing.T) {
 	run := func(env []string, cmd ...string) (string, int) {
 		args := []string{"run", "--rm", "--init", "--userns=keep-id", "--user", "1000:1000",
 			"--cap-drop=ALL", "--security-opt=no-new-privileges"}
-		args = append(args, container.NetworkArgs(container.HostPlatform())...)
+		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
 		for _, e := range env {
 			args = append(args, "-e", e)
 		}

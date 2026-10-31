@@ -90,7 +90,7 @@ func Run(ctx context.Context, spec Spec) (int, error) {
 		spec.UID, spec.GID = os.Getuid(), os.Getgid()
 	}
 	if spec.Platform == (Platform{}) {
-		spec.Platform = HostPlatform()
+		spec.Platform = HostPlatform(ctx)
 	}
 	if spec.GitName == "" && spec.GitEmail == "" {
 		spec.GitName, spec.GitEmail = hostGitIdentity(spec.Workdir)
