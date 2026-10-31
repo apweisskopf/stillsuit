@@ -56,7 +56,12 @@ func TestSessionIntegration(t *testing.T) {
 			exec.Command("podman", "rmi", "-f", imageTag).Run()
 		}
 	})
-	h := &sessionHarness{home: home, cfgDir: cfgDir, imageTag: &imageTag}
+	// The proxy CA from the host config, as in a real run.
+	proxyCAFile, _, err := image.HostProxyCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &sessionHarness{home: home, cfgDir: cfgDir, proxyCAFile: proxyCAFile, imageTag: &imageTag}
 
 	t.Run("read", func(t *testing.T) {
 		fake := fakegithub.New(t)
@@ -249,9 +254,10 @@ const fakeClaudeToken = "sk-ant-oat01-fake-token-for-the-app-test"
 
 // sessionHarness runs sessions that share the config dir and the image.
 type sessionHarness struct {
-	home     string
-	cfgDir   string
-	imageTag *string
+	home        string
+	cfgDir      string
+	proxyCAFile string
+	imageTag    *string
 	// addDirs go to the next run as --add-dir values.
 	addDirs []string
 	// projParent, if set, is the dir the next run makes its project in.
@@ -396,6 +402,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		ProjectDir:  proj,
 		AddDirs:     h.addDirs,
 		SSHHosts:    h.sshHosts,
+		ProxyCAFile: h.proxyCAFile,
 		GitHubRules: rc,
 		ClaudeArgs:  []string{script},
 		Stdin:       strings.NewReader(""),

@@ -5,11 +5,13 @@ package claudedir
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,13 +20,6 @@ import (
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
 )
-
-// testImage is a plain Claude Code image. The real image comes from internal/image.
-const testImage = "localhost/stillsuit-claudedir-test"
-
-const testContainerfile = `FROM docker.io/library/node:22-slim
-RUN npm i -g @anthropic-ai/claude-code
-`
 
 // TestClaudeStartsWithoutPrompts starts the Claude Code TUI through
 // container.Run with the internal/image image and the mounts from Prepare. It checks
@@ -44,17 +39,7 @@ func TestClaudeStartsWithoutPrompts(t *testing.T) {
 		t.Skip("podman not found")
 	}
 	h := setup(t)
-
-	c, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var buildOut bytes.Buffer
-	tag, err := image.Ensure(t.Context(), image.Options{CACertPEM: c.CertPEM(), Out: &buildOut})
-	if err != nil {
-		t.Fatalf("image: %v\n%s", err, buildOut.String())
-	}
-	t.Cleanup(func() { exec.Command("podman", "rmi", "-f", tag).Run() })
+	tag := ensureImage(t)
 
 	env := map[string]string{
 		"TERM":                    "xterm-256color",
@@ -201,8 +186,8 @@ func TestMountsInContainer(t *testing.T) {
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Skip("podman not found")
 	}
-	buildImage(t)
 	h := setup(t)
+	tag := ensureImage(t)
 	claudeDir := filepath.Join(h.home, ".claude")
 	projDir := filepath.Join(claudeDir, "projects", ProjectDirName(h.s.ProjectPath))
 	script := `set -u
@@ -220,7 +205,7 @@ echo s > "$C/state.json" || fail "claude dir not writable"
 echo '{}' > "$HOME/.claude.json.tmp" && mv "$HOME/.claude.json.tmp" "$HOME/.claude.json" 2>/dev/null || echo "NOTE: rename over .claude.json fails"
 echo done
 `
-	args := append(h.podmanArgs(), "-e", "C="+claudeDir, "-e", "P="+projDir, testImage, "sh", "-c", script)
+	args := append(h.podmanArgs(), "-e", "C="+claudeDir, "-e", "P="+projDir, tag, "sh", "-c", script)
 	out, err := exec.Command("podman", args...).CombinedOutput()
 	t.Logf("container output:\n%s", out)
 	if err != nil {
@@ -243,18 +228,55 @@ echo done
 	}
 }
 
-func buildImage(t *testing.T) {
+var (
+	imageOnce  sync.Once
+	imageTag   string
+	imageErr   error
+	imageCADir string
+)
+
+// TestMain removes the shared test image and its CA after the tests.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if imageTag != "" {
+		exec.Command("podman", "rmi", "-f", imageTag).Run()
+	}
+	if imageCADir != "" {
+		os.RemoveAll(imageCADir)
+	}
+	os.Exit(code)
+}
+
+// ensureImage builds the internal/image image as a real run does, with the
+// proxy CA from the host config. It builds once and the tests share the
+// image.
+func ensureImage(t *testing.T) string {
 	t.Helper()
-	if exec.Command("podman", "image", "exists", testImage).Run() == nil {
-		return
+	imageOnce.Do(func() {
+		imageCADir, imageErr = os.MkdirTemp("", "claudedir-test-ca-")
+		if imageErr != nil {
+			return
+		}
+		var c *ca.CA
+		c, imageErr = ca.LoadOrCreate(filepath.Join(imageCADir, "ca"))
+		if imageErr != nil {
+			return
+		}
+		var proxyCA []byte
+		_, proxyCA, imageErr = image.HostProxyCA()
+		if imageErr != nil {
+			return
+		}
+		var buildOut bytes.Buffer
+		imageTag, imageErr = image.Ensure(context.Background(), image.Options{CACertPEM: c.CertPEM(), ProxyCAPEM: proxyCA, Out: &buildOut})
+		if imageErr != nil {
+			imageErr = fmt.Errorf("%w\n%s", imageErr, buildOut.String())
+		}
+	})
+	if imageErr != nil {
+		t.Fatalf("image: %v", imageErr)
 	}
-	// Empty build context, never the source tree.
-	ctxDir := t.TempDir()
-	cmd := exec.Command("podman", "build", "-q", "-t", testImage, "-f", "-", ctxDir)
-	cmd.Stdin = strings.NewReader(testContainerfile)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build test image: %v\n%s", err, out)
-	}
+	return imageTag
 }
 
 var ansi = regexp.MustCompile(`\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]`)

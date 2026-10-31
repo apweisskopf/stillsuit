@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -43,8 +44,12 @@ func TestEnsureAndTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	_, proxyCA, err := HostProxyCA()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
-	opts := Options{CACertPEM: c.CertPEM(), Out: &out}
+	opts := Options{CACertPEM: c.CertPEM(), ProxyCAPEM: proxyCA, Out: &out}
 	tag, err := Ensure(t.Context(), opts)
 	if err != nil {
 		t.Fatalf("first Ensure: %v\n%s", err, out.String())
@@ -138,8 +143,14 @@ func TestProxyCATrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The host proxy CA, if set, keeps the build working behind a
+	// TLS-inspecting upstream proxy.
+	_, hostPEM, err := HostProxyCA()
+	if err != nil {
+		t.Fatal(err)
+	}
 	pemFile := filepath.Join(t.TempDir(), "proxy.pem")
-	if err := os.WriteFile(pemFile, proxyCA.CertPEM(), 0o600); err != nil {
+	if err := os.WriteFile(pemFile, slices.Concat(hostPEM, []byte{'\n'}, proxyCA.CertPEM()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	proxyPEM, err := LoadProxyCA(pemFile)
@@ -203,8 +214,12 @@ func TestSSHRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, proxyCA, err := HostProxyCA()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
-	tag, err := Ensure(t.Context(), Options{CACertPEM: c.CertPEM(), Out: &out})
+	tag, err := Ensure(t.Context(), Options{CACertPEM: c.CertPEM(), ProxyCAPEM: proxyCA, Out: &out})
 	if err != nil {
 		t.Fatalf("Ensure: %v\n%s", err, out.String())
 	}

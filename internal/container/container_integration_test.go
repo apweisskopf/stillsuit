@@ -40,8 +40,12 @@ func TestRunIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, proxyCA, err := image.HostProxyCA()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var buildOut bytes.Buffer
-	tag, err := image.Ensure(t.Context(), image.Options{CACertPEM: c.CertPEM(), Out: &buildOut})
+	tag, err := image.Ensure(t.Context(), image.Options{CACertPEM: c.CertPEM(), ProxyCAPEM: proxyCA, Out: &buildOut})
 	if err != nil {
 		t.Fatalf("image: %v\n%s", err, buildOut.String())
 	}
