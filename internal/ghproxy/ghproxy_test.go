@@ -751,11 +751,27 @@ func TestTunnelLoopbackDenied(t *testing.T) {
 	_, port, _ := net.SplitHostPort(echo)
 	h := newHarness(t, nil)
 	for _, host := range []string{"127.0.0.1", "localhost", "[::1]", "169.254.169.254"} {
+		want := 403
+		if host == "[::1]" && !hasIPv6() {
+			// Without IPv6 the dial fails at socket creation, before the
+			// check that denies loopback. Nothing connects.
+			want = 502
+		}
 		_, _, resp := h.rawConnect(host+":"+port, h.basic())
-		if resp.StatusCode != 403 {
-			t.Errorf("%s: got %d", host, resp.StatusCode)
+		if resp.StatusCode != want {
+			t.Errorf("%s: got %d, want %d", host, resp.StatusCode, want)
 		}
 	}
+}
+
+// hasIPv6 reports whether the host can open an IPv6 socket.
+func hasIPv6() bool {
+	ln, err := net.Listen("tcp6", "[::]:0")
+	if err != nil {
+		return false
+	}
+	ln.Close()
+	return true
 }
 
 func TestTunnelIdleTimeout(t *testing.T) {

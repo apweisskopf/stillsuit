@@ -173,6 +173,12 @@ func writeNew(path string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	// The umask cuts the mode given to OpenFile, so set it exactly.
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		_ = os.Remove(path)
+		return err
+	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
 		_ = os.Remove(path)

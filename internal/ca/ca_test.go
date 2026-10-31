@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -104,6 +105,26 @@ func TestModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if got := st.Mode().Perm(); got != want {
+			t.Errorf("%s mode %o, want %o", path, got, want)
+		}
+	}
+}
+
+// The modes must not depend on the umask of the process. No t.Parallel,
+// the umask is process wide.
+func TestModesUnderStrictUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+	dir := filepath.Join(t.TempDir(), "ca")
+	_, err := LoadOrCreate(dir)
+	must(t, err)
+	for path, want := range map[string]os.FileMode{
+		filepath.Join(dir, "ca-key.pem"): 0o600,
+		filepath.Join(dir, "ca.pem"):     0o644,
+	} {
+		st, err := os.Stat(path)
+		must(t, err)
 		if got := st.Mode().Perm(); got != want {
 			t.Errorf("%s mode %o, want %o", path, got, want)
 		}
