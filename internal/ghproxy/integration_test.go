@@ -5,6 +5,7 @@ package ghproxy
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,17 @@ import (
 // Runs real git, gh and curl on the host through the proxy against a fake
 // GitHub on 127.0.0.1. Nothing reaches the real GitHub and no real token is
 // read.
+
+// TestMain fails the package before any test runs when it runs inside a
+// stillsuit session. It fails rather than skips, so nobody thinks the tests
+// ran.
+func TestMain(m *testing.M) {
+	if err := sessionGuard(os.Getenv); err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL:", err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 type fakeProxy struct {
 	p     *Proxy

@@ -57,6 +57,10 @@ Rules:
 - every request carried the fake token and not the client's dummy header
 - with a read config, no receive-pack request and no write request reached the fake. With a write config, the write requests the fake saw are the ones the test sent.
 
+Run the integration tests on the host. The `internal/ghproxy` integration tests refuse to run inside a stillsuit session: with `STILLSUIT_GITHUB_PROXY` set, the package fails before any test runs and says to run them on the host.
+
+In a session the `gh` wrapper sets `HTTPS_PROXY` to the session proxy, which holds the real token, so `gh` would skip the test proxy and reach the real GitHub. The unit test `TestSessionGuard` checks the guard.
+
 | Test | Time | What it checks |
 | --- | --- | --- |
 | `internal/ghproxy` git, curl, gh | short | git and gh on the host through the proxy. With a read config a push is denied. With a write config a push, a release with an asset and an allowed mutation reach the fake |
