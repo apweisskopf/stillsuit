@@ -14,8 +14,10 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
+	"stillsuit/internal/gitlab"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
 )
@@ -239,6 +241,10 @@ func TestPreflight(t *testing.T) {
 		loadHostKeys: func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys without SSH hosts")
 		},
+		// Without a gitlab section glab is never called.
+		glabToken: func(context.Context, string, string) (string, error) {
+			panic("glab without a gitlab section")
+		},
 	}
 	missing := func(names ...string) func(string) (string, error) {
 		return func(n string) (string, error) {
@@ -271,6 +277,7 @@ func TestPreflight(t *testing.T) {
 		{"gh logged out", func(e *env) { e.run = failing("gh") }, Options{}, []string{"gh auth login"}},
 		{"no aws, no profiles", func(e *env) { e.lookPath = missing("aws") }, Options{}, nil},
 		{"no ssh, no SSH hosts", func(e *env) { e.lookPath = missing("ssh") }, Options{}, nil},
+		{"no glab, no gitlab section", func(e *env) { e.lookPath = missing("glab") }, Options{}, nil},
 		{"no aws", func(e *env) { e.lookPath = missing("aws") }, Options{AWSProfiles: []string{"p"}}, []string{"aws not found"}},
 		{"no claude, token exists", func(e *env) { e.lookPath = missing("claude") }, Options{}, nil},
 		{"no claude, no token", func(e *env) {
@@ -291,7 +298,7 @@ func TestPreflight(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := ok
 			tc.mod(&e)
-			_, err := preflight(t.Context(), e, tc.o, nil)
+			_, _, err := preflight(t.Context(), e, tc.o, nil)
 			if tc.want == nil {
 				if err != nil {
 					t.Fatalf("err = %v", err)
@@ -397,5 +404,102 @@ func TestSignalExitCodeAfterContainerStarted(t *testing.T) {
 	code, _ := run(ctx, t.Context(), st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir()})
 	if code != 143 {
 		t.Errorf("code = %d, want 143", code)
+	}
+}
+
+func TestPreflightGitLab(t *testing.T) {
+	base := env{
+		lookPath: func(string) (string, error) { return "/bin/x", nil },
+		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
+		stat:     func(string) (os.FileInfo, error) { return nil, nil },
+	}
+	home := t.TempDir()
+	o := Options{Home: home, GitLab: &config.GitLab{Host: "gitlab.example.test"}}
+
+	t.Run("token", func(t *testing.T) {
+		e := base
+		var calls []string
+		e.glabToken = func(_ context.Context, host, dir string) (string, error) {
+			calls = append(calls, host+" "+dir)
+			return fakeHostToken, nil
+		}
+		_, tok, err := preflight(t.Context(), e, o, nil)
+		if err != nil || tok != fakeHostToken {
+			t.Fatalf("tok=%q err=%v", tok, err)
+		}
+		if want := []string{"gitlab.example.test " + home}; !reflect.DeepEqual(calls, want) {
+			t.Errorf("glab calls %q, want %q", calls, want)
+		}
+	})
+
+	// The real glab call with a fake glab in PATH.
+	fakeGlab := func(t *testing.T, script string) env {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "glab"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		e := base
+		e.glabToken = gitlab.HostToken
+		return e
+	}
+	tests := []struct {
+		name string
+		e    func(t *testing.T) env
+		want []string
+	}{
+		{"glab missing", func(t *testing.T) env {
+			t.Setenv("PATH", t.TempDir())
+			e := base
+			e.glabToken = gitlab.HostToken
+			return e
+		}, []string{"glab not found"}},
+		{"empty answer", func(t *testing.T) env { return fakeGlab(t, "exit 0\n") },
+			[]string{"glab has no token for gitlab.example.test", "glab auth login --hostname gitlab.example.test"}},
+		{"keyring error", func(t *testing.T) env { return fakeGlab(t, "echo 'keyring locked' >&2; exit 1\n") },
+			[]string{"keyring locked"}},
+		{"glab error is passed on", func(t *testing.T) env {
+			e := base
+			e.glabToken = func(ctx context.Context, _, _ string) (string, error) {
+				return "", errors.New("gitlab: glab config get token timed out after 10s, a locked keyring can cause this")
+			}
+			return e
+		}, []string{"timed out"}},
+		{"with other problems", func(t *testing.T) env {
+			e := fakeGlab(t, "exit 0\n")
+			e.lookPath = func(n string) (string, error) {
+				if n == "podman" {
+					return "", exec.ErrNotFound
+				}
+				return "/bin/" + n, nil
+			}
+			return e
+		}, []string{"podman not found", "\n", "glab has no token"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, tok, err := preflight(t.Context(), tc.e(t), o, nil)
+			if err == nil || tok != "" {
+				t.Fatalf("tok=%q err=%v", tok, err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+func TestRevokeContextSignal(t *testing.T) {
+	ctx, cancel := revokeContext()
+	defer cancel()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a signal did not cancel the revoke context")
 	}
 }

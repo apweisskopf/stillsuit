@@ -13,6 +13,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"stillsuit/internal/container"
+	"stillsuit/internal/gitlab"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
 )
@@ -38,6 +39,9 @@ type env struct {
 	// loadHostKeys looks up the SSH hosts in their known_hosts files, see
 	// sshagent.LoadKnownHosts.
 	loadHostKeys func(entries []sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error)
+	// glabToken reads the GitLab host token from glab, see
+	// gitlab.HostToken.
+	glabToken func(ctx context.Context, host, home string) (string, error)
 }
 
 func hostEnv() env {
@@ -54,6 +58,7 @@ func hostEnv() env {
 		checkAgent:   sshagent.CheckHostAgent,
 		sshG:         runSSHG,
 		loadHostKeys: sshagent.LoadKnownHosts,
+		glabToken:    gitlab.HostToken,
 	}
 }
 
@@ -70,16 +75,17 @@ type sshSetup struct {
 	warnings []string
 }
 
-func realPreflight(ctx context.Context, o Options, writable []string) (sshSetup, error) {
+func realPreflight(ctx context.Context, o Options, writable []string) (sshSetup, string, error) {
 	return preflight(ctx, hostEnv(), o, writable)
 }
 
 // preflight checks the host before any side effect or slow step. It
 // returns one line per problem. With SSH hosts it also returns the host
-// agent socket and the host keys for the SSH steps. writable are the dirs
-// the container can write, resolved. No known_hosts file may lie inside
-// them.
-func preflight(ctx context.Context, e env, o Options, writable []string) (sshSetup, error) {
+// agent socket and the host keys for the SSH steps. With a gitlab section
+// it also returns the GitLab host token, read from glab. This is the only
+// glab call at start. writable are the dirs the container can write,
+// resolved. No known_hosts file may lie inside them.
+func preflight(ctx context.Context, e env, o Options, writable []string) (sshSetup, string, error) {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
@@ -108,6 +114,14 @@ func preflight(ctx context.Context, e env, o Options, writable []string) (sshSet
 			add("claude not found in PATH, it is needed once to create the token")
 		}
 	}
+	var gitlabToken string
+	if o.GitLab != nil {
+		tok, err := e.glabToken(ctx, o.GitLab.Host, o.Home)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		gitlabToken = tok
+	}
 	var ssh sshSetup
 	if len(o.SSHHosts) > 0 {
 		ssh.agentSocket = e.getenv("SSH_AUTH_SOCK")
@@ -134,9 +148,9 @@ func preflight(ctx context.Context, e env, o Options, writable []string) (sshSet
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
-		return sshSetup{}, err
+		return sshSetup{}, "", err
 	}
-	return ssh, nil
+	return ssh, gitlabToken, nil
 }
 
 // lastLine returns the last non-empty line of out, or err if there is none.

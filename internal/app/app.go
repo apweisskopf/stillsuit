@@ -1,12 +1,14 @@
 // Package app wires the packages into one session. It owns the start
 // and stop order.
 //
-// Start: project dir and added dir guard, log, preflight, container sweep, dir sweep,
-// session, GitHub token, Claude token, CA, image, AWS credentials, Claude
-// dir, GitHub proxy, SSH dir and SSH agent filter, NFS check, container. The cheap
-// checks come first, so a missing login fails before the slow image build.
+// Start: project dir and added dir guard, log, preflight with the GitLab
+// host token, container sweep, dir sweep, session, GitHub token, GitLab
+// cleanup, mint and token file, Claude token, CA, image, AWS credentials,
+// Claude dir, GitHub proxy, SSH dir and SSH agent filter, NFS check,
+// container. The cheap checks come first, so a missing login fails before
+// the slow image build.
 // Stop, in reverse and also after a failed start: container, SSH agent
-// filter, proxy, session dir, log file.
+// filter, proxy, GitLab revoke, session dir, log file.
 package app
 
 import (
@@ -36,7 +38,9 @@ import (
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
+	"stillsuit/internal/gitlab"
 	"stillsuit/internal/image"
+	"stillsuit/internal/logscrub"
 	"stillsuit/internal/nfs"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
@@ -64,6 +68,9 @@ type Options struct {
 	// GitHubRules are the access rules for the GitHub proxy, from
 	// ghproxy.RulesFromConfig. The zero value denies all GitHub access.
 	GitHubRules rules.Config
+	// GitLab is the gitlab section of the config. Nil turns GitLab
+	// support off: no glab call, no GitLab step, no mount.
+	GitLab *config.GitLab
 	// Rebuild forces an image rebuild that keeps the layer cache.
 	Rebuild bool
 	// RebuildAll forces an image rebuild of every layer.
@@ -95,11 +102,18 @@ type sshFilter interface {
 	Close() error
 }
 
+// gitlabToken is the part of gitlab.Token that app uses.
+type gitlabToken interface {
+	Value() string
+	Close(ctx context.Context) error
+}
+
 // steps are the actions of a session. Tests replace them.
 type steps struct {
-	geteuid         func() int
-	openLog         func(home string) (io.WriteCloser, string, error)
-	preflight       func(ctx context.Context, o Options, writable []string) (sshSetup, error)
+	geteuid func() int
+	openLog func(home string) (io.WriteCloser, string, error)
+	// preflight returns the SSH setup and the GitLab host token.
+	preflight       func(ctx context.Context, o Options, writable []string) (sshSetup, string, error)
 	sweepContainers func(home string) ([]string, error)
 	sweep           func(home string) ([]string, error)
 	newSession      func(project, home string, log io.Writer) (*session.Session, error)
@@ -109,9 +123,15 @@ type steps struct {
 	loadCA          func(dir string) (*ca.CA, error)
 	ensureImage     func(ctx context.Context, o image.Options) (string, error)
 	ghToken         func(ctx context.Context) (string, error)
-	startProxy      func(ctx context.Context, c ghproxy.Config) (proxy, error)
-	sshDir          func(s *session.Session, hosts []sshagent.HostKeys, revoked []ssh.PublicKey) (session.Contribution, error)
-	startSSHFilter  func(ctx context.Context, c sshagent.Config) (sshFilter, error)
+	// gitlabStart returns a nil token when nothing was minted, see
+	// gitlab.Start.
+	gitlabStart      func(ctx context.Context, c gitlab.Config) (gitlabToken, error)
+	writeGitLabToken func(s *session.Session, host, token string) (session.Contribution, error)
+	// revokeContext is the context of the GitLab revoke at exit.
+	revokeContext  func() (context.Context, context.CancelFunc)
+	startProxy     func(ctx context.Context, c ghproxy.Config) (proxy, error)
+	sshDir         func(s *session.Session, hosts []sshagent.HostKeys, revoked []ssh.PublicKey) (session.Contribution, error)
+	startSSHFilter func(ctx context.Context, c sshagent.Config) (sshFilter, error)
 	// isNFS is nil where the NFS check does not apply, see checkNFS.
 	isNFS           func(path string) (bool, error)
 	newName         func() string
@@ -133,6 +153,16 @@ func realSteps() steps {
 		loadCA:          ca.LoadOrCreate,
 		ensureImage:     image.Ensure,
 		ghToken:         ghproxy.TokenFromGH,
+		gitlabStart: func(ctx context.Context, c gitlab.Config) (gitlabToken, error) {
+			t, err := gitlab.Start(ctx, c)
+			// A nil *gitlab.Token must stay a nil interface.
+			if t == nil {
+				return nil, err
+			}
+			return t, err
+		},
+		writeGitLabToken: gitlab.WriteToken,
+		revokeContext:    revokeContext,
 		startProxy: func(ctx context.Context, c ghproxy.Config) (proxy, error) {
 			return ghproxy.Start(ctx, c)
 		},
@@ -210,6 +240,14 @@ func NotifyContext(parent context.Context, sigs ...os.Signal) (context.Context, 
 		signal.Stop(ch)
 		cancel(context.Canceled)
 	}
+}
+
+// revokeContext returns the context of the GitLab revoke at exit. It runs
+// after the signal handling of the session has stopped, so it catches the
+// signals again. A signal aborts the revoke, and the token record stays
+// for the next start.
+func revokeContext() (context.Context, context.CancelFunc) {
+	return NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 // errInterrupted is returned when a signal ends the start.
@@ -298,7 +336,10 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return 1, fmt.Errorf("open log: %w", err)
 	}
 	logPath = path
-	cl.add("close log", func() error { return logFile.Close() })
+	// Every line of the session goes through log, which scrubs the
+	// tokens it knows. It holds a partial line until Flush.
+	log := logscrub.NewWriter(logFile)
+	cl.add("close log", func() error { return errors.Join(log.Flush(), logFile.Close()) })
 
 	// The container can write the project dir, the added dirs and the
 	// Claude project dir. The known_hosts files must lie outside them.
@@ -307,13 +348,14 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		writable = append(writable, d.Path)
 	}
 	writable = append(writable, claudedir.ProjectDir(home, o.ProjectDir))
-	ssh, err := st.preflight(startCtx, o, writable)
+	ssh, gitlabHostToken, err := st.preflight(startCtx, o, writable)
 	if err != nil {
 		return fail(err)
 	}
+	log.Add(gitlabHostToken)
 	for _, w := range ssh.warnings {
 		fmt.Fprintf(o.Stderr, "stillsuit: warning: %s\n", w)
-		fmt.Fprintf(logFile, "warning: %s\n", w)
+		fmt.Fprintf(log, "warning: %s\n", w)
 	}
 	var proxyCA []byte
 	if o.ProxyCAFile != "" {
@@ -325,17 +367,17 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// Containers first, while the lock of the session dir is still there as
 	// proof that the session is dead.
 	if removed, err := st.sweepContainers(home); err != nil {
-		fmt.Fprintf(logFile, "container sweep: %v\n", err)
+		fmt.Fprintf(log, "container sweep: %v\n", err)
 	} else if len(removed) > 0 {
-		fmt.Fprintf(logFile, "container sweep: removed %d leftover containers\n", len(removed))
+		fmt.Fprintf(log, "container sweep: removed %d leftover containers\n", len(removed))
 	}
 	if removed, err := st.sweep(home); err != nil {
-		fmt.Fprintf(logFile, "sweep: %v\n", err)
+		fmt.Fprintf(log, "sweep: %v\n", err)
 	} else if len(removed) > 0 {
-		fmt.Fprintf(logFile, "sweep: removed %d leftover session dirs\n", len(removed))
+		fmt.Fprintf(log, "sweep: removed %d leftover session dirs\n", len(removed))
 	}
 
-	s, err := st.newSession(o.ProjectDir, home, logFile)
+	s, err := st.newSession(o.ProjectDir, home, log)
 	if err != nil {
 		return fail(fmt.Errorf("create session: %w", err))
 	}
@@ -355,6 +397,42 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	ghTok, err := st.ghToken(startCtx)
 	if err != nil {
 		return fail(fmt.Errorf("github token: %w", err))
+	}
+	log.Add(ghTok)
+	// Nothing GitLab-related without a gitlab section, and nothing in the
+	// container when no project matched.
+	var gitlabC session.Contribution
+	if o.GitLab != nil {
+		tok, err := st.gitlabStart(startCtx, gitlab.Config{
+			GitLab:      o.GitLab,
+			HostToken:   gitlabHostToken,
+			SessionID:   filepath.Base(s.Dir),
+			Home:        home,
+			ExtraCAFile: o.ProxyCAFile,
+			Log:         log,
+			Stderr:      o.Stderr,
+		})
+		// Registered after the session dir, so the revoke runs before the
+		// dir is deleted. A token that comes with an error has a pending
+		// record, which the revoke handles too.
+		if tok != nil {
+			cl.add("revoke gitlab token", func() error {
+				ctx, cancel := st.revokeContext()
+				defer cancel()
+				if err := tok.Close(ctx); err != nil {
+					fmt.Fprintf(o.Stderr, "stillsuit: warning: %v\n", err)
+				}
+				return nil
+			})
+		}
+		if err != nil {
+			return fail(err)
+		}
+		if tok != nil {
+			if gitlabC, err = st.writeGitLabToken(s, o.GitLab.Host, tok.Value()); err != nil {
+				return fail(fmt.Errorf("gitlab token file: %w", err))
+			}
+		}
 	}
 	tokenC, err := st.claudeToken(startCtx, o.ConfigDir)
 	if err != nil {
@@ -419,7 +497,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		filterC = f.Contribution()
 	}
 
-	merged, err := session.Merge(tokenC, awsC, dirC, px.Contribution(), sshDirC, filterC)
+	merged, err := session.Merge(tokenC, gitlabC, awsC, dirC, px.Contribution(), sshDirC, filterC)
 	if err != nil {
 		return fail(fmt.Errorf("merge: %w", err))
 	}
