@@ -12,7 +12,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
@@ -33,9 +32,12 @@ type env struct {
 	// checkAgent asks the host agent for its keys, see
 	// sshagent.CheckHostAgent.
 	checkAgent func(socket string) (int, error)
-	// loadHostKeys looks up the SSH hosts in a known_hosts file, see
-	// sshagent.LoadHostKeys.
-	loadHostKeys func(path string, hosts []config.SSHHost) ([]sshagent.HostKeys, []ssh.PublicKey, []error)
+	// sshG runs ssh -G to find the known_hosts files, see
+	// resolveKnownHostsFiles.
+	sshG sshGFunc
+	// loadHostKeys looks up the SSH hosts in their known_hosts files, see
+	// sshagent.LoadKnownHosts.
+	loadHostKeys func(entries []sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error)
 }
 
 func hostEnv() env {
@@ -50,7 +52,8 @@ func hostEnv() env {
 		stat:         os.Stat,
 		getenv:       os.Getenv,
 		checkAgent:   sshagent.CheckHostAgent,
-		loadHostKeys: sshagent.LoadHostKeys,
+		sshG:         runSSHG,
+		loadHostKeys: sshagent.LoadKnownHosts,
 	}
 }
 
@@ -67,14 +70,16 @@ type sshSetup struct {
 	warnings []string
 }
 
-func realPreflight(ctx context.Context, o Options) (sshSetup, error) {
-	return preflight(ctx, hostEnv(), o)
+func realPreflight(ctx context.Context, o Options, writable []string) (sshSetup, error) {
+	return preflight(ctx, hostEnv(), o, writable)
 }
 
 // preflight checks the host before any side effect or slow step. It
 // returns one line per problem. With SSH hosts it also returns the host
-// agent socket and the host keys for the SSH steps.
-func preflight(ctx context.Context, e env, o Options) (sshSetup, error) {
+// agent socket and the host keys for the SSH steps. writable are the dirs
+// the container can write, resolved. No known_hosts file may lie inside
+// them.
+func preflight(ctx context.Context, e env, o Options, writable []string) (sshSetup, error) {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
@@ -113,9 +118,20 @@ func preflight(ctx context.Context, e env, o Options) (sshSetup, error) {
 		} else if n == 0 {
 			ssh.warnings = append(ssh.warnings, fmt.Sprintf("the ssh-agent at %s holds no keys, add one with ssh-add on the host", ssh.agentSocket))
 		}
-		var keyErrs []error
-		ssh.hostKeys, ssh.revoked, keyErrs = e.loadHostKeys(filepath.Join(o.Home, ".ssh", "known_hosts"), o.SSHHosts)
-		errs = append(errs, keyErrs...)
+		paths, fileErrs := resolveKnownHostsFiles(ctx, e.sshG, e.lookPath, o.Home, writable, o.SSHHosts)
+		errs = append(errs, fileErrs...)
+		// An entry whose files could not be found already has its error.
+		var entries []sshagent.HostFiles
+		for i, h := range o.SSHHosts {
+			if paths[i] != nil {
+				entries = append(entries, sshagent.HostFiles{Host: h, Paths: paths[i]})
+			}
+		}
+		if len(entries) > 0 {
+			var keyErrs []error
+			ssh.hostKeys, ssh.revoked, keyErrs = e.loadHostKeys(entries)
+			errs = append(errs, keyErrs...)
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return sshSetup{}, err

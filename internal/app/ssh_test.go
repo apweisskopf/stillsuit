@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"stillsuit/internal/claudedir"
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/session"
@@ -207,7 +209,25 @@ func TestPreflightSSH(t *testing.T) {
 		{User: "deploy", Host: "build.example.com"},
 		{User: "git", Host: "git.example.com", Port: 2222},
 	}
-	base := func() env {
+	// fake answers ssh -G with two user files and two global files below
+	// home, like OpenSSH without a setting. It also prints hostname and
+	// hostkeyalias lines that differ from the entry name. It records each
+	// call.
+	var fake *fakeSSHG
+	sshGFor := func(home string) sshGFunc {
+		return func(ctx context.Context, dir string, args ...string) (string, string, error) {
+			fake.mu.Lock()
+			fake.calls = append(fake.calls, sshGCall{dir, args})
+			fake.mu.Unlock()
+			return "user " + args[2] + "\n" +
+				"hostname resolved.invalid\n" +
+				"hostkeyalias alias.invalid\n" +
+				"userknownhostsfile " + filepath.Join(home, ".ssh", "known_hosts") + " " + filepath.Join(home, ".ssh", "known_hosts2") + "\n" +
+				"globalknownhostsfile " + filepath.Join(home, "etc", "ssh_known_hosts") + " " + filepath.Join(home, "etc", "ssh_known_hosts2") + "\n", "", nil
+		}
+	}
+	base := func(home string) env {
+		fake = &fakeSSHG{}
 		return env{
 			lookPath: func(string) (string, error) { return "/bin/x", nil },
 			run:      func(context.Context, string, ...string) (string, error) { return "", nil },
@@ -219,27 +239,41 @@ func TestPreflightSSH(t *testing.T) {
 				return ""
 			},
 			checkAgent:   func(string) (int, error) { return 1, nil },
-			loadHostKeys: sshagent.LoadHostKeys,
+			sshG:         sshGFor(home),
+			loadHostKeys: sshagent.LoadKnownHosts,
+		}
+	}
+	writeFile := func(t *testing.T, path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
 	writeKnownHosts := func(t *testing.T, home, data string) {
 		t.Helper()
-		if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(home, ".ssh", "known_hosts"), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, filepath.Join(home, ".ssh", "known_hosts"), data)
 	}
 	line := func(name string) string { return name + " " + string(ssh.MarshalAuthorizedKey(key)) }
+	// loadedFor records the hosts the loader got and calls the real one.
+	loadedFor := func(e *env, got *[]config.SSHHost) {
+		e.loadHostKeys = func(entries []sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+			for _, en := range entries {
+				*got = append(*got, en.Host)
+			}
+			return sshagent.LoadKnownHosts(entries)
+		}
+	}
 
 	t.Run("all fine", func(t *testing.T) {
 		home := t.TempDir()
 		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
-		e := base()
+		e := base(home)
 		var socket string
 		e.checkAgent = func(s string) (int, error) { socket = s; return 2, nil }
-		got, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts})
+		got, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,14 +286,40 @@ func TestPreflightSSH(t *testing.T) {
 		if len(got.warnings) != 0 {
 			t.Errorf("warnings: %v", got.warnings)
 		}
+		// One ssh -G per entry, in the home dir, with the user, host and port
+		// of the entry.
+		want := map[string]bool{
+			"-G -l deploy -p 22 -- build.example.com": true,
+			"-G -l git -p 2222 -- git.example.com":    true,
+		}
+		if len(fake.calls) != 2 {
+			t.Fatalf("ssh -G calls: %v", fake.calls)
+		}
+		for _, c := range fake.calls {
+			if c.dir != home || !want[strings.Join(c.args, " ")] {
+				t.Errorf("ssh -G call in %s with %q", c.dir, c.args)
+			}
+		}
+	})
+
+	t.Run("keys from a global file", func(t *testing.T) {
+		home := t.TempDir()
+		writeFile(t, filepath.Join(home, "etc", "ssh_known_hosts2"), line("build.example.com")+line("[git.example.com]:2222"))
+		got, err := preflight(t.Context(), base(home), Options{Home: home, SSHHosts: hosts}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.hostKeys) != 2 {
+			t.Errorf("host keys: %+v", got.hostKeys)
+		}
 	})
 
 	t.Run("no keys in the agent", func(t *testing.T) {
 		home := t.TempDir()
 		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
-		e := base()
+		e := base(home)
 		e.checkAgent = func(string) (int, error) { return 0, nil }
-		got, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts})
+		got, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,10 +331,10 @@ func TestPreflightSSH(t *testing.T) {
 	t.Run("no SSH_AUTH_SOCK", func(t *testing.T) {
 		home := t.TempDir()
 		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
-		e := base()
+		e := base(home)
 		e.getenv = func(string) string { return "" }
 		e.checkAgent = func(string) (int, error) { panic("agent asked without a socket") }
-		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts})
+		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil)
 		if err == nil || !strings.Contains(err.Error(), "SSH_AUTH_SOCK is unset or empty") {
 			t.Errorf("err = %v", err)
 		}
@@ -283,11 +343,11 @@ func TestPreflightSSH(t *testing.T) {
 	t.Run("agent does not answer", func(t *testing.T) {
 		home := t.TempDir()
 		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
-		e := base()
+		e := base(home)
 		e.checkAgent = func(s string) (int, error) {
 			return 0, errors.New("ssh-agent at " + s + " does not answer: timeout")
 		}
-		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts})
+		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil)
 		if err == nil || !strings.Contains(err.Error(), "ssh-agent at /host/agent.sock does not answer") {
 			t.Errorf("err = %v", err)
 		}
@@ -296,7 +356,7 @@ func TestPreflightSSH(t *testing.T) {
 	t.Run("one line per entry without a key", func(t *testing.T) {
 		home := t.TempDir()
 		writeKnownHosts(t, home, line("other.example.com"))
-		_, err := preflight(t.Context(), base(), Options{Home: home, SSHHosts: hosts})
+		_, err := preflight(t.Context(), base(home), Options{Home: home, SSHHosts: hosts}, nil)
 		if err == nil {
 			t.Fatal("no error")
 		}
@@ -305,11 +365,11 @@ func TestPreflightSSH(t *testing.T) {
 			!strings.Contains(lines[1], "git@git.example.com:2222") {
 			t.Errorf("lines: %q", lines)
 		}
-		if !strings.Contains(err.Error(), filepath.Join(home, ".ssh", "known_hosts")) {
-			t.Errorf("err does not name the file: %v", err)
-		}
-		if !strings.Contains(lines[0], "no usable host key or CA key") {
-			t.Errorf("err does not name CA keys: %v", err)
+		// The line names every file of the entry and marks the missing ones.
+		files := filepath.Join(home, ".ssh", "known_hosts") + ", " + filepath.Join(home, ".ssh", "known_hosts2") + " (missing), " +
+			filepath.Join(home, "etc", "ssh_known_hosts") + " (missing), " + filepath.Join(home, "etc", "ssh_known_hosts2") + " (missing)"
+		if !strings.Contains(lines[0], "no usable host key or CA key in "+files+". Connect once") {
+			t.Errorf("line: %q", lines[0])
 		}
 	})
 
@@ -318,7 +378,7 @@ func TestPreflightSSH(t *testing.T) {
 		ca, revoked := newHostKey(t), newHostKey(t)
 		writeKnownHosts(t, home, "@cert-authority *.example.com,[*.example.com]:* "+string(ssh.MarshalAuthorizedKey(ca))+
 			"@revoked * "+string(ssh.MarshalAuthorizedKey(revoked)))
-		got, err := preflight(t.Context(), base(), Options{Home: home, SSHHosts: hosts})
+		got, err := preflight(t.Context(), base(home), Options{Home: home, SSHHosts: hosts}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -332,14 +392,134 @@ func TestPreflightSSH(t *testing.T) {
 
 	t.Run("missing known_hosts and no agent", func(t *testing.T) {
 		home := t.TempDir()
-		e := base()
+		e := base(home)
 		e.getenv = func(string) string { return "" }
-		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts})
+		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil)
 		if err == nil {
 			t.Fatal("no error")
 		}
 		if lines := strings.Split(err.Error(), "\n"); len(lines) != 3 {
 			t.Errorf("want one line for the agent and one per entry: %q", lines)
+		}
+	})
+
+	t.Run("no ssh", func(t *testing.T) {
+		home := t.TempDir()
+		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
+		e := base(home)
+		e.lookPath = func(n string) (string, error) {
+			if n == "ssh" {
+				return "", exec.ErrNotFound
+			}
+			return "/bin/" + n, nil
+		}
+		e.sshG = func(context.Context, string, ...string) (string, string, error) { panic("ssh -G without ssh") }
+		e.loadHostKeys = func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+			panic("loadHostKeys without files")
+		}
+		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil)
+		if err == nil || err.Error() != "ssh not found in PATH, it is needed to find the known_hosts files of the SSH hosts" {
+			t.Errorf("want one line for all entries: %v", err)
+		}
+	})
+
+	t.Run("ssh -G fails for one entry", func(t *testing.T) {
+		home := t.TempDir()
+		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
+		e := base(home)
+		ok := e.sshG
+		e.sshG = func(ctx context.Context, dir string, args ...string) (string, string, error) {
+			if args[2] == "git" {
+				return "", "some\nbad config line\n", errors.New("exit status 255")
+			}
+			return ok(ctx, dir, args...)
+		}
+		var loaded []config.SSHHost
+		loadedFor(&e, &loaded)
+		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil)
+		want := "ssh host git@git.example.com:2222: ssh -G failed: bad config line"
+		if err == nil || err.Error() != want {
+			t.Errorf("err = %v, want %q", err, want)
+		}
+		if !reflect.DeepEqual(loaded, hosts[:1]) {
+			t.Errorf("loaded %v", loaded)
+		}
+	})
+
+	t.Run("both values none", func(t *testing.T) {
+		home := t.TempDir()
+		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
+		e := base(home)
+		ok := e.sshG
+		e.sshG = func(ctx context.Context, dir string, args ...string) (string, string, error) {
+			if args[2] == "deploy" {
+				return "userknownhostsfile none\nglobalknownhostsfile none\n", "", nil
+			}
+			return ok(ctx, dir, args...)
+		}
+		var loaded []config.SSHHost
+		loadedFor(&e, &loaded)
+		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil)
+		want := "ssh host deploy@build.example.com: no known_hosts file is set, UserKnownHostsFile and GlobalKnownHostsFile are none"
+		if err == nil || err.Error() != want {
+			t.Errorf("err = %v, want %q", err, want)
+		}
+		if !reflect.DeepEqual(loaded, hosts[1:]) {
+			t.Errorf("loaded %v", loaded)
+		}
+	})
+
+	t.Run("path inside a writable dir", func(t *testing.T) {
+		home := t.TempDir()
+		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
+		project := t.TempDir()
+		added := filepath.Join(home, "etc")
+		e := base(home)
+		e.loadHostKeys = func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+			panic("loadHostKeys with a writable path")
+		}
+		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, []string{project, added})
+		if err == nil {
+			t.Fatal("no error")
+		}
+		// One line per entry and path, no line about a missing key.
+		lines := strings.Split(err.Error(), "\n")
+		if len(lines) != 4 {
+			t.Fatalf("lines: %q", lines)
+		}
+		for _, l := range lines {
+			if !strings.Contains(l, "lies inside "+added+", which the container can write") {
+				t.Errorf("line: %q", l)
+			}
+		}
+	})
+
+	t.Run("path inside the Claude project dir", func(t *testing.T) {
+		home := t.TempDir()
+		project := t.TempDir()
+		// The dir does not exist yet, stillsuit creates it later for the
+		// mount.
+		claudeProj := filepath.Join(home, ".claude", "projects", claudedir.ProjectDirName(project))
+		kh := filepath.Join(claudeProj, "known_hosts")
+		e := base(home)
+		e.sshG = func(_ context.Context, _ string, args ...string) (string, string, error) {
+			return "user " + args[2] + "\nuserknownhostsfile " + kh + "\nglobalknownhostsfile none\n", "", nil
+		}
+		e.loadHostKeys = func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+			panic("loadHostKeys with a writable path")
+		}
+		_, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, []string{project, claudeProj})
+		if err == nil {
+			t.Fatal("no error")
+		}
+		lines := strings.Split(err.Error(), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("lines: %q", lines)
+		}
+		for _, l := range lines {
+			if !strings.Contains(l, "known_hosts path "+kh+" lies inside "+claudeProj+", which the container can write") {
+				t.Errorf("line: %q", l)
+			}
 		}
 	})
 }

@@ -47,7 +47,7 @@ func Prepare(ctx context.Context, s *session.Session, claudeArgs []string) (sess
 		return session.Contribution{}, err
 	}
 	claudeDir := filepath.Join(s.HomeDir, ".claude")
-	projDir := filepath.Join(claudeDir, "projects", ProjectDirName(s.ProjectPath))
+	projDir := ProjectDir(s.HomeDir, s.ProjectPath)
 	memDir := filepath.Join(projDir, "memory")
 
 	// The projects dir must exist on the host before it can be mounted.
@@ -266,6 +266,12 @@ func makeTarget(target, host string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// ProjectDir returns the host dir ~/.claude/projects/<name> for a project
+// path. It is mounted read-write into the container.
+func ProjectDir(home, project string) string {
+	return filepath.Join(home, ".claude", "projects", ProjectDirName(project))
 }
 
 // maxDirName is the length after which Claude Code shortens a project dir

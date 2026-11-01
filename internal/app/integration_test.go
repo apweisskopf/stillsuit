@@ -344,7 +344,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	// sweep touches the developer's containers. Neither belongs in this test.
 	// The SSH part comes from the test, not from the host agent and the
 	// developer's known_hosts.
-	st.preflight = func(context.Context, Options) (sshSetup, error) { return h.ssh, nil }
+	st.preflight = func(context.Context, Options, []string) (sshSetup, error) { return h.ssh, nil }
 	st.sweepContainers = func(string) ([]string, error) { return nil, nil }
 	var logPath, sessionDir, name, proxyURL, filterAddr, filterPassword string
 	openLogReal := st.openLog

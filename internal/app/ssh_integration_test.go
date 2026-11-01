@@ -4,10 +4,12 @@ package app
 
 import (
 	"bufio"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/pem"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -150,20 +152,56 @@ func testSSHSession(t *testing.T, h *sessionHarness) {
 		hosts = append(hosts, ch)
 		certNames = append(certNames, sshagent.KnownHostsName(ch))
 	}
-	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
-	kh := sshagent.KnownHostsName(hopHost) + " " + string(ssh.MarshalAuthorizedKey(hop.key.PublicKey())) +
-		target.alias + " " + string(ssh.MarshalAuthorizedKey(target.key.PublicKey())) +
-		"@cert-authority " + strings.Join(certNames, ",") + " " + string(ssh.MarshalAuthorizedKey(ca.PublicKey())) +
-		"@revoked * " + certRev.cert + "\n"
-	if err := os.WriteFile(knownHosts, []byte(kh), 0o600); err != nil {
+	// The plain keys are in a user file, the CA key and the revoked
+	// certificate in a global file. A fake ssh -G names both, so neither
+	// the real ssh config nor the real known_hosts files are read.
+	khHome, khGlobal := t.TempDir(), t.TempDir()
+	userFile := filepath.Join(khHome, ".ssh", "known_hosts")
+	globalFile := filepath.Join(khGlobal, "ssh_known_hosts")
+	if err := os.MkdirAll(filepath.Dir(userFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	hostKeys, revoked, errs := sshagent.LoadHostKeys(knownHosts, hosts)
-	if len(errs) > 0 {
-		t.Fatalf("host keys: %v", errs)
+	userKH := sshagent.KnownHostsName(hopHost) + " " + string(ssh.MarshalAuthorizedKey(hop.key.PublicKey())) +
+		target.alias + " " + string(ssh.MarshalAuthorizedKey(target.key.PublicKey()))
+	globalKH := "@cert-authority " + strings.Join(certNames, ",") + " " + string(ssh.MarshalAuthorizedKey(ca.PublicKey())) +
+		"@revoked * " + certRev.cert + "\n"
+	if err := os.WriteFile(userFile, []byte(userKH), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalFile, []byte(globalKH), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The SSH part of the real preflight: the real known_hosts resolver
+	// and loader, and the real check of the fake host agent. The other
+	// host checks pass.
+	e := env{
+		lookPath: func(n string) (string, error) { return "/fake/bin/" + n, nil },
+		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
+		stat:     func(string) (os.FileInfo, error) { return nil, nil },
+		getenv: func(k string) string {
+			if k == "SSH_AUTH_SOCK" {
+				return socket
+			}
+			return ""
+		},
+		checkAgent: sshagent.CheckHostAgent,
+		sshG: func(_ context.Context, dir string, args ...string) (string, string, error) {
+			if dir != khHome || len(args) != 7 || args[0] != "-G" {
+				return "", "unexpected call", fmt.Errorf("ssh -G in %s with %q", dir, args)
+			}
+			return "userknownhostsfile " + userFile + "\nglobalknownhostsfile " + globalFile + "\n", "", nil
+		},
+		loadHostKeys: sshagent.LoadKnownHosts,
+	}
+	setup, err := preflight(t.Context(), e, Options{Home: khHome, SSHHosts: hosts}, []string{t.TempDir()})
+	if err != nil {
+		t.Fatalf("preflight: %v", err)
+	}
+	if len(setup.hostKeys) != len(hosts) || len(setup.revoked) != 1 {
+		t.Fatalf("got %d hosts and %d revoked keys", len(setup.hostKeys), len(setup.revoked))
 	}
 	h.sshHosts = hosts
-	h.ssh = sshSetup{agentSocket: socket, hostKeys: hostKeys, revoked: revoked}
+	h.ssh = setup
 	defer func() { h.sshHosts, h.ssh = nil, sshSetup{} }()
 
 	t.Run("logins", func(t *testing.T) {

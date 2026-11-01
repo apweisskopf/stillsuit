@@ -40,32 +40,6 @@ func KnownHostsName(h config.SSHHost) string {
 	return "[" + h.Host + "]:" + strconv.Itoa(h.Port)
 }
 
-// LoadHostKeys reads the known_hosts file at path once and looks up each
-// host. It also returns the keys of all @revoked lines, with the plain key
-// for a certificate, without duplicates and in file order. It returns one
-// error per host without a usable key or CA key. A missing file gives that
-// same error for every host. Any other read error is a single error that
-// names the file.
-func LoadHostKeys(path string, hosts []config.SSHHost) ([]HostKeys, []ssh.PublicKey, []error) {
-	b, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, []error{fmt.Errorf("known_hosts %s: %w", path, err)}
-	}
-	kh := parseKnownHosts(b)
-	var out []HostKeys
-	var errs []error
-	for _, h := range hosts {
-		name := KnownHostsName(h)
-		keys, cas := kh.lookup(name, false), kh.lookup(name, true)
-		if len(keys) == 0 && len(cas) == 0 {
-			errs = append(errs, fmt.Errorf("ssh host %s: no usable host key or CA key in %s. Connect once on the host to add it", h, path))
-			continue
-		}
-		out = append(out, HostKeys{Host: h, Keys: keys, CAKeys: cas})
-	}
-	return out, kh.revokedKeys, errs
-}
-
 // HostFiles are the known_hosts files of one allowed host. Paths are
 // absolute, user files first, then global files, in the order ssh -G
 // prints them.

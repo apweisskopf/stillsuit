@@ -36,6 +36,8 @@ type recorder struct {
 	claudeDirArgs []string
 	// ssh is returned by preflight.
 	ssh sshSetup
+	// writable are the dirs preflight got.
+	writable []string
 	// sshDirHosts and filterConfig are what the SSH steps got.
 	sshDirHosts   []sshagent.HostKeys
 	sshDirRevoked []ssh.PublicKey
@@ -84,7 +86,8 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			}
 			return fakeLog{io.Discard, r}, "/fake/log", nil
 		},
-		preflight: func(context.Context, Options) (sshSetup, error) {
+		preflight: func(_ context.Context, _ Options, writable []string) (sshSetup, error) {
+			r.writable = writable
 			return r.ssh, r.step("preflight")
 		},
 		sweepContainers: func(string) ([]string, error) {

@@ -814,7 +814,7 @@ func TestCertAuthority(t *testing.T) {
 			now:  time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC),
 			bind: "deny bind key=" + hostFP + " reason=cert-invalid check=expired",
 		},
-		// These two revoked cases only test the filter. LoadHostKeys drops revoked
+		// These two revoked cases only test the filter. LoadKnownHosts drops revoked
 		// keys, TestRevokedKeyBlocksCert in knownhosts_test.go covers that flow.
 		{
 			name:    "CA key revoked",
@@ -885,7 +885,7 @@ func TestCertAuthority(t *testing.T) {
 }
 
 // A certificate with a "*" principal binds through a "*" CA line in
-// known_hosts, read by LoadHostKeys.
+// known_hosts, read by LoadKnownHosts.
 func TestCertAuthorityStar(t *testing.T) {
 	host, err := ssh.ParsePrivateKey(readTestdata(t, "host"))
 	if err != nil {
@@ -893,7 +893,7 @@ func TestCertAuthorityStar(t *testing.T) {
 	}
 	ca := readTestKey(t, "ca_ed25519.pub")
 	path := writeKnownHosts(t, line("@cert-authority *", ca))
-	hosts, revoked, errs := LoadHostKeys(path, []config.SSHHost{entry(t, "deploy@anything.example.org")})
+	hosts, revoked, errs := loadOne(path, []config.SSHHost{entry(t, "deploy@anything.example.org")})
 	if len(errs) != 0 || len(hosts) != 1 || len(hosts[0].CAKeys) != 1 {
 		t.Fatalf("got %d hosts, errors %v", len(hosts), errs)
 	}

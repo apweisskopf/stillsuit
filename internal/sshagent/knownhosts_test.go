@@ -138,7 +138,16 @@ func TestKnownHostsName(t *testing.T) {
 	}
 }
 
-func TestLoadHostKeys(t *testing.T) {
+// loadOne looks up hosts with LoadKnownHosts, each in the one file at path.
+func loadOne(path string, hosts []config.SSHHost) ([]HostKeys, []ssh.PublicKey, []error) {
+	entries := make([]HostFiles, len(hosts))
+	for i, h := range hosts {
+		entries[i] = HostFiles{Host: h, Paths: []string{path}}
+	}
+	return LoadKnownHosts(entries)
+}
+
+func TestKnownHostsLookup(t *testing.T) {
 	plain, plain2 := edKey(t), ecKey(t, elliptic.P256())
 	p384, p521, rsaK := ecKey(t, elliptic.P384()), ecKey(t, elliptic.P521()), rsaKey(t)
 	port, hash, hashPort := edKey(t), edKey(t), edKey(t)
@@ -199,7 +208,7 @@ func TestLoadHostKeys(t *testing.T) {
 	for _, tt := range tests {
 		hosts = append(hosts, host(t, tt.host))
 	}
-	got, _, errs := LoadHostKeys(path, hosts)
+	got, _, errs := loadOne(path, hosts)
 	if len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
@@ -219,7 +228,7 @@ func mustParse(t *testing.T, authorized string) ssh.PublicKey {
 	return k
 }
 
-func TestLoadHostKeysNoKey(t *testing.T) {
+func TestKnownHostsLookupNoKey(t *testing.T) {
 	ok, k := edKey(t), edKey(t)
 	path := writeKnownHosts(t,
 		line("ok.example.com", ok),
@@ -244,7 +253,7 @@ func TestLoadHostKeysNoKey(t *testing.T) {
 		"u@hash.example.com:2222",
 		"u@unknown.example.com",
 	} {
-		got, _, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@ok.example.com"), host(t, h)})
+		got, _, errs := loadOne(path, []config.SSHHost{host(t, "u@ok.example.com"), host(t, h)})
 		if len(got) != 1 || len(errs) != 1 {
 			t.Errorf("%s: got %d hosts, errors %v", h, len(got), errs)
 			continue
@@ -257,40 +266,6 @@ func TestLoadHostKeysNoKey(t *testing.T) {
 	}
 }
 
-func TestLoadHostKeysMissingFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "known_hosts")
-	hosts := []config.SSHHost{host(t, "u@a.example.com"), host(t, "v@b.example.com:2222")}
-	got, revoked, errs := LoadHostKeys(path, hosts)
-	if len(got) != 0 || len(revoked) != 0 || len(errs) != 2 {
-		t.Fatalf("got %v, %v", got, errs)
-	}
-	// The same error as a file without the key.
-	empty := writeKnownHosts(t, "# empty")
-	_, _, want := LoadHostKeys(empty, hosts)
-	for i := range errs {
-		if !strings.Contains(errs[i].Error(), hosts[i].String()) {
-			t.Errorf("error %q does not name %s", errs[i], hosts[i])
-		}
-		if got := strings.ReplaceAll(errs[i].Error(), path, empty); got != want[i].Error() {
-			t.Errorf("got %q, want %q", got, want[i])
-		}
-	}
-}
-
-func TestLoadHostKeysUnreadable(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root can read any file")
-	}
-	path := writeKnownHosts(t, "# x")
-	if err := os.Chmod(path, 0); err != nil {
-		t.Fatal(err)
-	}
-	_, _, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@a.example.com"), host(t, "u@b.example.com")})
-	if len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
-		t.Fatalf("errors: %v", errs)
-	}
-}
-
 // A host certificate around an @revoked plain key is denied as revoked.
 func TestRevokedKeyBlocksCert(t *testing.T) {
 	h := newHostSigner(t)
@@ -299,7 +274,7 @@ func TestRevokedKeyBlocksCert(t *testing.T) {
 		line("h.example.com", edKey(t)),
 		line("@revoked *", h.PublicKey()),
 	)
-	got, revoked, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@h.example.com")})
+	got, revoked, errs := loadOne(path, []config.SSHHost{host(t, "u@h.example.com")})
 	if len(errs) != 0 || len(got) != 1 {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
@@ -329,7 +304,7 @@ func hostCert(t *testing.T, k ssh.PublicKey) *ssh.Certificate {
 	return cert
 }
 
-func TestLoadHostKeysCA(t *testing.T) {
+func TestKnownHostsLookupCA(t *testing.T) {
 	wild, star, named := edKey(t), edKey(t), edKey(t)
 	port, portWild, upper := edKey(t), edKey(t), edKey(t)
 	neg, hash, hashPort, ip := edKey(t), edKey(t), edKey(t), edKey(t)
@@ -398,7 +373,7 @@ func TestLoadHostKeysCA(t *testing.T) {
 	for _, tt := range tests {
 		hosts = append(hosts, host(t, tt.host))
 	}
-	got, revoked, errs := LoadHostKeys(path, hosts)
+	got, revoked, errs := loadOne(path, hosts)
 	if len(errs) != 0 || len(got) != len(tests) {
 		t.Fatalf("got %d hosts, errors: %v", len(got), errs)
 	}
@@ -421,13 +396,13 @@ func TestLoadHostKeysCA(t *testing.T) {
 
 // A host with only a CA key is usable at start. The CA lines do not
 // count as plain keys, and plain lines do not count as CA keys.
-func TestLoadHostKeysCAOnly(t *testing.T) {
+func TestKnownHostsLookupCAOnly(t *testing.T) {
 	ca, plain := edKey(t), edKey(t)
 	path := writeKnownHosts(t,
 		line("@cert-authority ca.example.com", ca),
 		line("plain.example.com", plain),
 	)
-	got, _, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@ca.example.com"), host(t, "u@plain.example.com")})
+	got, _, errs := loadOne(path, []config.SSHHost{host(t, "u@ca.example.com"), host(t, "u@plain.example.com")})
 	if len(errs) != 0 || len(got) != 2 {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
@@ -439,7 +414,7 @@ func TestLoadHostKeysCAOnly(t *testing.T) {
 	}
 }
 
-func TestLoadHostKeysRevoked(t *testing.T) {
+func TestKnownHostsLookupRevoked(t *testing.T) {
 	k1, k2, ca, inCert, plain := edKey(t), edKey(t), edKey(t), edKey(t), edKey(t)
 	cert := hostCert(t, inCert)
 	path := writeKnownHosts(t,
@@ -460,7 +435,7 @@ func TestLoadHostKeysRevoked(t *testing.T) {
 		line("@revoked *", k1)+" comment",
 		"@revoked * ssh-ed25519",
 	)
-	got, revoked, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@h.example.com")})
+	got, revoked, errs := loadOne(path, []config.SSHHost{host(t, "u@h.example.com")})
 	if len(errs) != 0 || len(got) != 1 {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}

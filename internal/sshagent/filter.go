@@ -36,10 +36,10 @@ const (
 // Config is the input to Start.
 type Config struct {
 	// Hosts are the allowed entries with their host keys, in config
-	// order. LoadHostKeys returns them.
+	// order. LoadKnownHosts returns them.
 	Hosts []HostKeys
-	// Revoked are the keys of the @revoked lines. LoadHostKeys returns
-	// them.
+	// Revoked are the keys of the @revoked lines. LoadKnownHosts
+	// returns them.
 	Revoked []ssh.PublicKey
 	// AgentSocket is the path of the host agent, SSH_AUTH_SOCK on the
 	// host. It is read once, a new path does not reach a running filter.
