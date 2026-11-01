@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/session"
@@ -33,7 +35,7 @@ type env struct {
 	checkAgent func(socket string) (int, error)
 	// loadHostKeys looks up the SSH hosts in a known_hosts file, see
 	// sshagent.LoadHostKeys.
-	loadHostKeys func(path string, hosts []config.SSHHost) ([]sshagent.HostKeys, []error)
+	loadHostKeys func(path string, hosts []config.SSHHost) ([]sshagent.HostKeys, []ssh.PublicKey, []error)
 }
 
 func hostEnv() env {
@@ -59,6 +61,8 @@ type sshSetup struct {
 	agentSocket string
 	// hostKeys are the allowed hosts with their keys, in config order.
 	hostKeys []sshagent.HostKeys
+	// revoked are the keys of the @revoked lines in known_hosts.
+	revoked []ssh.PublicKey
 	// warnings do not stop the start. Run prints them.
 	warnings []string
 }
@@ -110,7 +114,7 @@ func preflight(ctx context.Context, e env, o Options) (sshSetup, error) {
 			ssh.warnings = append(ssh.warnings, fmt.Sprintf("the ssh-agent at %s holds no keys, add one with ssh-add on the host", ssh.agentSocket))
 		}
 		var keyErrs []error
-		ssh.hostKeys, keyErrs = e.loadHostKeys(filepath.Join(o.Home, ".ssh", "known_hosts"), o.SSHHosts)
+		ssh.hostKeys, ssh.revoked, keyErrs = e.loadHostKeys(filepath.Join(o.Home, ".ssh", "known_hosts"), o.SSHHosts)
 		errs = append(errs, keyErrs...)
 	}
 	if err := errors.Join(errs...); err != nil {

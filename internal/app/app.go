@@ -26,6 +26,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"stillsuit/internal/awscreds"
 	"stillsuit/internal/ca"
 	"stillsuit/internal/claudedir"
@@ -108,7 +110,7 @@ type steps struct {
 	ensureImage     func(ctx context.Context, o image.Options) (string, error)
 	ghToken         func(ctx context.Context) (string, error)
 	startProxy      func(ctx context.Context, c ghproxy.Config) (proxy, error)
-	sshDir          func(s *session.Session, hosts []sshagent.HostKeys) (session.Contribution, error)
+	sshDir          func(s *session.Session, hosts []sshagent.HostKeys, revoked []ssh.PublicKey) (session.Contribution, error)
 	startSSHFilter  func(ctx context.Context, c sshagent.Config) (sshFilter, error)
 	// isNFS is nil where the NFS check does not apply, see checkNFS.
 	isNFS           func(path string) (bool, error)
@@ -393,7 +395,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	var sshDirC, filterC session.Contribution
 	useSSH := len(o.SSHHosts) > 0
 	if useSSH {
-		if sshDirC, err = st.sshDir(s, ssh.hostKeys); err != nil {
+		if sshDirC, err = st.sshDir(s, ssh.hostKeys, ssh.revoked); err != nil {
 			return fail(fmt.Errorf("ssh dir: %w", err))
 		}
 		// The filter outlives startCtx. It stops through Close.

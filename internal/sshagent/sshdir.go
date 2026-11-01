@@ -37,22 +37,32 @@ const sshConfig = `Host *
 // WriteDir writes the session ssh/ dir and returns its read-only mounts:
 // the dir at ContainerDir and its config at ContainerConfig. known_hosts
 // has one unhashed line per allowed name form and key, with only that
-// name. Nothing else from the host file is copied. The files are mode
-// 0600 in a dir with mode 0700.
-func WriteDir(s *session.Session, hosts []HostKeys) (session.Contribution, error) {
+// name, and one @cert-authority line per allowed name form and CA key in
+// the same way. Then comes one "@revoked *" line per revoked key. Nothing
+// else from the host file is copied. The files are mode 0600 in a dir
+// with mode 0700.
+func WriteDir(s *session.Session, hosts []HostKeys, revoked []ssh.PublicKey) (session.Contribution, error) {
 	var kh bytes.Buffer
 	seen := map[string]bool{}
-	for _, hk := range hosts {
-		name := strings.ToLower(KnownHostsName(hk.Host))
-		for _, k := range hk.Keys {
-			// MarshalAuthorizedKey gives "type base64\n".
-			line := name + " " + string(ssh.MarshalAuthorizedKey(k))
-			if seen[line] {
-				continue
-			}
+	add := func(prefix string, k ssh.PublicKey) {
+		// MarshalAuthorizedKey gives "type base64\n".
+		line := prefix + " " + string(ssh.MarshalAuthorizedKey(k))
+		if !seen[line] {
 			seen[line] = true
 			kh.WriteString(line)
 		}
+	}
+	for _, hk := range hosts {
+		name := strings.ToLower(KnownHostsName(hk.Host))
+		for _, k := range hk.Keys {
+			add(name, k)
+		}
+		for _, k := range hk.CAKeys {
+			add("@cert-authority "+name, k)
+		}
+	}
+	for _, k := range revoked {
+		add("@revoked *", k)
 	}
 
 	dir, err := s.Subdir("ssh")

@@ -114,12 +114,12 @@ func testSSHSession(t *testing.T, h *sessionHarness) {
 	if err := os.WriteFile(knownHosts, []byte(kh), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hostKeys, errs := sshagent.LoadHostKeys(knownHosts, hosts)
+	hostKeys, revoked, errs := sshagent.LoadHostKeys(knownHosts, hosts)
 	if len(errs) > 0 {
 		t.Fatalf("host keys: %v", errs)
 	}
 	h.sshHosts = hosts
-	h.ssh = sshSetup{agentSocket: socket, hostKeys: hostKeys}
+	h.ssh = sshSetup{agentSocket: socket, hostKeys: hostKeys, revoked: revoked}
 	defer func() { h.sshHosts, h.ssh = nil, sshSetup{} }()
 
 	t.Run("logins", func(t *testing.T) {

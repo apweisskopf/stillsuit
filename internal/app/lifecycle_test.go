@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
@@ -230,9 +232,11 @@ func TestPreflight(t *testing.T) {
 		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
 		stat:     func(string) (os.FileInfo, error) { return nil, nil },
 		// Without SSH hosts none of these may be used.
-		getenv:       func(string) string { panic("getenv without SSH hosts") },
-		checkAgent:   func(string) (int, error) { panic("checkAgent without SSH hosts") },
-		loadHostKeys: func(string, []config.SSHHost) ([]sshagent.HostKeys, []error) { panic("loadHostKeys without SSH hosts") },
+		getenv:     func(string) string { panic("getenv without SSH hosts") },
+		checkAgent: func(string) (int, error) { panic("checkAgent without SSH hosts") },
+		loadHostKeys: func(string, []config.SSHHost) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+			panic("loadHostKeys without SSH hosts")
+		},
 	}
 	missing := func(names ...string) func(string) (string, error) {
 		return func(n string) (string, error) {

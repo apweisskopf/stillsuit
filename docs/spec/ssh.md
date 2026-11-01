@@ -49,7 +49,8 @@ Plain lines:
 - Each name is a pattern. `*` matches any run of characters, `?` matches one character. Patterns are compared without case.
 - A pattern is matched against the whole name form. `*` matches every name form, also `[host]:2222`. `*.example.com` matches `build.example.com` but not `[build.example.com]:2222`. That needs `[*.example.com]:2222` or `[*.example.com]:*`.
 - A pattern with a leading `!` is negated. A line where a negated pattern matches does not count, whatever else matches. A line needs at least one matching pattern without `!`.
-- A hashed name matches the same way as on plain lines.
+- When the name field starts with `|`, the whole field is one hashed name. It matches the same way as on plain lines. A field that mixes a hashed name with other names never matches.
+- When the field does not start with `|`, a hashed name is a pattern. It never matches, also with a leading `!`.
 - A CA line for `*` makes the CA trusted for every allowed host, and only for those.
 - A line whose key is itself a certificate is skipped.
 
@@ -62,6 +63,7 @@ Revocation:
 
 For all lines:
 
+- Case is folded for ASCII letters only, like OpenSSH.
 - Any key type counts. Comments, blank lines, unknown markers and lines that do not parse are skipped, like ssh does.
 - A host can have several keys and several CA keys. All of them count.
 
