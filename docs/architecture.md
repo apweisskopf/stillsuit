@@ -180,7 +180,7 @@ GitHub token (memory only)              project dir (rw)
 CA private key                          proxy URL and password (env)
 SSO session, gh login data              AWS role credentials (ro mount)
 SSH private keys (host ssh-agent)       agent filter address and password (env)
-host ~/.ssh                             ssh config, known_hosts of allowed hosts (ro mounts)
+host ~/.ssh                             ssh config, known_hosts with keys and CA keys of allowed hosts and all @revoked keys (ro mounts)
 host Claude config, other projects      Claude token (env)
 GitHub proxy and its rules              stillsuit CA cert (public)
 SSH agent filter and its allowlist
