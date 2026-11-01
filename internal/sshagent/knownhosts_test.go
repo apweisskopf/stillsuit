@@ -289,8 +289,7 @@ func TestLoadHostKeysUnreadable(t *testing.T) {
 	}
 }
 
-// A host certificate around an @revoked plain key is denied, since the
-// plain key is not allowed.
+// A host certificate around an @revoked plain key is denied as revoked.
 func TestRevokedKeyBlocksCert(t *testing.T) {
 	h := newHostSigner(t)
 	path := writeKnownHosts(t,
@@ -298,7 +297,7 @@ func TestRevokedKeyBlocksCert(t *testing.T) {
 		line("h.example.com", edKey(t)),
 		line("@revoked *", h.PublicKey()),
 	)
-	got, _, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@h.example.com")})
+	got, revoked, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@h.example.com")})
 	if len(errs) != 0 || len(got) != 1 {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
@@ -311,9 +310,9 @@ func TestRevokedKeyBlocksCert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, _ := allowlist(got)
+	a, _ := allowlist(got, revoked)
 	m := append([]byte{27}, wire("session-bind@openssh.com", cert.Marshal(), sid, ssh.Marshal(sig), false)...)
-	if d := rules.NewConn(a, time.Now).Decide(m); d.Action != rules.Deny || d.Reason != rules.ReasonHostUnknown {
+	if d := rules.NewConn(a, time.Now).Decide(m); d.Action != rules.Deny || d.Reason != rules.ReasonCertRevoked {
 		t.Errorf("cert around revoked key: %s", d)
 	}
 }

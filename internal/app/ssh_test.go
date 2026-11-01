@@ -74,12 +74,13 @@ func TestSSHStepsOrderAndCleanup(t *testing.T) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
 	}
 
-	// The host keys and the socket from the preflight reach the SSH steps.
+	// The host keys, the revoked keys and the socket from the preflight
+	// reach the SSH steps.
 	if !reflect.DeepEqual(r.sshDirHosts, r.ssh.hostKeys) || !reflect.DeepEqual(r.sshDirRevoked, r.ssh.revoked) {
 		t.Errorf("ssh dir hosts: %v, revoked %v", r.sshDirHosts, r.sshDirRevoked)
 	}
 	c := r.filterConfig
-	if !reflect.DeepEqual(c.Hosts, r.ssh.hostKeys) || c.AgentSocket != "/host/agent.sock" || c.Log == nil {
+	if !reflect.DeepEqual(c.Hosts, r.ssh.hostKeys) || !reflect.DeepEqual(c.Revoked, r.ssh.revoked) || c.AgentSocket != "/host/agent.sock" || c.Log == nil {
 		t.Errorf("filter config: %+v", c)
 	}
 

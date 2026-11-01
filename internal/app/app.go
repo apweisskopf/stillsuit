@@ -401,6 +401,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		// The filter outlives startCtx. It stops through Close.
 		f, err := st.startSSHFilter(context.Background(), sshagent.Config{
 			Hosts:       ssh.hostKeys,
+			Revoked:     ssh.revoked,
 			AgentSocket: ssh.agentSocket,
 			Log:         s.Log,
 		})
