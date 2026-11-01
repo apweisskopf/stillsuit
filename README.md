@@ -77,7 +77,7 @@ Every other argument goes to `claude` unchanged. A claude value that looks like 
 | --- | --- |
 | `github` | Ordered list of rules. Each has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`). The first match wins. A repo with no match is denied. Without this key, all GitHub access is denied. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
-| `ssh_hosts` | SSH logins the agent may use, as `user@host` or `user@host:port`. Each host needs a line in `~/.ssh/known_hosts`. Jump hosts need their own entry. Uses your ssh-agent, so `SSH_AUTH_SOCK` must be set. Flags replace this list. |
+| `ssh_hosts` | SSH logins the agent may use, as `user@host` or `user@host:port`. Each host needs a line in a known_hosts file that ssh uses, for example `~/.ssh/known_hosts`. Jump hosts need their own entry. Uses your ssh-agent, so `SSH_AUTH_SOCK` must be set. Flags replace this list. |
 | `proxy_ca_file` | Absolute path, or starting with `~/`, to a PEM file with extra CA certificates. Set it if an upstream proxy inspects TLS. |
 
 If you are behind an upstream proxy, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container as they are. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.

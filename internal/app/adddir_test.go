@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"stillsuit/internal/claudedir"
 	"stillsuit/internal/session"
 )
 
@@ -495,6 +496,12 @@ func TestRunPassesAddedDirs(t *testing.T) {
 	}
 	if want := []string{other, parent}; !reflect.DeepEqual(r.spec.AddDirs, want) {
 		t.Errorf("AddDirs %q, want %q", r.spec.AddDirs, want)
+	}
+	// The preflight gets the project dir and every added dir, resolved, and
+	// the Claude project dir that is mounted read-write.
+	claudeProj := filepath.Join(r.home, ".claude", "projects", claudedir.ProjectDirName(proj))
+	if want := []string{proj, other, proj, filepath.Join(proj, "sub"), parent, claudeProj}; !reflect.DeepEqual(r.writable, want) {
+		t.Errorf("writable %q, want %q", r.writable, want)
 	}
 	wantArgs := []string{"--model", "m", "--add-dir=" + other, "--add-dir=" + filepath.Join(proj, "sub"), "--add-dir=" + parent}
 	if !reflect.DeepEqual(r.spec.Contribution.ClaudeArgs, wantArgs) {

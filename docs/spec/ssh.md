@@ -31,7 +31,7 @@ The list comes from `ssh_hosts` in the config file or from `--ssh-host` flags, s
 
 ## Host keys
 
-The filter knows hosts by their host key, not by name. The keys come from the host `~/.ssh/known_hosts`, read once at start. Two kinds of lines count:
+The filter knows hosts by their host key, not by name. The keys come from the known_hosts files that ssh uses on the host, read once at start, see [Known hosts files](#known-hosts-files). Two kinds of lines count:
 
 - A plain line holds a host key of the hosts it names.
 - An `@cert-authority` line holds a CA key. A host certificate signed by that CA counts for the hosts the line names, when the certificate is valid for the host, see [Host certificates](#host-certificates).
@@ -70,17 +70,75 @@ For all lines:
 A host that offers a host certificate works in two ways:
 
 - An `@cert-authority` line names the host and holds the CA key that signed the certificate. For example `@cert-authority *.example.com ssh-ed25519 AAAA...`.
-- The plain key inside the certificate is in `~/.ssh/known_hosts`. The filter then uses that key, see [Host certificates](#host-certificates). To add the plain key, check its fingerprint and run:
+- The plain key inside the certificate is in a known_hosts file. The filter then uses that key, see [Host certificates](#host-certificates). To add the plain key, check its fingerprint and run:
 
 ```
 ssh-keyscan -t ed25519 HOST >> ~/.ssh/known_hosts
 ```
 
-An allowed host with no usable key and no usable CA key is a startup error with exit code 1. The message names the entry and says to connect once on the host to add the key. A missing `~/.ssh/known_hosts` is the same error for every entry.
+An allowed host with no usable key and no usable CA key is a startup error with exit code 1, see [Known hosts files](#known-hosts-files).
 
-The keys, the CA keys and the revoked keys are fixed for the session. Later changes to `~/.ssh/known_hosts` have no effect.
+The keys, the CA keys and the revoked keys are fixed for the session.
 
 Two allowed hosts with the same host key count as one host for the filter. A user allowed for one name is allowed for every name with that key. A host certificate that is valid for several allowed hosts through a CA follows a stricter rule, see [Host certificates](#host-certificates).
+
+### Known hosts files
+
+The filter reads the same known_hosts files as ssh on the host. stillsuit asks `ssh -G` which files those are, once for each allowed entry, at start:
+
+```
+ssh -G -l USER -p PORT -- HOST
+```
+
+- USER, HOST and PORT come from the entry. PORT is 22 when the entry has none. So `Host` and `Match user` blocks and the `%r`, `%h` and `%p` tokens resolve as for a login to that entry.
+- `ssh -G` runs in the home dir, not in the project dir.
+- `ssh -G` reads the host ssh config the usual way: `~/.ssh/config` and the system config, with `Include` and `Match`. A `Match exec` command runs, as it does for a login on the host.
+- The entries run `ssh -G` in parallel. Each call has its own timeout of 10 seconds.
+- Output on stderr is ignored when `ssh -G` exits with 0.
+- Only two values of the output count: `userknownhostsfile` and `globalknownhostsfile`. Other options, such as `HostName`, `HostKeyAlias`, `Port` or `CheckHostIP`, do not change the lookup name. The lookup name is always the name form of the entry.
+- A `HostName` in the config can still change a file path through `%h`, the same as for the host ssh.
+- Without a setting in the config, OpenSSH resolves `~/.ssh/known_hosts ~/.ssh/known_hosts2` for the user files and `/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2` for the global files.
+
+Paths:
+
+- Each value can name several files. stillsuit splits it at spaces. A path with a space is not supported, it reads as two paths.
+- `none` means no file for that option.
+- `ssh -G` prints the user files with `~` and the `%` tokens expanded. It prints the global files as written in the config. stillsuit expands a leading `~/` in a global file to the home dir. It takes `%` and `$` literally.
+- A user file or a global file whose path is still not absolute is a startup error that names the entry and the path. A relative path would resolve against the dir stillsuit runs in.
+- With host OpenSSH before 8.4, `%` tokens in `UserKnownHostsFile` stay unexpanded, so such a path hits the not-absolute error.
+- A path that lies inside a dir the container can write, with symlinks resolved, is a startup error that names the entry and the path. These dirs are the project dir, every added dir and `~/.claude/projects/<this project>/` on the host, see [container.md](container.md#mounts).
+- stillsuit follows each symlink on the way, also one whose target does not exist yet, and checks every place it passes. A target that does not exist could be created later from a writable dir.
+
+How the files combine:
+
+- Each path is read once at start, also when several entries name it.
+- An entry gets the host keys and CA keys of all files read for it together. A key found in several files counts once.
+- A file read only for another entry gives no keys to this entry.
+- The `@revoked` keys of every file read, for any entry, apply to every allowed host. A revoked key never counts as a host key or a CA key, wherever it was found.
+- A missing file is skipped, like ssh does.
+- A path that exists but is not a regular file is a startup error that names the file. `/dev/null` is allowed and reads as empty.
+- A file that exists but cannot be read is a startup error that names the file. It could hold `@revoked` lines.
+
+The files are fixed for the session. Later changes to them or to the ssh config have no effect.
+
+Startup errors, all in the preflight with exit code 1, see [cli.md](cli.md#preflight):
+
+- `ssh` is not on `PATH`. One line for all entries.
+- `ssh -G` exits with an error. One line per entry, with the last line of its error output.
+- `ssh -G` does not finish within 10 seconds. One line per entry.
+- `ssh -G` exits, but a child such as a `Match exec` command keeps its output open. One line per entry.
+- A path is not absolute. One line per entry and path.
+- A path lies inside the project dir, an added dir or `~/.claude/projects/<this project>/` on the host. One line per entry and path.
+- A path cannot be checked, for example a symlink loop, a part that is not a dir, or a dir that cannot be read. One line per entry and path.
+- A path exists but is not a regular file, other than `/dev/null`. One line per file.
+- A file exists but cannot be read. One line per file.
+- The output of `ssh -G` lacks `userknownhostsfile` or `globalknownhostsfile`. One line per entry.
+- An entry has no usable key and no usable CA key in its files. One line per entry. The line names the entry and every file read for it, user files first, then global files, in the order `ssh -G` prints them. A missing file is marked `(missing)`. The line says to connect once on the host to add the key.
+- Both values of an entry are `none`. One line per entry that says no known_hosts file is set.
+
+```
+ssh host deploy@build.example.com: no usable host key or CA key in /home/user/.ssh/known_hosts (missing), /home/user/.ssh/known_hosts2 (missing), /etc/ssh/ssh_known_hosts, /etc/ssh/ssh_known_hosts2 (missing). Connect once on the host to add it
+```
 
 ## Listener and access
 
@@ -106,7 +164,7 @@ stillsuit writes a session `ssh/` dir. The dir holds:
 
 | File | Content |
 | --- | --- |
-| `known_hosts` | one line per allowed name form and key, unhashed, with only that name. One `@cert-authority` line per allowed name form and CA key, in the same way. Every `@revoked` line of the host file that parses, as `@revoked *` and the public key only. Nothing else from the host file. |
+| `known_hosts` | one line per allowed name form and key, unhashed, with only that name. One `@cert-authority` line per allowed name form and CA key, in the same way. Every `@revoked` line that parses, from every host file read, as `@revoked *` and the public key only. Nothing else from the host files. |
 | `config` | `Host *` with `StrictHostKeyChecking yes`, `UserKnownHostsFile /etc/stillsuit/ssh/known_hosts`, `GlobalKnownHostsFile /dev/null`, `UpdateHostKeys no` and `HashKnownHosts no` |
 
 Files are mode 0600 in a dir with mode 0700.
@@ -220,9 +278,9 @@ A server that holds the certificate can claim to be any host the certificate is 
 - allow the user on the missing hosts too
 - narrow the principals of the certificate to the hosts the user is allowed on
 - narrow the name patterns of the `@cert-authority` line, so the missing hosts no longer match
-- add the plain key inside the certificate to `~/.ssh/known_hosts`. The host then is a key host.
+- add the plain key inside the certificate to a known_hosts file of the host. The host then is a key host.
 
-Accepted risk: the CA path is stricter than the plain key path. Take one machine under two allowed names, with a different user on each. Through the CA path, a login to either name is denied. With the plain key in `~/.ssh/known_hosts`, both are allowed. See [overview.md](overview.md#accepted-risks).
+Accepted risk: the CA path is stricter than the plain key path. Take one machine under two allowed names, with a different user on each. Through the CA path, a login to either name is denied. With the plain key in a known_hosts file, both are allowed. See [overview.md](overview.md#accepted-risks).
 
 Accepted risk: the container picks the certificate it binds. The bind signature covers only the plain key, and the filter cannot see which certificate the server sent. So the container can bind another certificate for the same host key, issued by a trusted CA for other allowed hosts. This changes the CA hosts of the bind. See [overview.md](overview.md#accepted-risks).
 
@@ -345,6 +403,7 @@ Other line kinds: `auth-fail`, `agent-error` and `agent-bind-fail`.
 ## Out of scope
 
 - revocation lists (KRL) as with `RevokedHostKeys`
+- keys from a command as with `KnownHostsCommand`
 - IPv6 address literals as host
 - SSH signatures that are not a login, such as git commit signing
 - adding keys from the container

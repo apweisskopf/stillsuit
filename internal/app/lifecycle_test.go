@@ -14,7 +14,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/session"
@@ -234,7 +233,10 @@ func TestPreflight(t *testing.T) {
 		// Without SSH hosts none of these may be used.
 		getenv:     func(string) string { panic("getenv without SSH hosts") },
 		checkAgent: func(string) (int, error) { panic("checkAgent without SSH hosts") },
-		loadHostKeys: func(string, []config.SSHHost) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+		sshG: func(context.Context, string, ...string) (string, string, error) {
+			panic("ssh -G without SSH hosts")
+		},
+		loadHostKeys: func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys without SSH hosts")
 		},
 	}
@@ -268,6 +270,7 @@ func TestPreflight(t *testing.T) {
 		{"no gh", func(e *env) { e.lookPath = missing("gh") }, Options{}, []string{"gh not found"}},
 		{"gh logged out", func(e *env) { e.run = failing("gh") }, Options{}, []string{"gh auth login"}},
 		{"no aws, no profiles", func(e *env) { e.lookPath = missing("aws") }, Options{}, nil},
+		{"no ssh, no SSH hosts", func(e *env) { e.lookPath = missing("ssh") }, Options{}, nil},
 		{"no aws", func(e *env) { e.lookPath = missing("aws") }, Options{AWSProfiles: []string{"p"}}, []string{"aws not found"}},
 		{"no claude, token exists", func(e *env) { e.lookPath = missing("claude") }, Options{}, nil},
 		{"no claude, no token", func(e *env) {
@@ -288,7 +291,7 @@ func TestPreflight(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := ok
 			tc.mod(&e)
-			_, err := preflight(t.Context(), e, tc.o)
+			_, err := preflight(t.Context(), e, tc.o, nil)
 			if tc.want == nil {
 				if err != nil {
 					t.Fatalf("err = %v", err)

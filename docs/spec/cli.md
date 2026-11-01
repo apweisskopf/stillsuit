@@ -181,4 +181,7 @@ Before any side effect or slow step, stillsuit checks the host. It prints one li
 - `claude` is missing while no Claude token file exists
 - `proxy_ca_file` does not exist
 - SSH hosts are set and `SSH_AUTH_SOCK` is unset or empty, or the agent does not answer, see [ssh.md](ssh.md#host-agent)
-- an SSH host has no usable key and no usable CA key in `~/.ssh/known_hosts`, one line per entry, see [ssh.md](ssh.md#host-keys)
+- SSH hosts are set and `ssh` is missing, `ssh -G` fails for an entry, or a known_hosts path is not allowed or cannot be read, see [ssh.md](ssh.md#known-hosts-files)
+- an SSH host has no usable key and no usable CA key in its known_hosts files, one line per entry, see [ssh.md](ssh.md#known-hosts-files)
+
+The known_hosts check is an exception to "no slow step". It runs `ssh -G` for each SSH host, which may run `Match exec` commands from the ssh config. The calls run in parallel, each with a timeout of 10 seconds.

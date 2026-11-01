@@ -99,7 +99,7 @@ type sshFilter interface {
 type steps struct {
 	geteuid         func() int
 	openLog         func(home string) (io.WriteCloser, string, error)
-	preflight       func(ctx context.Context, o Options) (sshSetup, error)
+	preflight       func(ctx context.Context, o Options, writable []string) (sshSetup, error)
 	sweepContainers func(home string) ([]string, error)
 	sweep           func(home string) ([]string, error)
 	newSession      func(project, home string, log io.Writer) (*session.Session, error)
@@ -300,7 +300,14 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	logPath = path
 	cl.add("close log", func() error { return logFile.Close() })
 
-	ssh, err := st.preflight(startCtx, o)
+	// The container can write the project dir, the added dirs and the
+	// Claude project dir. The known_hosts files must lie outside them.
+	writable := []string{o.ProjectDir}
+	for _, d := range added {
+		writable = append(writable, d.Path)
+	}
+	writable = append(writable, claudedir.ProjectDir(home, o.ProjectDir))
+	ssh, err := st.preflight(startCtx, o, writable)
 	if err != nil {
 		return fail(err)
 	}
