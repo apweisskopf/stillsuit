@@ -64,7 +64,7 @@ See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
 ### An SSH login
 
-The private key stays in the host agent. The filter knows the target by its host key, taken from the host `~/.ssh/known_hosts` at start.
+The private key stays in the host agent. The filter knows the target by its host key, or by the CA key that signed its host certificate. Both come from the host `~/.ssh/known_hosts` at start.
 
 ```
 container                       agent filter (host)              host ssh-agent
@@ -74,7 +74,7 @@ ssh user@host
  agent socket --> SSH relay
    TCP + password ----------->  check password
  session-bind --------------->  verify the host signature,
-                                host key allowed?  ------------>  bind passed on
+                                host key or CA allowed?  ------>  bind passed on
  sign request --------------->  user auth for this session,
                                 user@host allowed?
                                   deny:  failure to the client
@@ -180,7 +180,7 @@ GitHub token (memory only)              project dir (rw)
 CA private key                          proxy URL and password (env)
 SSO session, gh login data              AWS role credentials (ro mount)
 SSH private keys (host ssh-agent)       agent filter address and password (env)
-host ~/.ssh                             ssh config, known_hosts of allowed hosts (ro mounts)
+host ~/.ssh                             ssh config, known_hosts with keys and CA keys of allowed hosts and all @revoked keys (ro mounts)
 host Claude config, other projects      Claude token (env)
 GitHub proxy and its rules              stillsuit CA cert (public)
 SSH agent filter and its allowlist

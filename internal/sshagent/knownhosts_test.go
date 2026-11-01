@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -198,12 +199,12 @@ func TestLoadHostKeys(t *testing.T) {
 	for _, tt := range tests {
 		hosts = append(hosts, host(t, tt.host))
 	}
-	got, errs := LoadHostKeys(path, hosts)
+	got, _, errs := LoadHostKeys(path, hosts)
 	if len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
 	for i, tt := range tests {
-		if got[i].Host != hosts[i] || !sameKeys(got[i].Keys, tt.want) {
+		if got[i].Host != hosts[i] || !sameKeys(got[i].Keys, tt.want) || len(got[i].CAKeys) != 0 {
 			t.Errorf("%s: got %d keys", tt.host, len(got[i].Keys))
 		}
 	}
@@ -224,7 +225,7 @@ func TestLoadHostKeysNoKey(t *testing.T) {
 		line("ok.example.com", ok),
 		line("revoked.example.com", k),
 		line("@revoked other.example.com", k),
-		line("@cert-authority ca.example.com", edKey(t)),
+		line("@cert-authority !ca.example.com,ca.example.com", edKey(t)),
 		line("*.wild.example.com", edKey(t)),
 		line("w?ld.example.com", edKey(t)),
 		line("!neg.example.com", edKey(t)),
@@ -243,13 +244,14 @@ func TestLoadHostKeysNoKey(t *testing.T) {
 		"u@hash.example.com:2222",
 		"u@unknown.example.com",
 	} {
-		got, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@ok.example.com"), host(t, h)})
+		got, _, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@ok.example.com"), host(t, h)})
 		if len(got) != 1 || len(errs) != 1 {
 			t.Errorf("%s: got %d hosts, errors %v", h, len(got), errs)
 			continue
 		}
 		msg := errs[0].Error()
-		if !strings.Contains(msg, h) || !strings.Contains(msg, path) || !strings.Contains(msg, "Connect once") {
+		if !strings.Contains(msg, h) || !strings.Contains(msg, path) || !strings.Contains(msg, "no usable host key or CA key") ||
+			!strings.Contains(msg, "Connect once") {
 			t.Errorf("%s: error %q", h, msg)
 		}
 	}
@@ -258,13 +260,13 @@ func TestLoadHostKeysNoKey(t *testing.T) {
 func TestLoadHostKeysMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "known_hosts")
 	hosts := []config.SSHHost{host(t, "u@a.example.com"), host(t, "v@b.example.com:2222")}
-	got, errs := LoadHostKeys(path, hosts)
-	if len(got) != 0 || len(errs) != 2 {
+	got, revoked, errs := LoadHostKeys(path, hosts)
+	if len(got) != 0 || len(revoked) != 0 || len(errs) != 2 {
 		t.Fatalf("got %v, %v", got, errs)
 	}
 	// The same error as a file without the key.
 	empty := writeKnownHosts(t, "# empty")
-	_, want := LoadHostKeys(empty, hosts)
+	_, _, want := LoadHostKeys(empty, hosts)
 	for i := range errs {
 		if !strings.Contains(errs[i].Error(), hosts[i].String()) {
 			t.Errorf("error %q does not name %s", errs[i], hosts[i])
@@ -281,14 +283,13 @@ func TestLoadHostKeysUnreadable(t *testing.T) {
 	}
 	path := writeKnownHosts(t, "# x")
 	os.Chmod(path, 0)
-	_, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@a.example.com"), host(t, "u@b.example.com")})
+	_, _, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@a.example.com"), host(t, "u@b.example.com")})
 	if len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
 		t.Fatalf("errors: %v", errs)
 	}
 }
 
-// A host certificate around an @revoked plain key is denied, since the
-// plain key is not allowed.
+// A host certificate around an @revoked plain key is denied as revoked.
 func TestRevokedKeyBlocksCert(t *testing.T) {
 	h := newHostSigner(t)
 	path := writeKnownHosts(t,
@@ -296,7 +297,7 @@ func TestRevokedKeyBlocksCert(t *testing.T) {
 		line("h.example.com", edKey(t)),
 		line("@revoked *", h.PublicKey()),
 	)
-	got, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@h.example.com")})
+	got, revoked, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@h.example.com")})
 	if len(errs) != 0 || len(got) != 1 {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
@@ -309,9 +310,162 @@ func TestRevokedKeyBlocksCert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, _ := allowlist(got)
+	a, _ := allowlist(got, revoked)
 	m := append([]byte{27}, wire("session-bind@openssh.com", cert.Marshal(), sid, ssh.Marshal(sig), false)...)
-	if d := rules.NewConn(a).Decide(m); d.Action != rules.Deny || d.Reason != rules.ReasonHostUnknown {
+	if d := rules.NewConn(a, time.Now).Decide(m); d.Action != rules.Deny || d.Reason != rules.ReasonCertRevoked {
 		t.Errorf("cert around revoked key: %s", d)
+	}
+}
+
+// hostCert returns a host certificate for k, signed by a new CA.
+func hostCert(t *testing.T, k ssh.PublicKey) *ssh.Certificate {
+	t.Helper()
+	cert := &ssh.Certificate{Key: k, CertType: ssh.HostCert, ValidPrincipals: []string{"h.example.com"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, newHostSigner(t)); err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+func TestLoadHostKeysCA(t *testing.T) {
+	wild, star, named := edKey(t), edKey(t), edKey(t)
+	port, portWild, upper := edKey(t), edKey(t), edKey(t)
+	neg, hash, hashPort, ip := edKey(t), edKey(t), edKey(t), edKey(t)
+	revokedCA, plain, certCA := edKey(t), edKey(t), edKey(t)
+	negCase, negPort, negHash, negAfter := edKey(t), edKey(t), edKey(t), edKey(t)
+	mixedHash, plainHash, kelvin, kelvinPlain := edKey(t), edKey(t), edKey(t), edKey(t)
+	path := writeKnownHosts(t,
+		line("@cert-authority *.example.com", wild),
+		line("@cert-authority *", star),
+		line("@cert-authority named.example.com", named),
+		line("@cert-authority *.example.com", wild),
+		line("@cert-authority [*.example.com]:2222", port),
+		line("@cert-authority [*.example.com]:*", portWild),
+		line("@cert-authority *.UPPER.example.com", upper),
+		line("@cert-authority !neg.example.com,*.example.com,!x.neg.example.com", neg),
+		line("@cert-authority "+hashed(t, "hash.example.com"), hash),
+		line("@cert-authority "+hashed(t, "[hash.example.com]:2200"), hashPort),
+		line("@cert-authority 10.0.0.?", ip),
+		line("@cert-authority *", revokedCA),
+		line("@revoked other.example.com", revokedCA),
+		line("plain.example.com", plain),
+		// A CA line whose key is a certificate is skipped.
+		line("@cert-authority *", hostCert(t, certCA)),
+		line("@cert-authority *.n.test,!NEG.n.test", negCase),
+		line("@cert-authority [*.n.test]:2222,![h.n.test]:2222", negPort),
+		// A negated hashed name is a pattern that never matches.
+		line("@cert-authority !"+hashed(t, "a.n.test")+",*.n.test", negHash),
+		// A name field that starts with a hashed name is one hash. It
+		// never matches when it has more names.
+		line("@cert-authority "+hashed(t, "a.n.test")+",b.n.test", mixedHash),
+		// After a plain name, a hashed name is a pattern that never matches.
+		line("@cert-authority b.n.test,"+hashed(t, "a.n.test"), plainHash),
+		line("@cert-authority c.n.test,!c.n.test", negAfter),
+		// The Kelvin sign is not an upper case k. Only ASCII is lowered.
+		line("@cert-authority \u212A.n.test", kelvin),
+		line("\u212A.n.test", kelvinPlain),
+	)
+	tests := []struct {
+		host string
+		cas  []ssh.PublicKey
+	}{
+		{"u@named.example.com", []ssh.PublicKey{wild, star, named, neg}},
+		{"u@NAMED.Example.COM", []ssh.PublicKey{wild, star, named, neg}},
+		{"u@a.b.example.com", []ssh.PublicKey{wild, star, neg}},
+		{"u@h.upper.example.com", []ssh.PublicKey{wild, star, upper, neg}},
+		{"u@neg.example.com", []ssh.PublicKey{wild, star}},
+		{"u@x.neg.example.com", []ssh.PublicKey{wild, star}},
+		{"u@h.example.com:2222", []ssh.PublicKey{star, port, portWild}},
+		{"u@h.example.com:2200", []ssh.PublicKey{star, portWild}},
+		{"u@h.example.com:22", []ssh.PublicKey{wild, star, neg}},
+		{"u@hash.example.com", []ssh.PublicKey{wild, star, neg, hash}},
+		{"u@HASH.example.com:2200", []ssh.PublicKey{star, portWild, hashPort}},
+		{"u@10.0.0.1", []ssh.PublicKey{star, ip}},
+		{"u@10.0.0.12", []ssh.PublicKey{star}},
+		{"u@other.test", []ssh.PublicKey{star}},
+		{"u@plain.example.com", []ssh.PublicKey{wild, star, neg}},
+		{"u@a.n.test", []ssh.PublicKey{star, negCase, negHash}},
+		{"u@b.n.test", []ssh.PublicKey{star, negCase, negHash, plainHash}},
+		{"u@neg.n.test", []ssh.PublicKey{star, negHash}},
+		{"u@h.n.test:2222", []ssh.PublicKey{star}},
+		{"u@a.n.test:2222", []ssh.PublicKey{star, negPort}},
+		{"u@c.n.test", []ssh.PublicKey{star, negCase, negHash}},
+		{"u@k.n.test", []ssh.PublicKey{star, negCase, negHash}},
+	}
+	var hosts []config.SSHHost
+	for _, tt := range tests {
+		hosts = append(hosts, host(t, tt.host))
+	}
+	got, revoked, errs := LoadHostKeys(path, hosts)
+	if len(errs) != 0 || len(got) != len(tests) {
+		t.Fatalf("got %d hosts, errors: %v", len(got), errs)
+	}
+	for i, tt := range tests {
+		if got[i].Host != hosts[i] || !sameKeys(got[i].CAKeys, tt.cas) {
+			t.Errorf("%s: got %d CA keys, want %d", tt.host, len(got[i].CAKeys), len(tt.cas))
+		}
+		wantKeys := 0
+		if tt.host == "u@plain.example.com" {
+			wantKeys = 1
+		}
+		if len(got[i].Keys) != wantKeys {
+			t.Errorf("%s: got %d keys", tt.host, len(got[i].Keys))
+		}
+	}
+	if !sameKeys(revoked, []ssh.PublicKey{revokedCA}) {
+		t.Errorf("revoked: %d keys", len(revoked))
+	}
+}
+
+// A host with only a CA key is usable at start. The CA lines do not
+// count as plain keys, and plain lines do not count as CA keys.
+func TestLoadHostKeysCAOnly(t *testing.T) {
+	ca, plain := edKey(t), edKey(t)
+	path := writeKnownHosts(t,
+		line("@cert-authority ca.example.com", ca),
+		line("plain.example.com", plain),
+	)
+	got, _, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@ca.example.com"), host(t, "u@plain.example.com")})
+	if len(errs) != 0 || len(got) != 2 {
+		t.Fatalf("got %d hosts, errors %v", len(got), errs)
+	}
+	if len(got[0].Keys) != 0 || !sameKeys(got[0].CAKeys, []ssh.PublicKey{ca}) {
+		t.Errorf("CA host: %d keys, %d CA keys", len(got[0].Keys), len(got[0].CAKeys))
+	}
+	if !sameKeys(got[1].Keys, []ssh.PublicKey{plain}) || len(got[1].CAKeys) != 0 {
+		t.Errorf("plain host: %d keys, %d CA keys", len(got[1].Keys), len(got[1].CAKeys))
+	}
+}
+
+func TestLoadHostKeysRevoked(t *testing.T) {
+	k1, k2, ca, inCert, plain := edKey(t), edKey(t), edKey(t), edKey(t), edKey(t)
+	cert := hostCert(t, inCert)
+	path := writeKnownHosts(t,
+		line("h.example.com", k1),
+		line("h.example.com", k2),
+		line("h.example.com", inCert),
+		line("h.example.com", plain),
+		// A plain line whose key is a certificate is skipped.
+		line("h.example.com", hostCert(t, edKey(t))),
+		line("@cert-authority *", ca),
+		// The names on an @revoked line do not matter.
+		line("@revoked other.example.com", k2),
+		line("@revoked !h.example.com", ca),
+		line("@revoked *", k2),
+		// A revoked certificate revokes the plain key inside it.
+		line("@revoked h.example.com", cert),
+		line("@revoked *", inCert),
+		line("@revoked *", k1)+" comment",
+		"@revoked * ssh-ed25519",
+	)
+	got, revoked, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@h.example.com")})
+	if len(errs) != 0 || len(got) != 1 {
+		t.Fatalf("got %d hosts, errors %v", len(got), errs)
+	}
+	if !sameKeys(got[0].Keys, []ssh.PublicKey{plain}) || len(got[0].CAKeys) != 0 {
+		t.Errorf("got %d keys, %d CA keys", len(got[0].Keys), len(got[0].CAKeys))
+	}
+	if !sameKeys(revoked, []ssh.PublicKey{k2, ca, inCert, k1}) {
+		t.Errorf("revoked: %d keys", len(revoked))
 	}
 }

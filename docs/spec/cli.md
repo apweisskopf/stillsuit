@@ -181,4 +181,4 @@ Before any side effect or slow step, stillsuit checks the host. It prints one li
 - `claude` is missing while no Claude token file exists
 - `proxy_ca_file` does not exist
 - SSH hosts are set and `SSH_AUTH_SOCK` is unset or empty, or the agent does not answer, see [ssh.md](ssh.md#host-agent)
-- an SSH host has no usable key in `~/.ssh/known_hosts`, one line per entry, see [ssh.md](ssh.md#host-keys)
+- an SSH host has no usable key and no usable CA key in `~/.ssh/known_hosts`, one line per entry, see [ssh.md](ssh.md#host-keys)

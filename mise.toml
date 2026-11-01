@@ -30,3 +30,7 @@ run = 'STILLSUIT_BIN="{{config_root}}/bin/stillsuit" sh scripts/real-github-chec
 [tasks.lint-workflows]
 description = "Check the GitHub workflows with zizmor"
 run = "zizmor --pedantic .github/workflows"
+
+[tasks.gen-test-certs]
+description = "Make the SSH test keys and host certificates with ssh-keygen"
+run = "sh internal/sshagent/rules/testdata/gen.sh"

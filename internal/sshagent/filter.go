@@ -15,9 +15,10 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent/rules"
@@ -37,6 +38,9 @@ type Config struct {
 	// Hosts are the allowed entries with their host keys, in config
 	// order. LoadHostKeys returns them.
 	Hosts []HostKeys
+	// Revoked are the keys of the @revoked lines. LoadHostKeys returns
+	// them.
+	Revoked []ssh.PublicKey
 	// AgentSocket is the path of the host agent, SSH_AUTH_SOCK on the
 	// host. It is read once, a new path does not reach a running filter.
 	AgentSocket string
@@ -48,6 +52,8 @@ type Config struct {
 	//
 	// authTimeout replaces authTimeout.
 	authTimeout time.Duration
+	// now replaces time.Now as the host clock for host certificates.
+	now func() time.Time
 }
 
 // Filter is a running SSH agent filter.
@@ -84,6 +90,9 @@ func Start(ctx context.Context, cfg Config) (*Filter, error) {
 	if cfg.authTimeout == 0 {
 		cfg.authTimeout = authTimeout
 	}
+	if cfg.now == nil {
+		cfg.now = time.Now
+	}
 
 	pw := make([]byte, passwordBytes)
 	if _, err := rand.Read(pw); err != nil {
@@ -97,7 +106,7 @@ func Start(ctx context.Context, cfg Config) (*Filter, error) {
 		done:     make(chan struct{}),
 	}
 	var hostLines []string
-	f.allow, hostLines = allowlist(cfg.Hosts)
+	f.allow, hostLines = allowlist(cfg.Hosts, cfg.Revoked)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -118,25 +127,37 @@ func Start(ctx context.Context, cfg Config) (*Filter, error) {
 	return f, nil
 }
 
-// allowlist builds the allowlist in config order and the host lines for
-// the log, one per allowed host.
-func allowlist(hosts []HostKeys) (*rules.Allowlist, []string) {
+// allowlist builds the allowlist in config order with the revoked keys,
+// and the host lines for the log, one per allowed host.
+func allowlist(hosts []HostKeys, revoked []ssh.PublicKey) (*rules.Allowlist, []string) {
 	a := rules.NewAllowlist()
+	a.Revoke(blobs(revoked))
 	var lines []string
 	seen := map[string]bool{}
 	for _, hk := range hosts {
 		name := KnownHostsName(hk.Host)
-		blobs := make([][]byte, len(hk.Keys))
-		for i, k := range hk.Keys {
-			blobs[i] = k.Marshal()
-		}
-		a.Add(hk.Host.User, name, blobs)
-		if l := strings.ToLower(name); !seen[l] {
+		a.Add(rules.Host{
+			User:   hk.Host.User,
+			Name:   name,
+			Host:   hk.Host.Host,
+			Keys:   blobs(hk.Keys),
+			CAKeys: blobs(hk.CAKeys),
+		})
+		if l := rules.LowerASCII(name); !seen[l] {
 			seen[l] = true
-			lines = append(lines, fmt.Sprintf("host %s keys=%d", name, len(hk.Keys)))
+			lines = append(lines, fmt.Sprintf("host %s keys=%d cas=%d", name, len(hk.Keys), len(hk.CAKeys)))
 		}
 	}
 	return a, lines
+}
+
+// blobs returns the wire form of each key.
+func blobs(keys []ssh.PublicKey) [][]byte {
+	b := make([][]byte, len(keys))
+	for i, k := range keys {
+		b[i] = k.Marshal()
+	}
+	return b
 }
 
 // Contribution returns the env the relay in the container needs: the
@@ -277,7 +298,7 @@ func (f *Filter) auth(c net.Conn) bool {
 // relay reads requests from the client c until it closes, decides on each
 // and answers it, with the help of the host agent a for allowed ones.
 func (f *Filter) relay(c, a net.Conn) {
-	rc := rules.NewConn(f.allow)
+	rc := rules.NewConn(f.allow, f.cfg.now)
 	for {
 		msg, err := readMsg(c)
 		if err != nil {

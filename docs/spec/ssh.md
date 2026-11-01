@@ -31,29 +31,56 @@ The list comes from `ssh_hosts` in the config file or from `--ssh-host` flags, s
 
 ## Host keys
 
-The filter knows hosts by their host key, not by name. The keys come from the host `~/.ssh/known_hosts`, read once at start.
+The filter knows hosts by their host key, not by name. The keys come from the host `~/.ssh/known_hosts`, read once at start. Two kinds of lines count:
 
-Lookup:
+- A plain line holds a host key of the hosts it names.
+- An `@cert-authority` line holds a CA key. A host certificate signed by that CA counts for the hosts the line names, when the certificate is valid for the host, see [Host certificates](#host-certificates).
 
-- The name form is `host` for port 22 or no port, and `[host]:port` for any other port. This is the form ssh itself writes.
-- A line counts when one of its names equals the name form, compared without case, or when a hashed name (`|1|salt|hash`) matches it.
+The name form is `host` for port 22 or no port, and `[host]:port` for any other port. This is the form ssh itself writes. Only the name forms of allowed hosts are looked up.
+
+Plain lines:
+
+- A line counts when one of its names equals the name form, compared without case, or when a hashed name (`|1|salt|hash`) matches it. A hashed name is the hash of the name form in lowercase.
 - Names with `*`, `?` or `!` are not matched.
-- `@cert-authority` lines are skipped. Hosts that only have a host certificate cannot be allowed.
-- An `@revoked` line removes that key from every host.
-- Any key type counts. Comments, blank lines and lines that do not parse are skipped, like ssh does.
-- A host can have several keys. All of them count.
+- A line whose key is a certificate is skipped.
 
-A host that offers a host certificate works when its plain key is in `~/.ssh/known_hosts`. The filter uses the key inside the certificate, see [Binds](#binds). To add the plain key, check its fingerprint and run:
+`@cert-authority` lines match names like OpenSSH:
+
+- Each name is a pattern. `*` matches any run of characters, `?` matches one character. Patterns are compared without case.
+- A pattern is matched against the whole name form. `*` matches every name form, also `[host]:2222`. `*.example.com` matches `build.example.com` but not `[build.example.com]:2222`. That needs `[*.example.com]:2222` or `[*.example.com]:*`.
+- A pattern with a leading `!` is negated. A line where a negated pattern matches does not count, whatever else matches. A line needs at least one matching pattern without `!`.
+- When the name field starts with `|`, the whole field is one hashed name. It matches the same way as on plain lines. A field that mixes a hashed name with other names never matches.
+- When the field does not start with `|`, a hashed name is a pattern. It never matches, also with a leading `!`.
+- A CA line for `*` makes the CA trusted for every allowed host, and only for those.
+- A line whose key is itself a certificate is skipped.
+
+Revocation:
+
+- An `@revoked` line revokes its key for every host. The names on the line do not matter.
+- An `@revoked` line that holds a certificate revokes the plain key inside it, like OpenSSH.
+- A revoked key is neither a host key nor a CA key of any host.
+- A host certificate is revoked when its plain key or its CA key is revoked.
+
+For all lines:
+
+- Case is folded for ASCII letters only, like OpenSSH.
+- Any key type counts. Comments, blank lines, unknown markers and lines that do not parse are skipped, like ssh does.
+- A host can have several keys and several CA keys. All of them count.
+
+A host that offers a host certificate works in two ways:
+
+- An `@cert-authority` line names the host and holds the CA key that signed the certificate. For example `@cert-authority *.example.com ssh-ed25519 AAAA...`.
+- The plain key inside the certificate is in `~/.ssh/known_hosts`. The filter then uses that key, see [Host certificates](#host-certificates). To add the plain key, check its fingerprint and run:
 
 ```
 ssh-keyscan -t ed25519 HOST >> ~/.ssh/known_hosts
 ```
 
-An allowed host with no usable key is a startup error with exit code 1. The message names the entry and says to connect once on the host to add the key. A missing `~/.ssh/known_hosts` is the same error for every entry.
+An allowed host with no usable key and no usable CA key is a startup error with exit code 1. The message names the entry and says to connect once on the host to add the key. A missing `~/.ssh/known_hosts` is the same error for every entry.
 
-The key set is fixed for the session. Later changes to `~/.ssh/known_hosts` have no effect.
+The keys, the CA keys and the revoked keys are fixed for the session. Later changes to `~/.ssh/known_hosts` have no effect.
 
-Two allowed hosts with the same host key count as one host for the filter. A user allowed for one name is allowed for every name with that key.
+Two allowed hosts with the same host key count as one host for the filter. A user allowed for one name is allowed for every name with that key. A host certificate that is valid for several allowed hosts through a CA follows a stricter rule, see [Host certificates](#host-certificates).
 
 ## Listener and access
 
@@ -79,7 +106,7 @@ stillsuit writes a session `ssh/` dir. The dir holds:
 
 | File | Content |
 | --- | --- |
-| `known_hosts` | one line per allowed name form and key, unhashed, with only that name. Nothing else from the host file. |
+| `known_hosts` | one line per allowed name form and key, unhashed, with only that name. One `@cert-authority` line per allowed name form and CA key, in the same way. Every `@revoked` line of the host file that parses, as `@revoked *` and the public key only. Nothing else from the host file. |
 | `config` | `Host *` with `StrictHostKeyChecking yes`, `UserKnownHostsFile /etc/stillsuit/ssh/known_hosts`, `GlobalKnownHostsFile /dev/null`, `UpdateHostKeys no` and `HashKnownHosts no` |
 
 Files are mode 0600 in a dir with mode 0700.
@@ -93,6 +120,8 @@ Nothing is mounted at `~/.ssh`, and the host `~/.ssh` is never mounted. ssh find
 
 - ssh in the container connects only to hosts in `known_hosts`. Any other host fails at once with a host key error. There is no prompt.
 - The agent can override this with `-o` options. That gains nothing. The filter checks the host key on its own, see [Binds](#binds).
+- ssh in the container refuses a revoked key or certificate with a host key error, before it asks the agent.
+- ssh in the container checks a host certificate on its own too. Its checks can differ from the filter's, for example in an older OpenSSH. A certificate that ssh accepts and the filter denies ends in a failed login, with the reason in the session log.
 - ssh connects directly. stillsuit sets no `ProxyCommand`. Behind an upstream proxy that blocks direct connections, ssh fails.
 
 ## Agent messages
@@ -127,15 +156,13 @@ A bind is checked in this order. The first check that fails denies it with the r
 
 1. It parses with nothing left over, and the session id is at most 128 bytes, like OpenSSH's own agent (`parse`).
 2. The signature over the session id verifies with the host key in the bind (`bind-signature`). Any signature algorithm that is valid for the key type counts. This check stops the container from claiming an allowed host key for a session with another host.
-3. The host key belongs to an allowed host (`host-unknown`).
+3. The host key belongs to at least one allowed host (`host-unknown`). For a host certificate see [Host certificates](#host-certificates), which adds the reasons `cert-revoked` and `cert-invalid`.
 4. No earlier bind on the connection is a bind for login (`bind-after-login`). This also holds for a bind equal to an earlier one.
-5. A bind equal to an earlier one, with the same session id and host key, is accepted and changes nothing. It is not passed on to the host agent.
+5. A bind equal to an earlier one, with the same session id and host key, is accepted and changes nothing. It is not passed on to the host agent. The allowed hosts of the earlier bind stay, with their key hosts and CA hosts, see [Host certificates](#host-certificates). This holds even when a certificate in the new bind is valid for other hosts.
 6. No earlier bind has the same session id with another host key (`bind-conflict`).
 7. The connection has fewer than 16 binds (`bind-limit`).
 
-Host keys are compared as exact key blobs.
-
-A host key that is a certificate counts as the plain key inside it, for every check here and for sign requests. The signature must verify with that key. That key is compared in its canonical form. No field of the certificate is checked. It grants nothing. Only `@revoked` plain keys count. An `@revoked` line that names a certificate has no effect, since no field of the certificate is checked. Proper certificate revocation comes with `@cert-authority` support. OpenSSH sends the certificate when it negotiated a certificate algorithm, even when it then falls back to the plain key in known_hosts.
+Host keys are compared as exact key blobs. A host key that is a certificate counts as the plain key inside it for these comparisons: equal binds, `bind-conflict` and the host key in sign data. The signature must verify with that plain key. That key is compared in its canonical form.
 
 An accepted bind gets `SSH_AGENT_SUCCESS`. The filter also passes it on to the host agent. The answer of the host agent does not change the reply to the client. A failure from the host agent gets an `agent-bind-fail` line. The reasons:
 
@@ -144,6 +171,79 @@ An accepted bind gets `SSH_AGENT_SUCCESS`. The filter also passes it on to the h
 - Passing the bind on still matters for keys with destination constraints on the host. The host agent refuses those on a connection without a bind.
 
 A denied bind leaves the chain as it was.
+
+### Host certificates
+
+OpenSSH sends a host certificate in the bind when it negotiated a certificate algorithm. It does so even when it then falls back to the plain key in known_hosts.
+
+A bind with a host certificate belongs to these allowed hosts:
+
+- every allowed host that has the plain key inside the certificate. The certificate must parse, see below. No other field of the certificate is checked for these. OpenSSH does the same: when no CA matches or the certificate fails a check, it falls back to the plain key. A certificate that does not parse fails before that, in OpenSSH too.
+- every allowed host that has the CA key of the certificate, when the certificate is valid for that host
+
+A revoked certificate is always denied with `cert-revoked`, even when its plain key is listed for a host. This also holds when no allowed host has its plain key or its CA key. OpenSSH does not fall back to the plain key for a revoked certificate either.
+
+A certificate is valid for an allowed host when all of these hold. They are checked in this order. The name in brackets is the `check` shown in the log.
+
+1. It is a host certificate, not a user certificate (`type`).
+2. The CA signature algorithm is one of `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `rsa-sha2-512` or `rsa-sha2-256` (`ca-algorithm`). This is the OpenSSH default for `CASignatureAlgorithms` without `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` and `ssh-mldsa44-ed25519`. x/crypto supports neither, so the filter denies both. A real signature of either kind already fails to parse, see the table below. `ssh-rsa` with SHA-1 is not in the default.
+3. An RSA CA key has at least 1024 bits (`ca-key`), like OpenSSH.
+4. The CA signature verifies with the CA key (`ca-signature`). For a security key CA the user presence flag is not required, like OpenSSH.
+5. The host clock at bind time is at or after valid after (`not-yet-valid`) and before valid before (`expired`). A valid before with all bits set means forever. Any other valid before of 2^63 or more counts as expired.
+6. The certificate has at least one principal (`no-principals`). Older OpenSSH releases accept a host certificate without principals for any host. Recent releases deny it, and so does the filter.
+7. A principal matches the host of the entry in lowercase (`principal`). A principal is a pattern with `*` and `?`, like in OpenSSH. It is compared with case. The port plays no part. A principal `*` matches every host.
+8. The certificate has no critical options (`critical-option`). Extensions are ignored.
+
+A certificate with more than 256 principals does not parse (`parse`), like in OpenSSH.
+
+A certificate that is valid for no allowed host, and whose plain key no allowed host has, is denied:
+
+- with `cert-invalid` when an allowed host has its CA key. The log shows the first failed check for the first such host in config order.
+- with `host-unknown` otherwise
+
+The certificate is checked once, when the bind arrives. An accepted bind stays accepted on its connection after the certificate expires. OpenSSH also checks only at key exchange.
+
+A bind with a host certificate can belong to several allowed hosts, for example with several principals or a wildcard principal. The allowed hosts of every bind with a host certificate form two groups. A host can be in both.
+
+- key hosts: allowed hosts that have the plain key inside the certificate
+- CA hosts: allowed hosts the certificate is valid for through a CA key
+
+A sign request on any bind with a host certificate is allowed when one of these holds:
+
+- The user is allowed on at least one key host. Key hosts count as one host, like two hosts with the same host key.
+- There is at least one CA host, and the user is allowed on every CA host.
+
+Otherwise it is denied. The reason is `user-not-on-all-hosts` when the user is allowed on some CA hosts but not on all. The log then names the CA hosts where the user is missing. In all other cases the reason is `user-not-allowed`.
+
+A server that holds the certificate can claim to be any host the certificate is valid for. Without this rule, a user allowed on one of those hosts could log in to all of them. To fix a `user-not-on-all-hosts` deny, do one of these:
+
+- allow the user on the missing hosts too
+- narrow the principals of the certificate to the hosts the user is allowed on
+- narrow the name patterns of the `@cert-authority` line, so the missing hosts no longer match
+- add the plain key inside the certificate to `~/.ssh/known_hosts`. The host then is a key host.
+
+Accepted risk: the CA path is stricter than the plain key path. Take one machine under two allowed names, with a different user on each. Through the CA path, a login to either name is denied. With the plain key in `~/.ssh/known_hosts`, both are allowed. See [overview.md](overview.md#accepted-risks).
+
+Accepted risk: the container picks the certificate it binds. The bind signature covers only the plain key, and the filter cannot see which certificate the server sent. So the container can bind another certificate for the same host key, issued by a trusted CA for other allowed hosts. This changes the CA hosts of the bind. See [overview.md](overview.md#accepted-risks).
+
+The filter follows OpenSSH where the Go library `golang.org/x/crypto/ssh` differs:
+
+| Point | OpenSSH | x/crypto | Filter |
+| --- | --- | --- | --- |
+| `@cert-authority` patterns | compared without case | compared with case | OpenSSH |
+| patterns and ports | pattern matched against the whole name form | port split off and compared exactly, so `*` covers port 22 only | OpenSSH |
+| hashed names | hash of the name in lowercase | hash of the name as given | OpenSSH |
+| a line that does not parse | skipped | the whole file fails | OpenSSH |
+| certificate that parses but fails a check or has no matching CA | falls back to the plain key | denied | OpenSSH |
+| CA signature with `ssh-rsa` (SHA-1) | denied by default | accepted | OpenSSH |
+| CA signature with `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` or `ssh-mldsa44-ed25519` | accepted by default | not supported | denied |
+| certificate with such a CA signature or CA key | falls back to the plain key | the certificate does not parse | denied with `parse`, no plain key fallback |
+| RSA CA key under 1024 bits | denied | denied, Go `crypto/rsa` refuses the key | both |
+| more than 256 principals | denied | accepted | OpenSSH |
+| wildcard principals | patterns | exact match | OpenSSH |
+| no principals | denied in recent releases | valid for any host | denied |
+| valid before from 2^63, not forever | valid | expired | x/crypto |
+| `@revoked` names | apply to matching hosts only | ignored, the key is revoked for every host | x/crypto |
 
 ### Sign requests
 
@@ -154,7 +254,7 @@ A sign request is allowed when all of these hold:
 - the data to sign is an SSH user auth request with nothing left over: message 50, service `ssh-connection`, method `publickey` or `publickey-hostbound-v00@openssh.com`, and the signature flag set
 - the session id in the data equals the session id of the last bind
 - for `publickey-hostbound-v00@openssh.com`, the host key in the data equals the host key of the last bind, as exact blobs. A certificate counts as the plain key inside it.
-- the user in the data and the host of the last bind form an allowed pair
+- the user in the data and an allowed host of the last bind form an allowed pair. The allowed hosts of a bind are those its host key belongs to, see [Binds](#binds). A bind that belongs to several hosts through a CA needs the user on all of them, see [Host certificates](#host-certificates).
 
 Binds for other hosts are denied, so every hop in the chain is an allowed host.
 
@@ -194,26 +294,30 @@ During the session:
 
 ## Logging
 
-One line per request goes to the session log, see [session.md](session.md#logs). It holds the decision, the message kind and the reason. Keys show as SHA256 fingerprints. A bind with a host certificate shows the plain key inside it. Sign data, signatures, session ids and the password are never logged.
+One line per request goes to the session log, see [session.md](session.md#logs). It holds the decision, the message kind and the reason. Keys show as SHA256 fingerprints. A bind with a host certificate shows the plain key inside it as `key`. It shows the CA key as `ca` only when the bind is accepted through that CA. No other field of a certificate is logged. Sign data, signatures, session ids and the password are never logged.
 
 The user name in a sign line comes from container data. It is written in double quotes when it has a character outside letters, digits, `.`, `_` and `-`. Inside the quotes, `"`, `\`, bytes outside printable ASCII and spaces are written as `\xNN`. The raw name is cut to 64 bytes first, then escaped. A cut name gets `...` right after it. An empty user shows as `""`.
 
 The container can fill the log with requests. This is accepted, the same as for the GitHub proxy log.
 
 ```
-sshagent: host build.example.com keys=2
+sshagent: host build.example.com keys=2 cas=1
 sshagent: allow list
 sshagent: allow bind build.example.com fwd=no key=SHA256:...
 sshagent: deny bind key=SHA256:... reason=host-unknown
+sshagent: allow bind build.example.com fwd=no key=SHA256:... ca=SHA256:...
+sshagent: deny bind key=SHA256:... reason=cert-invalid check=expired
+sshagent: deny bind key=SHA256:... reason=cert-revoked
 sshagent: allow sign deploy@build.example.com key=SHA256:...
 sshagent: allow sign git@[git.example.com]:2222 key=SHA256:...
 sshagent: deny sign root@build.example.com key=SHA256:... reason=user-not-allowed
+sshagent: deny sign deploy@build.example.com key=SHA256:... reason=user-not-on-all-hosts missing=test.example.com,web.example.com
 sshagent: deny sign build.example.com key=SHA256:... reason=not-userauth
 sshagent: deny add-identity reason=message
 sshagent: deny message reason=too-long
 ```
 
-The `host` lines come once at start, one per allowed host with the number of keys found. A sign or bind line names the first allowed host, in config order, that has that host key. A sign line names the host whenever the connection has a bind, also when it is denied. A sign through forwarding hops adds `via=<hop>,<hop>`.
+The `host` lines come once at start, one per allowed host with the number of keys and CA keys found. A sign or bind line names the first allowed host, in config order, that the bind belongs to. A `cert-invalid` line adds `check=<check>`, see [Host certificates](#host-certificates). A `user-not-on-all-hosts` line adds `missing=<host>,<host>`, the CA hosts where the user is not allowed, in config order. A sign line names the host whenever the connection has a bind, also when it is denied. A sign through forwarding hops adds `via=<hop>,<hop>`.
 
 Reasons:
 
@@ -224,6 +328,8 @@ Reasons:
 | `parse` | the message does not parse |
 | `bind-signature` | the bind signature does not verify |
 | `host-unknown` | the host key of a bind belongs to no allowed host |
+| `cert-revoked` | the host certificate of a bind, its plain key or its CA key is in an `@revoked` line |
+| `cert-invalid` | the host certificate of a bind is signed by the CA of an allowed host, fails a check and its plain key is not listed |
 | `bind-limit` | the connection already has 16 binds |
 | `bind-after-login` | a bind after a bind for login |
 | `bind-conflict` | a known session id with another host key |
@@ -232,12 +338,13 @@ Reasons:
 | `not-userauth` | the data to sign is not a user auth request, for example a wrong message number, service or method, a missing signature flag, or data left over |
 | `session-mismatch` | the session id or the host key in the data differs from the last bind |
 | `user-not-allowed` | the user and the host do not form an allowed pair |
+| `user-not-on-all-hosts` | the bind belongs to several hosts through a CA, and the user is allowed on some of them but not on all, and on no key host |
 
 Other line kinds: `auth-fail`, `agent-error` and `agent-bind-fail`.
 
 ## Out of scope
 
-- trust through host certificates (`@cert-authority`)
+- revocation lists (KRL) as with `RevokedHostKeys`
 - IPv6 address literals as host
 - SSH signatures that are not a login, such as git commit signing
 - adding keys from the container

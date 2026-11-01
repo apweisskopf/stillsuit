@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/ssh"
+
 	"stillsuit/internal/ca"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
@@ -35,8 +37,9 @@ type recorder struct {
 	// ssh is returned by preflight.
 	ssh sshSetup
 	// sshDirHosts and filterConfig are what the SSH steps got.
-	sshDirHosts  []sshagent.HostKeys
-	filterConfig sshagent.Config
+	sshDirHosts   []sshagent.HostKeys
+	sshDirRevoked []ssh.PublicKey
+	filterConfig  sshagent.Config
 }
 
 type fakeLog struct {
@@ -117,8 +120,8 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			}
 			return fakeProxy{r}, nil
 		},
-		sshDir: func(s *session.Session, hosts []sshagent.HostKeys) (session.Contribution, error) {
-			r.sshDirHosts = hosts
+		sshDir: func(s *session.Session, hosts []sshagent.HostKeys, revoked []ssh.PublicKey) (session.Contribution, error) {
+			r.sshDirHosts, r.sshDirRevoked = hosts, revoked
 			if err := r.step("sshdir"); err != nil {
 				return session.Contribution{}, err
 			}

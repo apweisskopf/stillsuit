@@ -39,10 +39,6 @@ Containment:
 - snapshot `.git/config`, `.git/hooks`, `.claude/settings*.json` and `.mcp.json` at start and warn on change at exit
 - a retention rule for session logs
 
-SSH:
-
-- trust host certificates through `@cert-authority` lines in `~/.ssh/known_hosts`
-
 Other:
 
 - more mounts: add dirs to a running session. `--add-dir` covers sibling repos and trees of repos at startup.

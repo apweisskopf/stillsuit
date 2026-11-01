@@ -21,16 +21,20 @@ func TestWriteDir(t *testing.T) {
 	defer s.Close()
 
 	k1, k2, k3 := newHostSigner(t).PublicKey(), newHostSigner(t).PublicKey(), newHostSigner(t).PublicKey()
+	ca1, ca2 := newHostSigner(t).PublicKey(), newHostSigner(t).PublicKey()
+	r1, r2 := newHostSigner(t).PublicKey(), newHostSigner(t).PublicKey()
 	line := func(name string, k ssh.PublicKey) string {
 		return name + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
 	}
 	c, err := WriteDir(s, []HostKeys{
-		{Host: entry(t, "deploy@build.example.com"), Keys: []ssh.PublicKey{k1, k2}},
+		{Host: entry(t, "deploy@build.example.com"), Keys: []ssh.PublicKey{k1, k2}, CAKeys: []ssh.PublicKey{ca1}},
 		// Same name form, another user: no new lines.
-		{Host: entry(t, "root@BUILD.example.com:22"), Keys: []ssh.PublicKey{k1, k2}},
+		{Host: entry(t, "root@BUILD.example.com:22"), Keys: []ssh.PublicKey{k1, k2}, CAKeys: []ssh.PublicKey{ca1}},
 		{Host: entry(t, "git@git.example.com:2222"), Keys: []ssh.PublicKey{k3}},
 		{Host: entry(t, "git@10.0.0.1"), Keys: []ssh.PublicKey{k3}},
-	})
+		// A host with only CA keys.
+		{Host: entry(t, "deploy@web.example.com:2200"), CAKeys: []ssh.PublicKey{ca1, ca2}},
+	}, []ssh.PublicKey{r1, r2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,8 +55,13 @@ func TestWriteDir(t *testing.T) {
 	wantKH := strings.Join([]string{
 		line("build.example.com", k1),
 		line("build.example.com", k2),
+		line("@cert-authority build.example.com", ca1),
 		line("[git.example.com]:2222", k3),
 		line("10.0.0.1", k3),
+		line("@cert-authority [web.example.com]:2200", ca1),
+		line("@cert-authority [web.example.com]:2200", ca2),
+		line("@revoked *", r1),
+		line("@revoked *", r2),
 	}, "\n") + "\n"
 	if string(kh) != wantKH {
 		t.Errorf("known_hosts:\n%s\nwant:\n%s", kh, wantKH)

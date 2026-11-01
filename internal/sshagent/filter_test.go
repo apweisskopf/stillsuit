@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -293,7 +294,7 @@ func TestSignFlow(t *testing.T) {
 	userFP := ssh.FingerprintSHA256(userKey)
 	waitLog(t, log, "reason=user-not-allowed")
 	wantLog := strings.Join([]string{
-		"sshagent: host build.example.com keys=1",
+		"sshagent: host build.example.com keys=1 cas=0",
 		"sshagent: allow list",
 		"sshagent: deny sign key=" + userFP + " reason=no-bind",
 		"sshagent: allow bind build.example.com fwd=no key=" + hostFP,
@@ -736,12 +737,193 @@ func TestHostLines(t *testing.T) {
 			{Host: entry(t, "deploy@build.example.com"), Keys: []ssh.PublicKey{k1, k2}},
 			{Host: entry(t, "root@Build.example.com"), Keys: []ssh.PublicKey{k1, k2}},
 			{Host: entry(t, "git@git.example.com:2222"), Keys: []ssh.PublicKey{k3}},
+			{Host: entry(t, "deploy@web.example.com"), CAKeys: []ssh.PublicKey{k1, k3}},
 		},
 		AgentSocket: sock,
 	})
-	want := "sshagent: host build.example.com keys=2\nsshagent: host [git.example.com]:2222 keys=1\n"
+	want := "sshagent: host build.example.com keys=2 cas=0\n" +
+		"sshagent: host [git.example.com]:2222 keys=1 cas=0\n" +
+		"sshagent: host web.example.com keys=0 cas=2\n"
 	if got := log.String(); got != want {
 		t.Errorf("log:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// readTestdata reads a file of the rules test data. The host
+// certificates there come from real ssh-keygen, see
+// rules/testdata/gen.sh.
+func readTestdata(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("rules", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// readTestKey reads a public key or certificate of the rules test data.
+func readTestKey(t *testing.T, name string) ssh.PublicKey {
+	t.Helper()
+	k, _, _, _, err := ssh.ParseAuthorizedKey(readTestdata(t, name))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return k
+}
+
+// certBind is a session-bind payload with the certificate cert as the
+// host key, signed by the host key inside it.
+func certBind(t *testing.T, host ssh.Signer, cert ssh.PublicKey, sid []byte) []byte {
+	t.Helper()
+	sig, err := host.Sign(rand.Reader, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wire(cert.Marshal(), sid, ssh.Marshal(sig), false)
+}
+
+// TestCertAuthority binds a host certificate made by ssh-keygen -s and
+// signs over the TCP filter. The host has only a CA key. The certificate
+// is valid from 2025 to 2035 for build.example.com.
+func TestCertAuthority(t *testing.T) {
+	host, err := ssh.ParsePrivateKey(readTestdata(t, "host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := readTestKey(t, "ed25519-cert.pub")
+	ca := readTestKey(t, "ca_ed25519.pub")
+	hostFP := ssh.FingerprintSHA256(host.PublicKey())
+	caFP := ssh.FingerprintSHA256(ca)
+	inWindow := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name    string
+		now     time.Time
+		keys    []ssh.PublicKey
+		revoked []ssh.PublicKey
+		// bind is the log line of the bind, without "sshagent: ".
+		bind string
+	}{
+		{
+			name: "valid",
+			now:  inWindow,
+			bind: "allow bind build.example.com fwd=no key=" + hostFP + " ca=" + caFP,
+		},
+		{
+			name: "expired",
+			now:  time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC),
+			bind: "deny bind key=" + hostFP + " reason=cert-invalid check=expired",
+		},
+		// These two revoked cases only test the filter. LoadHostKeys drops revoked
+		// keys, TestRevokedKeyBlocksCert in knownhosts_test.go covers that flow.
+		{
+			name:    "CA key revoked",
+			now:     inWindow,
+			revoked: []ssh.PublicKey{ca},
+			bind:    "deny bind key=" + hostFP + " reason=cert-revoked",
+		},
+		{
+			name:    "certificate revoked with plain key listed",
+			now:     inWindow,
+			keys:    []ssh.PublicKey{host.PublicKey()},
+			revoked: []ssh.PublicKey{host.PublicKey()},
+			bind:    "deny bind key=" + hostFP + " reason=cert-revoked",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ra, sock, userKey := fakeAgent(t)
+			f, log := startFilter(t, Config{
+				Hosts: []HostKeys{{
+					Host:   entry(t, "deploy@build.example.com"),
+					Keys:   tt.keys,
+					CAKeys: []ssh.PublicKey{ca},
+				}},
+				Revoked:     tt.revoked,
+				AgentSocket: sock,
+				now:         func() time.Time { return tt.now },
+			})
+			c := agent.NewClient(dial(t, f)).(agent.ExtendedAgent)
+			sid := bytes.Repeat([]byte{3}, 32)
+			_, bindErr := c.Extension("session-bind@openssh.com", certBind(t, host, cert, sid))
+			data := userauth(sid, "deploy", userKey)
+			sig, signErr := c.SignWithFlags(userKey, data, 0)
+
+			allowed := strings.HasPrefix(tt.bind, "allow")
+			if allowed {
+				if bindErr != nil || signErr != nil {
+					t.Fatalf("bind: %v, sign: %v", bindErr, signErr)
+				}
+				if err := userKey.Verify(data, sig); err != nil {
+					t.Errorf("signature: %v", err)
+				}
+			} else if bindErr == nil || signErr == nil {
+				t.Errorf("bind: %v, sign: %v, want both denied", bindErr, signErr)
+			}
+
+			userFP := ssh.FingerprintSHA256(userKey)
+			sign := "deny sign key=" + userFP + " reason=no-bind"
+			calls := ""
+			if allowed {
+				sign = "allow sign deploy@build.example.com key=" + userFP
+				calls = "extension session-bind@openssh.com,sign"
+			}
+			waitLog(t, log, "sign ")
+			wantLog := fmt.Sprintf("sshagent: host build.example.com keys=%d cas=1\nsshagent: %s\n", len(tt.keys), tt.bind)
+			if allowed {
+				wantLog += "sshagent: agent-bind-fail build.example.com\n"
+			}
+			wantLog += "sshagent: " + sign + "\n"
+			if got := log.String(); got != wantLog {
+				t.Errorf("log:\n%s\nwant:\n%s", got, wantLog)
+			}
+			if got := strings.Join(ra.got(), ","); got != calls {
+				t.Errorf("host agent calls %q, want %q", got, calls)
+			}
+		})
+	}
+}
+
+// A certificate with a "*" principal binds through a "*" CA line in
+// known_hosts, read by LoadHostKeys.
+func TestCertAuthorityStar(t *testing.T) {
+	host, err := ssh.ParsePrivateKey(readTestdata(t, "host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := readTestKey(t, "ca_ed25519.pub")
+	path := writeKnownHosts(t, line("@cert-authority *", ca))
+	hosts, revoked, errs := LoadHostKeys(path, []config.SSHHost{entry(t, "deploy@anything.example.org")})
+	if len(errs) != 0 || len(hosts) != 1 || len(hosts[0].CAKeys) != 1 {
+		t.Fatalf("got %d hosts, errors %v", len(hosts), errs)
+	}
+	ra, sock, userKey := fakeAgent(t)
+	f, log := startFilter(t, Config{
+		Hosts:       hosts,
+		Revoked:     revoked,
+		AgentSocket: sock,
+		now:         func() time.Time { return time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC) },
+	})
+	c := agent.NewClient(dial(t, f)).(agent.ExtendedAgent)
+	sid := bytes.Repeat([]byte{3}, 32)
+	if _, err := c.Extension("session-bind@openssh.com", certBind(t, host, readTestKey(t, "star-cert.pub"), sid)); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	data := userauth(sid, "deploy", userKey)
+	sig, err := c.SignWithFlags(userKey, data, 0)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	if err := userKey.Verify(data, sig); err != nil {
+		t.Errorf("signature: %v", err)
+	}
+	waitLog(t, log, "sign ")
+	bind := "sshagent: allow bind anything.example.org fwd=no key=" + ssh.FingerprintSHA256(host.PublicKey()) + " ca=" + ssh.FingerprintSHA256(ca) + "\n"
+	if got := log.String(); !strings.Contains(got, bind) {
+		t.Errorf("log:\n%s\nwant line:\n%s", got, bind)
+	}
+	if got := strings.Join(ra.got(), ","); got != "extension session-bind@openssh.com,sign" {
+		t.Errorf("host agent calls %q", got)
 	}
 }
 

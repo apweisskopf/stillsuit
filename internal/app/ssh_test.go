@@ -41,6 +41,7 @@ func sshRecorder(t *testing.T) *recorder {
 	return &recorder{ssh: sshSetup{
 		agentSocket: "/host/agent.sock",
 		hostKeys:    []sshagent.HostKeys{{Host: testSSHHosts[0], Keys: []ssh.PublicKey{newHostKey(t)}}},
+		revoked:     []ssh.PublicKey{newHostKey(t)},
 	}}
 }
 
@@ -73,12 +74,13 @@ func TestSSHStepsOrderAndCleanup(t *testing.T) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
 	}
 
-	// The host keys and the socket from the preflight reach the SSH steps.
-	if !reflect.DeepEqual(r.sshDirHosts, r.ssh.hostKeys) {
-		t.Errorf("ssh dir hosts: %v", r.sshDirHosts)
+	// The host keys, the revoked keys and the socket from the preflight
+	// reach the SSH steps.
+	if !reflect.DeepEqual(r.sshDirHosts, r.ssh.hostKeys) || !reflect.DeepEqual(r.sshDirRevoked, r.ssh.revoked) {
+		t.Errorf("ssh dir hosts: %v, revoked %v", r.sshDirHosts, r.sshDirRevoked)
 	}
 	c := r.filterConfig
-	if !reflect.DeepEqual(c.Hosts, r.ssh.hostKeys) || c.AgentSocket != "/host/agent.sock" || c.Log == nil {
+	if !reflect.DeepEqual(c.Hosts, r.ssh.hostKeys) || !reflect.DeepEqual(c.Revoked, r.ssh.revoked) || c.AgentSocket != "/host/agent.sock" || c.Log == nil {
 		t.Errorf("filter config: %+v", c)
 	}
 
@@ -305,6 +307,26 @@ func TestPreflightSSH(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), filepath.Join(home, ".ssh", "known_hosts")) {
 			t.Errorf("err does not name the file: %v", err)
+		}
+		if !strings.Contains(lines[0], "no usable host key or CA key") {
+			t.Errorf("err does not name CA keys: %v", err)
+		}
+	})
+
+	t.Run("CA keys and revoked keys", func(t *testing.T) {
+		home := t.TempDir()
+		ca, revoked := newHostKey(t), newHostKey(t)
+		writeKnownHosts(t, home, "@cert-authority *.example.com,[*.example.com]:* "+string(ssh.MarshalAuthorizedKey(ca))+
+			"@revoked * "+string(ssh.MarshalAuthorizedKey(revoked)))
+		got, err := preflight(t.Context(), base(), Options{Home: home, SSHHosts: hosts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.hostKeys) != 2 || len(got.hostKeys[1].Keys) != 0 || !reflect.DeepEqual(got.hostKeys[1].CAKeys, []ssh.PublicKey{ca}) {
+			t.Errorf("host keys: %+v", got.hostKeys)
+		}
+		if !reflect.DeepEqual(got.revoked, []ssh.PublicKey{revoked}) {
+			t.Errorf("revoked: %v", got.revoked)
 		}
 	})
 

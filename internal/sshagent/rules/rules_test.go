@@ -10,9 +10,16 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
+
+// testNow is the host clock in tests, inside the validity window of the
+// test certificates.
+func testNow() time.Time {
+	return time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+}
 
 // msg builds SSH wire data. Each part is a byte, a uint32, a bool or a
 // string. []byte and string parts are written as length-prefixed strings.
@@ -133,7 +140,7 @@ func want(t *testing.T, name string, d Decision, a Action, r Reason) {
 }
 
 func TestDecideMessages(t *testing.T) {
-	c := NewConn(NewAllowlist())
+	c := NewConn(NewAllowlist(), testNow)
 	for name, tc := range map[string]struct {
 		msg    []byte
 		action Action
@@ -185,8 +192,8 @@ func TestBindAlgorithms(t *testing.T) {
 	} {
 		h := hostKey{s: signer(t, tc.kind), algo: tc.algo}
 		a := NewAllowlist()
-		a.Add("u", "h.example.com", [][]byte{h.blob()})
-		d := NewConn(a).Decide(bindMsg(t, h, sid(1), false))
+		a.Add(Host{User: "u", Name: "h.example.com", Keys: [][]byte{h.blob()}})
+		d := NewConn(a, testNow).Decide(bindMsg(t, h, sid(1), false))
 		want(t, tc.algo, d, PassBind, "")
 	}
 }
@@ -195,7 +202,7 @@ func TestBindParseAndSignature(t *testing.T) {
 	h := newHost(t)
 	p256 := hostKey{s: signer(t, "p256"), algo: ssh.KeyAlgoECDSA256}
 	a := NewAllowlist()
-	a.Add("u", "h.example.com", [][]byte{h.blob(), p256.blob()})
+	a.Add(Host{User: "u", Name: "h.example.com", Keys: [][]byte{h.blob(), p256.blob()}})
 	s := sid(1)
 	good := h.sig(t, s)
 	long := make([]byte, maxSessionID+1)
@@ -229,7 +236,7 @@ func TestBindParseAndSignature(t *testing.T) {
 		"wrong curve":     {msg(msgExtension, extSessionBind, p256.blob(), s, ssh.Marshal(wrongCurve), false), ReasonBindSignature},
 		"empty sig":       {msg(msgExtension, extSessionBind, h.blob(), s, msg("", ""), false), ReasonBindSignature},
 	} {
-		c := NewConn(a)
+		c := NewConn(a, testNow)
 		d := c.Decide(tc.msg)
 		want(t, name, d, Deny, tc.reason)
 		if d.Kind != "bind" || d.Host != "" {
@@ -242,21 +249,21 @@ func TestBindParseAndSignature(t *testing.T) {
 
 	// 128 bytes is fine.
 	max := make([]byte, maxSessionID)
-	want(t, "max session id", NewConn(a).Decide(bindMsg(t, h, max, false)), PassBind, "")
+	want(t, "max session id", NewConn(a, testNow).Decide(bindMsg(t, h, max, false)), PassBind, "")
 	// The signature comes before the host: a bad signature from an
 	// unknown host is bind-signature.
 	u := newHost(t)
-	d := NewConn(a).Decide(msg(msgExtension, extSessionBind, u.blob(), s, u.sig(t, sid(9)), false))
+	d := NewConn(a, testNow).Decide(msg(msgExtension, extSessionBind, u.blob(), s, u.sig(t, sid(9)), false))
 	want(t, "unknown host bad sig", d, Deny, ReasonBindSignature)
 }
 
 func TestBindChain(t *testing.T) {
 	a1, a2, b, unknown := newHost(t), newHost(t), newHost(t), newHost(t)
 	al := NewAllowlist()
-	al.Add("u", "a.example.com", [][]byte{a1.blob(), a2.blob()})
-	al.Add("u", "b.example.com", [][]byte{b.blob()})
+	al.Add(Host{User: "u", Name: "a.example.com", Keys: [][]byte{a1.blob(), a2.blob()}})
+	al.Add(Host{User: "u", Name: "b.example.com", Keys: [][]byte{b.blob()}})
 
-	c := NewConn(al)
+	c := NewConn(al, testNow)
 	d := c.Decide(bindMsg(t, unknown, sid(1), true))
 	want(t, "unknown", d, Deny, ReasonHostUnknown)
 	if d.Key != fingerprint(unknown.blob()) || d.String() != "deny bind key="+d.Key+" reason=host-unknown" {
@@ -299,8 +306,8 @@ func TestBindChain(t *testing.T) {
 func TestBindLimit(t *testing.T) {
 	h, other := newHost(t), newHost(t)
 	al := NewAllowlist()
-	al.Add("u", "h.example.com", [][]byte{h.blob(), other.blob()})
-	c := NewConn(al)
+	al.Add(Host{User: "u", Name: "h.example.com", Keys: [][]byte{h.blob(), other.blob()}})
+	c := NewConn(al, testNow)
 	for i := range maxBinds {
 		want(t, "fill", c.Decide(bindMsg(t, h, sid(byte(i)), true)), PassBind, "")
 	}
@@ -327,8 +334,8 @@ func newSignSetup(t *testing.T, key []byte) signSetup {
 	t.Helper()
 	h := newHost(t)
 	al := NewAllowlist()
-	al.Add("deploy", "h.example.com", [][]byte{h.blob()})
-	c := NewConn(al)
+	al.Add(Host{User: "deploy", Name: "h.example.com", Keys: [][]byte{h.blob()}})
+	c := NewConn(al, testNow)
 	s := sid(7)
 	want(t, "setup bind", c.Decide(bindMsg(t, h, s, false)), PassBind, "")
 	return signSetup{c: c, host: h, sid: s, key: key}
@@ -406,8 +413,8 @@ func TestSign(t *testing.T) {
 func TestSignNoBind(t *testing.T) {
 	key := signer(t, "ed25519").PublicKey().Marshal()
 	al := NewAllowlist()
-	al.Add("deploy", "h.example.com", [][]byte{newHost(t).blob()})
-	c := NewConn(al)
+	al.Add(Host{User: "deploy", Name: "h.example.com", Keys: [][]byte{newHost(t).blob()}})
+	c := NewConn(al, testNow)
 	d := c.Decide(signMsg(key, userauthData(sid(1), "deploy", ssh.KeyAlgoED25519, key)))
 	want(t, "no bind", d, Deny, ReasonNoBind)
 	if d.String() != "deny sign key="+fingerprint(key)+" reason=no-bind" {
@@ -421,14 +428,14 @@ func TestForwarding(t *testing.T) {
 	a, b, target, unknown := newHost(t), newHost(t), newHost(t), newHost(t)
 	key := signer(t, "ed25519").PublicKey().Marshal()
 	al := NewAllowlist()
-	al.Add("deploy", "a.example.com", [][]byte{a.blob()})
-	al.Add("jump", "b.example.com", [][]byte{b.blob()})
-	al.Add("deploy", "target.example.com", [][]byte{target.blob()})
+	al.Add(Host{User: "deploy", Name: "a.example.com", Keys: [][]byte{a.blob()}})
+	al.Add(Host{User: "jump", Name: "b.example.com", Keys: [][]byte{b.blob()}})
+	al.Add(Host{User: "deploy", Name: "target.example.com", Keys: [][]byte{target.blob()}})
 	data := func(s []byte, user string) []byte {
 		return signMsg(key, userauthData(s, user, ssh.KeyAlgoED25519, key))
 	}
 
-	c := NewConn(al)
+	c := NewConn(al, testNow)
 	want(t, "fwd a", c.Decide(bindMsg(t, a, sid(1), true)), PassBind, "")
 	// A remote client that sends no bind: the last bind is the forwarding
 	// bind.
@@ -462,9 +469,9 @@ func TestAllowlistSharedKey(t *testing.T) {
 	h := newHost(t)
 	key := signer(t, "ed25519").PublicKey().Marshal()
 	al := NewAllowlist()
-	al.Add("deploy", "first.example.com", [][]byte{h.blob()})
-	al.Add("git", "second.example.com", [][]byte{h.blob()})
-	c := NewConn(al)
+	al.Add(Host{User: "deploy", Name: "first.example.com", Keys: [][]byte{h.blob()}})
+	al.Add(Host{User: "git", Name: "second.example.com", Keys: [][]byte{h.blob()}})
+	c := NewConn(al, testNow)
 	d := c.Decide(bindMsg(t, h, sid(1), false))
 	if d.Host != "first.example.com" {
 		t.Errorf("host %q", d.Host)
@@ -552,20 +559,20 @@ func TestBindHostCert(t *testing.T) {
 	rsaHost := hostKey{s: signer(t, "rsa"), algo: ssh.KeyAlgoRSASHA512}
 	ecHost := hostKey{s: signer(t, "p256"), algo: ssh.KeyAlgoECDSA256}
 	al := NewAllowlist()
-	al.Add("u", "h.example.com", [][]byte{h.blob(), rsaHost.blob(), ecHost.blob()})
+	al.Add(Host{User: "u", Name: "h.example.com", Keys: [][]byte{h.blob(), rsaHost.blob(), ecHost.blob()}})
 
 	// A certificate for an allowed key passes, as the plain key.
-	c := NewConn(al)
+	c := NewConn(al, testNow)
 	d := c.Decide(certBindMsg(t, h, sid(1), true))
 	want(t, "cert allowed", d, PassBind, "")
 	if d.String() != "allow bind h.example.com fwd=yes key="+fingerprint(h.blob()) {
 		t.Errorf("cert allowed: %q", d.String())
 	}
-	want(t, "cert rsa", NewConn(al).Decide(certBindMsg(t, rsaHost, sid(1), false)), PassBind, "")
-	want(t, "cert ecdsa", NewConn(al).Decide(certBindMsg(t, ecHost, sid(1), false)), PassBind, "")
+	want(t, "cert rsa", NewConn(al, testNow).Decide(certBindMsg(t, rsaHost, sid(1), false)), PassBind, "")
+	want(t, "cert ecdsa", NewConn(al, testNow).Decide(certBindMsg(t, ecHost, sid(1), false)), PassBind, "")
 
 	// A certificate for an unknown key is denied, whatever it says.
-	d = NewConn(al).Decide(certBindMsg(t, unknown, sid(1), false))
+	d = NewConn(al, testNow).Decide(certBindMsg(t, unknown, sid(1), false))
 	want(t, "cert unknown", d, Deny, ReasonHostUnknown)
 	if d.Key != fingerprint(unknown.blob()) {
 		t.Errorf("cert unknown: key %s", d.Key)
@@ -573,12 +580,12 @@ func TestBindHostCert(t *testing.T) {
 
 	// The signature must be by the key in the certificate.
 	cb := certBlob(t, h)
-	want(t, "cert other sig", NewConn(al).Decide(msg(msgExtension, extSessionBind, cb, sid(1), unknown.sig(t, sid(1)), false)), Deny, ReasonBindSignature)
+	want(t, "cert other sig", NewConn(al, testNow).Decide(msg(msgExtension, extSessionBind, cb, sid(1), unknown.sig(t, sid(1)), false)), Deny, ReasonBindSignature)
 	// A certificate around an unknown key with a signature by an allowed
 	// key does not verify either.
-	want(t, "cert swap", NewConn(al).Decide(msg(msgExtension, extSessionBind, certBlob(t, unknown), sid(1), h.sig(t, sid(1)), false)), Deny, ReasonBindSignature)
+	want(t, "cert swap", NewConn(al, testNow).Decide(msg(msgExtension, extSessionBind, certBlob(t, unknown), sid(1), h.sig(t, sid(1)), false)), Deny, ReasonBindSignature)
 	// A cut certificate does not parse.
-	want(t, "cert cut", NewConn(al).Decide(msg(msgExtension, extSessionBind, cb[:len(cb)-10], sid(1), h.sig(t, sid(1)), false)), Deny, ReasonParse)
+	want(t, "cert cut", NewConn(al, testNow).Decide(msg(msgExtension, extSessionBind, cb[:len(cb)-10], sid(1), h.sig(t, sid(1)), false)), Deny, ReasonParse)
 
 	// The certificate and the plain key are the same host key for the
 	// equal bind and conflict checks.
@@ -595,7 +602,7 @@ func TestSignHostCert(t *testing.T) {
 	algo := ssh.KeyAlgoED25519
 	h := newHost(t)
 	al := NewAllowlist()
-	al.Add("deploy", "h.example.com", [][]byte{h.blob()})
+	al.Add(Host{User: "deploy", Name: "h.example.com", Keys: [][]byte{h.blob()}})
 	s := sid(7)
 	hostbound := func(hk []byte) []byte {
 		return signMsg(key, msg(s, msgUserauthRequest, "deploy", serviceConnection, methodHostbound, true, algo, key, hk))
@@ -606,7 +613,7 @@ func TestSignHostCert(t *testing.T) {
 		"cert bind":  certBindMsg,
 		"plain bind": bindMsg,
 	} {
-		c := NewConn(al)
+		c := NewConn(al, testNow)
 		want(t, name+" setup", c.Decide(bindFn(t, h, s, false)), PassBind, "")
 		for sub, tc := range map[string]struct {
 			msg    []byte
@@ -632,7 +639,7 @@ func TestSignHostCert(t *testing.T) {
 func TestBindHostCertFieldsIgnored(t *testing.T) {
 	h := newHost(t)
 	al := NewAllowlist()
-	al.Add("u", "h.example.com", [][]byte{h.blob()})
+	al.Add(Host{User: "u", Name: "h.example.com", Keys: [][]byte{h.blob()}})
 	cert := &ssh.Certificate{
 		Key:             h.s.PublicKey(),
 		CertType:        ssh.UserCert,
@@ -647,7 +654,7 @@ func TestBindHostCertFieldsIgnored(t *testing.T) {
 	}
 	cert.Signature.Blob[0] ^= 0xff
 	m := msg(msgExtension, extSessionBind, cert.Marshal(), sid(1), h.sig(t, sid(1)), false)
-	want(t, "fields ignored", NewConn(al).Decide(m), PassBind, "")
+	want(t, "fields ignored", NewConn(al, testNow).Decide(m), PassBind, "")
 }
 
 // Plain host keys are compared as exact blobs. An RSA key with extra
@@ -656,7 +663,7 @@ func TestBindHostCertFieldsIgnored(t *testing.T) {
 func TestBindPlainKeyExactBlob(t *testing.T) {
 	h := hostKey{s: signer(t, "rsa"), algo: ssh.KeyAlgoRSASHA512}
 	al := NewAllowlist()
-	al.Add("u", "h.example.com", [][]byte{h.blob()})
+	al.Add(Host{User: "u", Name: "h.example.com", Keys: [][]byte{h.blob()}})
 	pub := h.s.PublicKey().(ssh.CryptoPublicKey).CryptoPublicKey().(*rsa.PublicKey)
 	e := big.NewInt(int64(pub.E)).Bytes()
 	padded := msg(ssh.KeyAlgoRSA, append([]byte{0, 0}, e...), append([]byte{0, 0}, pub.N.Bytes()...))
@@ -664,5 +671,5 @@ func TestBindPlainKeyExactBlob(t *testing.T) {
 		t.Fatalf("padded key does not parse: %v", err)
 	}
 	m := msg(msgExtension, extSessionBind, padded, sid(1), h.sig(t, sid(1)), false)
-	want(t, "padded", NewConn(al).Decide(m), Deny, ReasonHostUnknown)
+	want(t, "padded", NewConn(al, testNow).Decide(m), Deny, ReasonHostUnknown)
 }
