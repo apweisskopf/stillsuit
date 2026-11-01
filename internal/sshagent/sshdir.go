@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/crypto/ssh"
 
 	"stillsuit/internal/session"
+	"stillsuit/internal/sshagent/rules"
 )
 
 // Paths in the container. ssh finds ~/.ssh through the passwd entry,
@@ -53,7 +53,7 @@ func WriteDir(s *session.Session, hosts []HostKeys, revoked []ssh.PublicKey) (se
 		}
 	}
 	for _, hk := range hosts {
-		name := strings.ToLower(KnownHostsName(hk.Host))
+		name := rules.LowerASCII(KnownHostsName(hk.Host))
 		for _, k := range hk.Keys {
 			add(name, k)
 		}

@@ -32,13 +32,14 @@ func (c *Conn) bind(r *reader) Decision {
 		return d
 	}
 	d.Fwd = fwd
-	key, plain, ok := plainHostKey(hostKey)
+	key, plain, cert, ok := parseHostKey(hostKey)
 	if !ok {
 		d.Reason = ReasonParse
 		return d
 	}
 	// From here on the host key is the plain key, also for a
-	// certificate.
+	// certificate. certBlob is the certificate as sent.
+	certBlob := hostKey
 	hostKey = plain
 	d.Key = fingerprint(hostKey)
 	sr := newReader(sigBlob)
@@ -55,13 +56,21 @@ func (c *Conn) bind(r *reader) Decision {
 		return d
 	}
 
-	// 3. The host key is allowed.
-	ak := c.allow.keys[string(hostKey)]
-	if ak == nil {
+	// 3. The host key belongs to an allowed host, through the plain key
+	// or for a certificate also through a CA key.
+	nb := bind{keyHosts: c.allow.keyHosts(hostKey)}
+	if cert != nil {
+		if r, check := c.certHosts(&nb, cert, certBlob); r != "" {
+			d.Reason, d.Check = r, check
+			return d
+		}
+	}
+	if len(nb.keyHosts) == 0 && len(nb.caHosts) == 0 {
 		d.Reason = ReasonHostUnknown
 		return d
 	}
-	d.Host = ak.name
+	nb.host = c.allow.firstName(nb.keyHosts, nb.caHosts)
+	d.Host = nb.host
 
 	// 4. No earlier bind is for login, also not an equal one.
 	for _, b := range c.binds {
@@ -71,9 +80,11 @@ func (c *Conn) bind(r *reader) Decision {
 		}
 	}
 
-	// 5. An equal bind changes nothing and is not passed on.
+	// 5. An equal bind changes nothing and is not passed on. The hosts
+	// of the earlier bind stay, so the line shows them.
 	for _, b := range c.binds {
 		if bytes.Equal(b.sessionID, sessionID) && bytes.Equal(b.hostKey, hostKey) {
+			d.Host, d.CA = b.host, b.ca
 			d.Action = Success
 			return d
 		}
@@ -93,14 +104,49 @@ func (c *Conn) bind(r *reader) Decision {
 		return d
 	}
 
-	c.binds = append(c.binds, bind{
-		hostKey:   bytes.Clone(hostKey),
-		sessionID: bytes.Clone(sessionID),
-		fwd:       fwd,
-		host:      ak.name,
-	})
+	nb.hostKey = bytes.Clone(hostKey)
+	nb.sessionID = bytes.Clone(sessionID)
+	nb.fwd = fwd
+	c.binds = append(c.binds, nb)
+	d.CA = nb.ca
 	d.Action = PassBind
 	return d
+}
+
+// certHosts sets the CA hosts of b for a host certificate. It returns
+// ReasonCertRevoked for a revoked certificate. It returns
+// ReasonCertInvalid when b has no key host and no CA host, but an
+// allowed host has the CA key. The check is then the first failed check
+// for the first such host in config order.
+func (c *Conn) certHosts(b *bind, cert *ssh.Certificate, blob []byte) (Reason, Check) {
+	ca := cert.SignatureKey.Marshal()
+	if c.allow.revoked[string(cert.Key.Marshal())] || c.allow.revoked[string(ca)] {
+		return ReasonCertRevoked, ""
+	}
+	var cc *certCheck
+	var first Check
+	for _, h := range c.allow.hosts {
+		if !h.cas[string(ca)] {
+			continue
+		}
+		if cc == nil {
+			v := checkCert(cert, blob, c.now())
+			cc = &v
+		}
+		check := cc.forHost(h.host)
+		if check == "" {
+			b.caHosts = append(b.caHosts, h)
+		} else if first == "" {
+			first = check
+		}
+	}
+	if len(b.caHosts) > 0 {
+		b.ca = fingerprint(ca)
+	}
+	if len(b.keyHosts) == 0 && len(b.caHosts) == 0 && first != "" {
+		return ReasonCertInvalid, first
+	}
+	return "", ""
 }
 
 // sign checks a sign request. b is the payload after the type byte.
@@ -148,38 +194,68 @@ func (c *Conn) sign(b []byte) Decision {
 		return d
 	}
 	if u.method == methodHostbound {
-		_, hk, ok := plainHostKey(u.hostKey)
+		_, hk, _, ok := parseHostKey(u.hostKey)
 		if !ok || !bytes.Equal(hk, last.hostKey) {
 			d.Reason = ReasonSessionMatch
 			return d
 		}
 	}
-	if !c.allow.keys[string(last.hostKey)].users[u.user] {
-		d.Reason = ReasonUserNotAllowed
+	if r, missing := last.userCheck(u.user); r != "" {
+		d.Reason, d.Missing = r, missing
 		return d
 	}
 	d.Action = Pass
 	return d
 }
 
-// plainHostKey parses a host key blob and returns the key and its blob.
-// A plain key keeps its exact blob. For a host certificate it returns the
-// key inside it and the blob of that key. No field of the certificate is
-// checked. It grants nothing, the plain key must be allowed on its own.
-func plainHostKey(blob []byte) (ssh.PublicKey, []byte, bool) {
+// userCheck says whether user may log in on the hosts of b. The user
+// must be allowed on one key host, or on every CA host. When the user is
+// allowed on some CA hosts but not on all, it returns
+// ReasonUserNotOnAll and the CA hosts where the user is missing.
+func (b *bind) userCheck(user string) (Reason, []string) {
+	for _, h := range b.keyHosts {
+		if h.users[user] {
+			return "", nil
+		}
+	}
+	var missing []string
+	for _, h := range b.caHosts {
+		if !h.users[user] {
+			missing = append(missing, h.name)
+		}
+	}
+	switch {
+	case len(b.caHosts) > 0 && len(missing) == 0:
+		return "", nil
+	case len(missing) < len(b.caHosts):
+		return ReasonUserNotOnAll, missing
+	}
+	return ReasonUserNotAllowed, nil
+}
+
+// parseHostKey parses a host key blob and returns the plain key and its
+// blob. A plain key keeps its exact blob. For a host certificate it
+// returns the key inside it and the blob of that key, and the
+// certificate. No field of the certificate is checked here. A
+// certificate with more than 256 principals does not parse, like in
+// OpenSSH.
+func parseHostKey(blob []byte) (ssh.PublicKey, []byte, *ssh.Certificate, bool) {
 	key, err := ssh.ParsePublicKey(blob)
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	cert, ok := key.(*ssh.Certificate)
 	if !ok {
-		return key, blob, true
+		return key, blob, nil, true
+	}
+	if len(cert.ValidPrincipals) > maxPrincipals {
+		return nil, nil, nil, false
 	}
 	key = cert.Key
 	if _, nested := key.(*ssh.Certificate); nested {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	return key, key.Marshal(), true
+	return key, key.Marshal(), cert, true
 }
 
 // userauth is the data of a publickey user auth request.

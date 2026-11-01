@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"stillsuit/internal/config"
+	"stillsuit/internal/sshagent/rules"
 )
 
 // HostKeys are the usable keys of one allowed host.
@@ -153,7 +154,7 @@ func matchName(n, name string) bool {
 	if strings.ContainsAny(n, "*?!") {
 		return false
 	}
-	return lowerASCII(n) == lowerASCII(name)
+	return rules.LowerASCII(n) == rules.LowerASCII(name)
 }
 
 // matchesPatterns matches the names of an @cert-authority line against a
@@ -169,16 +170,16 @@ func matchesPatterns(names []string, name string) bool {
 		match, _ := matchHashed(names[0], name)
 		return match
 	}
-	name = lowerASCII(name)
+	name = rules.LowerASCII(name)
 	found := false
 	for _, n := range names {
 		if p, neg := strings.CutPrefix(n, "!"); neg {
-			if matchPattern(lowerASCII(p), name) {
+			if rules.MatchPattern(rules.LowerASCII(p), name) {
 				return false
 			}
 			continue
 		}
-		found = found || matchPattern(lowerASCII(n), name)
+		found = found || rules.MatchPattern(rules.LowerASCII(n), name)
 	}
 	return found
 }
@@ -201,47 +202,6 @@ func matchHashed(n, name string) (match, ok bool) {
 		return false, true
 	}
 	mac := hmac.New(sha1.New, salt)
-	mac.Write([]byte(lowerASCII(name)))
+	mac.Write([]byte(rules.LowerASCII(name)))
 	return hmac.Equal(mac.Sum(nil), hash), true
-}
-
-// lowerASCII lowers the ASCII letters of s and keeps all other bytes, like
-// OpenSSH does.
-func lowerASCII(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if 'A' <= c && c <= 'Z' {
-			b[i] = c + 'a' - 'A'
-		}
-	}
-	return string(b)
-}
-
-// matchPattern matches s against the whole of pattern p. "*" matches any
-// run of characters, "?" matches one character. Everything else matches
-// only itself, byte by byte.
-func matchPattern(p, s string) bool {
-	// star is the position in p after the last "*", and from the position
-	// in s it was tried at. On a mismatch the "*" takes one more byte.
-	star, from := -1, 0
-	i, j := 0, 0
-	for j < len(s) {
-		switch {
-		case i < len(p) && p[i] == '*':
-			i++
-			star, from = i, j
-		case i < len(p) && (p[i] == '?' || p[i] == s[j]):
-			i++
-			j++
-		case star >= 0:
-			from++
-			i, j = star, from
-		default:
-			return false
-		}
-	}
-	for i < len(p) && p[i] == '*' {
-		i++
-	}
-	return i == len(p)
 }

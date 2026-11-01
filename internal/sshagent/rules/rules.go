@@ -10,8 +10,10 @@ package rules
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -97,6 +99,8 @@ const (
 	ReasonParse          Reason = "parse"
 	ReasonBindSignature  Reason = "bind-signature"
 	ReasonHostUnknown    Reason = "host-unknown"
+	ReasonCertRevoked    Reason = "cert-revoked"
+	ReasonCertInvalid    Reason = "cert-invalid"
 	ReasonBindLimit      Reason = "bind-limit"
 	ReasonBindAfterLogin Reason = "bind-after-login"
 	ReasonBindConflict   Reason = "bind-conflict"
@@ -105,6 +109,7 @@ const (
 	ReasonNotUserauth    Reason = "not-userauth"
 	ReasonSessionMatch   Reason = "session-mismatch"
 	ReasonUserNotAllowed Reason = "user-not-allowed"
+	ReasonUserNotOnAll   Reason = "user-not-on-all-hosts"
 )
 
 // Decision is the result of Decide. The fields after Action are for the
@@ -115,9 +120,9 @@ type Decision struct {
 	Reason Reason
 	// Kind names the message, like "sign" or "add-identity".
 	Kind string
-	// Host is the allowed name of the bound host key. For a bind it is
-	// empty when the key is not allowed. For a sign it is the host of the
-	// last bind.
+	// Host is the first allowed host, in config order, that the bound
+	// host key belongs to. For a bind it is empty when the key is not
+	// allowed. For a sign it is the host of the last bind.
 	Host string
 	// User is the user in the sign data. HasUser is false when the data
 	// was not read that far.
@@ -128,40 +133,125 @@ type Decision struct {
 	// Key is the SHA256 fingerprint of the host key of a bind or of the
 	// key of a sign request. Empty when the message did not get that far.
 	Key string
+	// CA is the SHA256 fingerprint of the CA key of a bind accepted
+	// through that CA.
+	CA string
 	// Via are the forwarding hops before the last bind, for a sign.
 	Via []string
+	// Check is the first failed host certificate check, for
+	// ReasonCertInvalid.
+	Check Check
+	// Missing are the CA hosts where the user is not allowed, in config
+	// order, for ReasonUserNotOnAll.
+	Missing []string
 }
 
-// Allowlist maps host key blobs to the allowed host. Build it before the
-// first Conn and do not change it after.
+// Allowlist holds the allowed hosts in config order, with their keys,
+// CA keys and users, and the revoked keys. Build it before the first Conn
+// and do not change it after.
 type Allowlist struct {
-	keys map[string]*allowedKey
+	hosts   []*allowedHost
+	revoked map[string]bool
 }
 
-type allowedKey struct {
-	// name is the first host name added for the key.
-	name  string
+// allowedHost is one allowed name form with all users allowed on it.
+type allowedHost struct {
+	// name is the name form as first added. It names the host in the
+	// log.
+	name string
+	// host is the host name in lowercase, for principals.
+	host  string
 	users map[string]bool
+	keys  map[string]bool
+	cas   map[string]bool
+}
+
+// Host is an allowed user@host pair for Add.
+type Host struct {
+	User string
+	// Name is the name form, "host" or "[host]:port".
+	Name string
+	// Host is the host name without port. Host certificate principals
+	// are matched against it.
+	Host string
+	// Keys are the host key blobs. CAKeys are the blobs of the CA keys
+	// from @cert-authority lines, as Marshal returns them.
+	Keys   [][]byte
+	CAKeys [][]byte
 }
 
 // NewAllowlist returns an empty Allowlist. It allows nothing.
 func NewAllowlist() *Allowlist {
-	return &Allowlist{keys: map[string]*allowedKey{}}
+	return &Allowlist{revoked: map[string]bool{}}
 }
 
-// Add allows user on host, known by the given host key blobs. Call it in
-// config order, the first host added for a key names it in the log. A key
-// shared by two hosts counts as one host: a user allowed for one is
-// allowed for both.
-func (a *Allowlist) Add(user, host string, keys [][]byte) {
-	for _, k := range keys {
-		ak := a.keys[string(k)]
-		if ak == nil {
-			ak = &allowedKey{name: host, users: map[string]bool{}}
-			a.keys[string(k)] = ak
+// Add allows h.User on h.Name. Call it in config order, the log names a
+// bind by the first host added that it belongs to. Entries with the same
+// name form, compared without case, are one host. Two hosts with the same
+// host key also count as one host: a user allowed for one is allowed for
+// both.
+func (a *Allowlist) Add(h Host) {
+	var ah *allowedHost
+	for _, x := range a.hosts {
+		if LowerASCII(x.name) == LowerASCII(h.Name) {
+			ah = x
+			break
 		}
-		ak.users[user] = true
 	}
+	if ah == nil {
+		ah = &allowedHost{
+			name:  h.Name,
+			host:  LowerASCII(h.Host),
+			users: map[string]bool{},
+			keys:  map[string]bool{},
+			cas:   map[string]bool{},
+		}
+		a.hosts = append(a.hosts, ah)
+	}
+	ah.users[h.User] = true
+	for _, k := range h.Keys {
+		ah.keys[string(k)] = true
+	}
+	for _, k := range h.CAKeys {
+		ah.cas[string(k)] = true
+	}
+}
+
+// Revoke adds keys from @revoked lines, as Marshal returns them. A
+// revoked key is neither a host key nor a CA key of any host. A host
+// certificate whose plain key or CA key is revoked is denied.
+func (a *Allowlist) Revoke(keys [][]byte) {
+	for _, k := range keys {
+		a.revoked[string(k)] = true
+	}
+}
+
+// keyHosts returns the hosts that have the plain host key blob, in
+// config order.
+func (a *Allowlist) keyHosts(blob []byte) []*allowedHost {
+	if a.revoked[string(blob)] {
+		return nil
+	}
+	var hs []*allowedHost
+	for _, h := range a.hosts {
+		if h.keys[string(blob)] {
+			hs = append(hs, h)
+		}
+	}
+	return hs
+}
+
+// firstName returns the name of the first host in config order that is
+// in one of the lists.
+func (a *Allowlist) firstName(lists ...[]*allowedHost) string {
+	for _, h := range a.hosts {
+		for _, l := range lists {
+			if slices.Contains(l, h) {
+				return h.name
+			}
+		}
+	}
+	return ""
 }
 
 // Conn is the state of one client connection. It is not safe for
@@ -169,6 +259,7 @@ func (a *Allowlist) Add(user, host string, keys [][]byte) {
 // connection anyway.
 type Conn struct {
 	allow *Allowlist
+	now   func() time.Time
 	binds []bind
 }
 
@@ -178,13 +269,21 @@ type bind struct {
 	hostKey   []byte
 	sessionID []byte
 	fwd       bool
-	// host is the allowed name of hostKey.
+	// host names the bind in the log, see Decision.Host.
 	host string
+	// ca is the fingerprint of the CA key when caHosts is not empty.
+	ca string
+	// keyHosts have the plain host key. caHosts are the hosts a host
+	// certificate is valid for through their CA key. A host can be in
+	// both. Both are in config order.
+	keyHosts []*allowedHost
+	caHosts  []*allowedHost
 }
 
-// NewConn returns the state for a new client connection.
-func NewConn(a *Allowlist) *Conn {
-	return &Conn{allow: a}
+// NewConn returns the state for a new client connection. now is the host
+// clock, read when a bind with a host certificate arrives.
+func NewConn(a *Allowlist, now func() time.Time) *Conn {
+	return &Conn{allow: a, now: now}
 }
 
 // Decide decides on one agent message: the type byte and the payload,
@@ -241,11 +340,20 @@ func (d Decision) String() string {
 	if d.Key != "" {
 		b.WriteString(" key=" + d.Key)
 	}
+	if d.CA != "" {
+		b.WriteString(" ca=" + d.CA)
+	}
 	if len(d.Via) > 0 {
 		b.WriteString(" via=" + strings.Join(d.Via, ","))
 	}
 	if d.Reason != "" {
 		b.WriteString(" reason=" + string(d.Reason))
+	}
+	if d.Check != "" {
+		b.WriteString(" check=" + string(d.Check))
+	}
+	if len(d.Missing) > 0 {
+		b.WriteString(" missing=" + strings.Join(d.Missing, ","))
 	}
 	return b.String()
 }

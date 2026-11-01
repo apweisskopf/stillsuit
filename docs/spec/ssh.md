@@ -186,7 +186,7 @@ A revoked certificate is always denied with `cert-revoked`, even when its plain 
 A certificate is valid for an allowed host when all of these hold. They are checked in this order. The name in brackets is the `check` shown in the log.
 
 1. It is a host certificate, not a user certificate (`type`).
-2. The CA signature algorithm is one of `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `rsa-sha2-512` or `rsa-sha2-256` (`ca-algorithm`). This is the OpenSSH default for `CASignatureAlgorithms` without `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` and `ssh-mldsa44-ed25519`. x/crypto supports neither, so the filter denies both. `ssh-rsa` with SHA-1 is not in the default.
+2. The CA signature algorithm is one of `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `rsa-sha2-512` or `rsa-sha2-256` (`ca-algorithm`). This is the OpenSSH default for `CASignatureAlgorithms` without `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` and `ssh-mldsa44-ed25519`. x/crypto supports neither, so the filter denies both. A real signature of either kind already fails to parse, see the table below. `ssh-rsa` with SHA-1 is not in the default.
 3. An RSA CA key has at least 1024 bits (`ca-key`), like OpenSSH.
 4. The CA signature verifies with the CA key (`ca-signature`). For a security key CA the user presence flag is not required, like OpenSSH.
 5. The host clock at bind time is at or after valid after (`not-yet-valid`) and before valid before (`expired`). A valid before with all bits set means forever. Any other valid before of 2^63 or more counts as expired.
@@ -237,6 +237,7 @@ The filter follows OpenSSH where the Go library `golang.org/x/crypto/ssh` differ
 | certificate that parses but fails a check or has no matching CA | falls back to the plain key | denied | OpenSSH |
 | CA signature with `ssh-rsa` (SHA-1) | denied by default | accepted | OpenSSH |
 | CA signature with `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` or `ssh-mldsa44-ed25519` | accepted by default | not supported | denied |
+| certificate with such a CA signature or CA key | falls back to the plain key | the certificate does not parse | denied with `parse`, no plain key fallback |
 | RSA CA key under 1024 bits | denied | denied, Go `crypto/rsa` refuses the key | both |
 | more than 256 principals | denied | accepted | OpenSSH |
 | wildcard principals | patterns | exact match | OpenSSH |

@@ -130,7 +130,7 @@ func allowlist(hosts []HostKeys) (*rules.Allowlist, []string) {
 		for i, k := range hk.Keys {
 			blobs[i] = k.Marshal()
 		}
-		a.Add(hk.Host.User, name, blobs)
+		a.Add(rules.Host{User: hk.Host.User, Name: name, Host: hk.Host.Host, Keys: blobs})
 		if l := strings.ToLower(name); !seen[l] {
 			seen[l] = true
 			lines = append(lines, fmt.Sprintf("host %s keys=%d", name, len(hk.Keys)))
@@ -277,7 +277,7 @@ func (f *Filter) auth(c net.Conn) bool {
 // relay reads requests from the client c until it closes, decides on each
 // and answers it, with the help of the host agent a for allowed ones.
 func (f *Filter) relay(c, a net.Conn) {
-	rc := rules.NewConn(f.allow)
+	rc := rules.NewConn(f.allow, time.Now)
 	for {
 		msg, err := readMsg(c)
 		if err != nil {

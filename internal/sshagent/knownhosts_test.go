@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -312,7 +313,7 @@ func TestRevokedKeyBlocksCert(t *testing.T) {
 	}
 	a, _ := allowlist(got)
 	m := append([]byte{27}, wire("session-bind@openssh.com", cert.Marshal(), sid, ssh.Marshal(sig), false)...)
-	if d := rules.NewConn(a).Decide(m); d.Action != rules.Deny || d.Reason != rules.ReasonHostUnknown {
+	if d := rules.NewConn(a, time.Now).Decide(m); d.Action != rules.Deny || d.Reason != rules.ReasonHostUnknown {
 		t.Errorf("cert around revoked key: %s", d)
 	}
 }
@@ -325,44 +326,6 @@ func hostCert(t *testing.T, k ssh.PublicKey) *ssh.Certificate {
 		t.Fatal(err)
 	}
 	return cert
-}
-
-func TestMatchPattern(t *testing.T) {
-	tests := []struct {
-		p, s string
-		want bool
-	}{
-		{"", "", true},
-		{"", "a", false},
-		{"*", "", true},
-		{"*", "h.example.com", true},
-		{"*", "[h.example.com]:2222", true},
-		{"h.example.com", "h.example.com", true},
-		{"h.example.com", "h.example.co", false},
-		{"h.example.com", "xh.example.com", false},
-		{"*.example.com", "h.example.com", true},
-		{"*.example.com", "a.b.example.com", true},
-		{"*.example.com", "example.com", false},
-		{"*.example.com", "[h.example.com]:2222", false},
-		{"[*.example.com]:2222", "[h.example.com]:2222", true},
-		{"[*.example.com]:2222", "[h.example.com]:22", false},
-		{"[*.example.com]:*", "[h.example.com]:2222", true},
-		{"h?.example.com", "h1.example.com", true},
-		{"h?.example.com", "h.example.com", false},
-		{"h?.example.com", "h12.example.com", false},
-		{"??", "ab", true},
-		{"a*b*c", "aXXbYYc", true},
-		{"a*b*c", "aXXbYY", false},
-		{"a*c", "abcbc", true},
-		{"a**", "a", true},
-		{"10.0.0.*", "10.0.0.1", true},
-		{"10.0.0.?", "10.0.0.12", false},
-	}
-	for _, tt := range tests {
-		if got := matchPattern(tt.p, tt.s); got != tt.want {
-			t.Errorf("matchPattern(%q, %q) = %v", tt.p, tt.s, got)
-		}
-	}
 }
 
 func TestLoadHostKeysCA(t *testing.T) {
