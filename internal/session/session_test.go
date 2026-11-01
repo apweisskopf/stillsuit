@@ -73,6 +73,38 @@ func TestMerge(t *testing.T) {
 	}
 }
 
+func TestMergeGitConfig(t *testing.T) {
+	a := Contribution{GitConfig: []GitConfigEntry{{Key: "a.x", Value: "1"}, {Key: "a.x", Value: "2"}}}
+	b := Contribution{GitConfig: []GitConfigEntry{{Key: "b.x", Value: "3"}}}
+	c := Contribution{GitConfig: []GitConfigEntry{{Key: "c.x", Value: "4"}}}
+	m, err := Merge(a, Contribution{}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []GitConfigEntry{{Key: "a.x", Value: "1"}, {Key: "a.x", Value: "2"}, {Key: "b.x", Value: "3"}}
+	if !reflect.DeepEqual(m.GitConfig, want) {
+		t.Errorf("git config %v, want %v", m.GitConfig, want)
+	}
+	// Merges do not share entries with each other or with their inputs.
+	n, err := Merge(a, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.GitConfig[0].Value = "changed"
+	m.GitConfig = append(m.GitConfig, GitConfigEntry{Key: "m.x"})
+	if a.GitConfig[0].Value != "1" || len(a.GitConfig) != 2 || len(b.GitConfig) != 1 {
+		t.Errorf("inputs changed: %v %v", a.GitConfig, b.GitConfig)
+	}
+	wantN := []GitConfigEntry{{Key: "a.x", Value: "1"}, {Key: "a.x", Value: "2"}, {Key: "c.x", Value: "4"}}
+	if !reflect.DeepEqual(n.GitConfig, wantN) {
+		t.Errorf("second merge %v, want %v", n.GitConfig, wantN)
+	}
+	// Without entries there are none.
+	if e, _ := Merge(Contribution{Env: map[string]string{"A": "1"}}); e.GitConfig != nil {
+		t.Errorf("git config %v from no entries", e.GitConfig)
+	}
+}
+
 func TestMergeConflicts(t *testing.T) {
 	a := Contribution{Mounts: []Mount{{Container: "/x"}}, Env: map[string]string{"A": "1"}}
 	if _, err := Merge(a, Contribution{Mounts: []Mount{{Container: "/x"}}}); err == nil {

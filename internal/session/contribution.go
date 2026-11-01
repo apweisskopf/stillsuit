@@ -17,11 +17,22 @@ type Contribution struct {
 	Env map[string]string
 	// ClaudeArgs go to claude in front of the developer's claude args.
 	ClaudeArgs []string
+	// GitConfig are git config entries for the container, in order. A key
+	// may repeat. The container package passes them through GIT_CONFIG_*
+	// after its own entries.
+	GitConfig []GitConfigEntry
 }
 
-// Merge combines contributions in order. It fails if two contributions set
-// the same env var to different values, or mount to the same container path.
-// Mounts at nested paths are allowed, for example a file inside a mounted dir.
+// GitConfigEntry is one git config key and value.
+type GitConfigEntry struct {
+	Key   string
+	Value string
+}
+
+// Merge combines contributions in order. Git config entries are appended
+// in order. It fails if two contributions set the same env var to different
+// values, or mount to the same container path. Mounts at nested paths are
+// allowed, for example a file inside a mounted dir.
 func Merge(cs ...Contribution) (Contribution, error) {
 	var out Contribution
 	paths := map[string]bool{}
@@ -43,6 +54,7 @@ func Merge(cs ...Contribution) (Contribution, error) {
 			out.Env[k] = v
 		}
 		out.ClaudeArgs = append(out.ClaudeArgs, c.ClaudeArgs...)
+		out.GitConfig = append(out.GitConfig, c.GitConfig...)
 	}
 	return out, nil
 }
