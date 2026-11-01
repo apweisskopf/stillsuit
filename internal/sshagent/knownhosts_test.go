@@ -282,7 +282,9 @@ func TestLoadHostKeysUnreadable(t *testing.T) {
 		t.Skip("root can read any file")
 	}
 	path := writeKnownHosts(t, "# x")
-	os.Chmod(path, 0)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
 	_, _, errs := LoadHostKeys(path, []config.SSHHost{host(t, "u@a.example.com"), host(t, "u@b.example.com")})
 	if len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
 		t.Fatalf("errors: %v", errs)
@@ -467,5 +469,181 @@ func TestLoadHostKeysRevoked(t *testing.T) {
 	}
 	if !sameKeys(revoked, []ssh.PublicKey{k2, ca, inCert, k1}) {
 		t.Errorf("revoked: %d keys", len(revoked))
+	}
+}
+
+func TestLoadKnownHostsSeveralFiles(t *testing.T) {
+	k1, k2, k3, ca := edKey(t), edKey(t), edKey(t), edKey(t)
+	user := writeKnownHosts(t, line("h.example.com", k1), line("h.example.com", k2))
+	// A key in several files counts once.
+	global := writeKnownHosts(t, line("h.example.com", k2), line("h.example.com", k3), line("@cert-authority *", ca))
+	global2 := writeKnownHosts(t, line("@cert-authority *.example.com", ca))
+	got, revoked, errs := LoadKnownHosts([]HostFiles{{Host: host(t, "u@h.example.com"), Paths: []string{user, global, global2}}})
+	if len(errs) != 0 || len(got) != 1 || len(revoked) != 0 {
+		t.Fatalf("got %d hosts, %d revoked, errors %v", len(got), len(revoked), errs)
+	}
+	if !sameKeys(got[0].Keys, []ssh.PublicKey{k1, k2, k3}) || !sameKeys(got[0].CAKeys, []ssh.PublicKey{ca}) {
+		t.Errorf("got %d keys, %d CA keys", len(got[0].Keys), len(got[0].CAKeys))
+	}
+}
+
+// A file read only for another entry gives no keys to this entry.
+func TestLoadKnownHostsOtherEntryFile(t *testing.T) {
+	ka, kb := edKey(t), edKey(t)
+	fa := writeKnownHosts(t, line("a.example.com", ka))
+	fb := writeKnownHosts(t, line("a.example.com", kb), line("b.example.com", kb))
+	a, b := host(t, "u@a.example.com"), host(t, "u@b.example.com")
+	got, _, errs := LoadKnownHosts([]HostFiles{{Host: a, Paths: []string{fa}}, {Host: b, Paths: []string{fb}}})
+	if len(errs) != 0 || len(got) != 2 {
+		t.Fatalf("got %d hosts, errors %v", len(got), errs)
+	}
+	if !sameKeys(got[0].Keys, []ssh.PublicKey{ka}) || !sameKeys(got[1].Keys, []ssh.PublicKey{kb}) {
+		t.Errorf("keys: %d, %d", len(got[0].Keys), len(got[1].Keys))
+	}
+	// Without its own file the entry has no key.
+	got, _, errs = LoadKnownHosts([]HostFiles{{Host: a, Paths: []string{fa}}, {Host: b, Paths: []string{fa}}})
+	if len(got) != 1 || len(errs) != 1 || !strings.Contains(errs[0].Error(), b.String()) {
+		t.Errorf("got %d hosts, errors %v", len(got), errs)
+	}
+}
+
+// The @revoked keys of every file apply to every entry.
+func TestLoadKnownHostsRevokedAcrossEntries(t *testing.T) {
+	k1, k2, ca1, ca2, inCert := edKey(t), edKey(t), edKey(t), edKey(t), edKey(t)
+	fa := writeKnownHosts(t,
+		line("a.example.com", k1),
+		line("a.example.com", k2),
+		line("a.example.com", inCert),
+		line("@cert-authority *", ca1),
+		line("@cert-authority *", ca2),
+		line("@revoked *", k2),
+	)
+	fb := writeKnownHosts(t,
+		line("b.example.com", edKey(t)),
+		line("@revoked other.example.com", k1),
+		line("@revoked *", ca1),
+		line("@revoked *", hostCert(t, inCert)),
+		line("@revoked *", k2),
+	)
+	got, revoked, errs := LoadKnownHosts([]HostFiles{
+		{Host: host(t, "u@a.example.com"), Paths: []string{fa}},
+		{Host: host(t, "u@b.example.com"), Paths: []string{fb}},
+	})
+	if len(errs) != 0 || len(got) != 2 {
+		t.Fatalf("got %d hosts, errors %v", len(got), errs)
+	}
+	if len(got[0].Keys) != 0 || !sameKeys(got[0].CAKeys, []ssh.PublicKey{ca2}) {
+		t.Errorf("got %d keys, %d CA keys", len(got[0].Keys), len(got[0].CAKeys))
+	}
+	if !sameKeys(revoked, []ssh.PublicKey{k2, k1, ca1, inCert}) {
+		t.Errorf("revoked: %d keys", len(revoked))
+	}
+}
+
+func TestLoadKnownHostsMissingFiles(t *testing.T) {
+	k := edKey(t)
+	dir := t.TempDir()
+	user := filepath.Join(dir, "known_hosts")
+	user2 := filepath.Join(dir, "known_hosts2")
+	global := writeKnownHosts(t, line("h.example.com", k))
+	global2 := filepath.Join(dir, "ssh_known_hosts2")
+	h := host(t, "u@h.example.com")
+	// A missing user file with a usable global file.
+	got, _, errs := LoadKnownHosts([]HostFiles{{Host: h, Paths: []string{user, user2, global, global2}}})
+	if len(errs) != 0 || len(got) != 1 || !sameKeys(got[0].Keys, []ssh.PublicKey{k}) {
+		t.Fatalf("got %d hosts, errors %v", len(got), errs)
+	}
+	// A usable user file with a missing global file.
+	usableUser := writeKnownHosts(t, line("h.example.com", k))
+	got, _, errs = LoadKnownHosts([]HostFiles{{Host: h, Paths: []string{usableUser, global2}}})
+	if len(errs) != 0 || len(got) != 1 || !sameKeys(got[0].Keys, []ssh.PublicKey{k}) {
+		t.Fatalf("got %d hosts, errors %v", len(got), errs)
+	}
+	// No key: the line names every file and marks the missing ones.
+	empty := writeKnownHosts(t, "# empty")
+	_, _, errs = LoadKnownHosts([]HostFiles{{Host: host(t, "deploy@build.example.com"), Paths: []string{user, user2, empty, global2}}})
+	want := "ssh host deploy@build.example.com: no usable host key or CA key in " + user + " (missing), " + user2 + " (missing), " +
+		empty + ", " + global2 + " (missing). Connect once on the host to add it"
+	if len(errs) != 1 || errs[0].Error() != want {
+		t.Errorf("errors %v, want %q", errs, want)
+	}
+}
+
+// A path named by several entries, also in another spelling, is read once.
+func TestLoadKnownHostsReadOnce(t *testing.T) {
+	k := edKey(t)
+	f := writeKnownHosts(t, line("a.example.com,b.example.com", k), line("@revoked *", edKey(t)))
+	other := filepath.Join(filepath.Dir(f), ".", "known_hosts")
+	dir := t.TempDir()
+	got, _, errs := LoadKnownHosts([]HostFiles{
+		{Host: host(t, "u@a.example.com"), Paths: []string{f, dir}},
+		{Host: host(t, "u@b.example.com"), Paths: []string{other, dir + "/"}},
+	})
+	if len(got) != 2 {
+		t.Fatalf("got %d hosts", len(got))
+	}
+	// One error for the directory, not one per entry.
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), dir) || !strings.Contains(errs[0].Error(), "not a regular file") {
+		t.Errorf("errors %v", errs)
+	}
+}
+
+func TestLoadKnownHostsNotRegular(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	ok := writeKnownHosts(t, line("b.example.com", edKey(t)))
+	got, _, errs := LoadKnownHosts([]HostFiles{
+		{Host: host(t, "u@a.example.com"), Paths: []string{dir}},
+		{Host: host(t, "u@b.example.com"), Paths: []string{link, ok}},
+	})
+	if len(got) != 1 {
+		t.Errorf("got %d hosts", len(got))
+	}
+	// File errors first, in entry order, then the entry without a key.
+	if len(errs) != 3 || !strings.Contains(errs[0].Error(), dir+": not a regular file") ||
+		!strings.Contains(errs[1].Error(), link+": not a regular file") || !strings.Contains(errs[2].Error(), "ssh host u@a.example.com") {
+		t.Errorf("errors %v", errs)
+	}
+}
+
+func TestLoadKnownHostsDevNull(t *testing.T) {
+	if _, err := os.Stat("/dev/null"); err != nil {
+		t.Skip("no /dev/null")
+	}
+	link := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.Symlink("/dev/null", link); err != nil {
+		t.Fatal(err)
+	}
+	k := edKey(t)
+	f := writeKnownHosts(t, line("h.example.com", k))
+	got, _, errs := LoadKnownHosts([]HostFiles{{Host: host(t, "u@h.example.com"), Paths: []string{"/dev/null", link, f}}})
+	if len(errs) != 0 || len(got) != 1 || !sameKeys(got[0].Keys, []ssh.PublicKey{k}) {
+		t.Fatalf("got %d hosts, errors %v", len(got), errs)
+	}
+	// /dev/null reads as empty and is not missing.
+	_, _, errs = LoadKnownHosts([]HostFiles{{Host: host(t, "u@h.example.com"), Paths: []string{"/dev/null"}}})
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "in /dev/null. Connect") {
+		t.Errorf("errors %v", errs)
+	}
+}
+
+func TestLoadKnownHostsUnreadable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read any file")
+	}
+	path := writeKnownHosts(t, "# x")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	ok := writeKnownHosts(t, line("a.example.com", edKey(t)), line("b.example.com", edKey(t)))
+	got, _, errs := LoadKnownHosts([]HostFiles{
+		{Host: host(t, "u@a.example.com"), Paths: []string{path, ok}},
+		{Host: host(t, "u@b.example.com"), Paths: []string{ok, path}},
+	})
+	if len(got) != 2 || len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
+		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
 }
