@@ -64,7 +64,7 @@ See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
 ### An SSH login
 
-The private key stays in the host agent. The filter knows the target by its host key, or by the CA key that signed its host certificate. Both come from the host `~/.ssh/known_hosts` at start.
+The private key stays in the host agent. The filter knows the target by its host key, or by the CA key that signed its host certificate. Both come at start from the known_hosts files that `ssh -G` resolves on the host for each allowed entry.
 
 ```
 container                       agent filter (host)              host ssh-agent
@@ -180,7 +180,7 @@ GitHub token (memory only)              project dir (rw)
 CA private key                          proxy URL and password (env)
 SSO session, gh login data              AWS role credentials (ro mount)
 SSH private keys (host ssh-agent)       agent filter address and password (env)
-host ~/.ssh                             ssh config, known_hosts with keys and CA keys of allowed hosts and all @revoked keys (ro mounts)
+host ssh config and known_hosts files   ssh config, known_hosts with keys and CA keys of allowed hosts and all @revoked keys (ro mounts)
 host Claude config, other projects      Claude token (env)
 GitHub proxy and its rules              stillsuit CA cert (public)
 SSH agent filter and its allowlist
@@ -202,7 +202,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | Package | Component |
 | --- | --- |
 | `cmd/stillsuit` | entry point and argument parsing |
-| `internal/app` | start and stop order, preflight, project and added dir guard |
+| `internal/app` | start and stop order, preflight, project and added dir guard, finding the known_hosts files with `ssh -G` |
 | `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) |
 | `internal/session` | session dir, lock, log, sweep, shared types |
 | `internal/ghproxy` | GitHub proxy |

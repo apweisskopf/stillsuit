@@ -55,7 +55,7 @@ Known quirks:
 
 ## SSH
 
-The keys stay in the host ssh-agent. The container gets a filtered agent that signs logins for the configured `user@host` pairs only. The host is known by its host key from the host `~/.ssh/known_hosts`. See [ssh.md](ssh.md).
+The keys stay in the host ssh-agent. The container gets a filtered agent that signs logins for the configured `user@host` pairs only. The host is known by its host key from the known_hosts files that ssh uses on the host. See [ssh.md](ssh.md).
 
 - No key is created, copied or added.
 - The agent can list the public keys and their comments. It cannot read a private key.
