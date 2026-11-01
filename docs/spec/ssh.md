@@ -40,8 +40,11 @@ The name form is `host` for port 22 or no port, and `[host]:port` for any other 
 
 Plain lines:
 
-- A line counts when one of its names equals the name form, compared without case, or when a hashed name (`|1|salt|hash`) matches it. A hashed name is the hash of the name form in lowercase.
-- Names with `*`, `?` or `!` are not matched.
+- A line counts when one of its names equals the name form, compared without case, or when the whole name field is one hashed name (`|1|salt|hash`) that matches it. A hashed name is the hash of the name form in lowercase.
+- Names without `!` that contain `*` or `?` are not matched. Full OpenSSH matching would widen trust.
+- A name without `!` that is not a hashed name and contains `|` is not matched.
+- A name with a leading `!` is negated, like on `@cert-authority` lines. A line where a negated name matches does not count, whatever else matches. A negated name is matched as a pattern with `*` and `?`, so it can only rule a line out. Other names with `!` are not matched.
+- When the name field starts with `|`, the whole field is one hashed name. A field that mixes a hashed name with other names never matches. When the field does not start with `|`, a hashed name never matches, like OpenSSH.
 - A line whose key is a certificate is skipped.
 
 `@cert-authority` lines match names like OpenSSH:

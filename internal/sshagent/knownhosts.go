@@ -202,7 +202,7 @@ func (kh *knownHosts) lookup(name string, ca bool) []ssh.PublicKey {
 		if kh.revoked[blob] || seen[blob] {
 			continue
 		}
-		if ca && !matchesPatterns(l.names, name) || !ca && !matchesAny(l.names, name) {
+		if !matchesNames(l.names, name, ca) {
 			continue
 		}
 		seen[blob] = true
@@ -211,35 +211,18 @@ func (kh *knownHosts) lookup(name string, ca bool) []ssh.PublicKey {
 	return keys
 }
 
-func matchesAny(names []string, name string) bool {
-	for _, n := range names {
-		if matchName(n, name) {
-			return true
-		}
-	}
-	return false
-}
-
-// matchName compares one known_hosts name with a name form. A plain name
-// is compared without ASCII case. A hashed name "|1|salt|hash" matches when
-// the hash of the lowercase name form equals it. Names with "*", "?" or
-// "!" never match.
-func matchName(n, name string) bool {
-	if match, ok := matchHashed(n, name); ok {
-		return match
-	}
-	if strings.ContainsAny(n, "*?!") {
-		return false
-	}
-	return rules.LowerASCII(n) == rules.LowerASCII(name)
-}
-
-// matchesPatterns matches the names of an @cert-authority line against a
-// name form like OpenSSH. When the name field starts with "|", the whole
-// field is one hashed name. Else each name is a pattern. A name with a
-// leading "!" is a negated pattern. A matching negated pattern rules the
-// line out. Else the line needs one matching pattern.
-func matchesPatterns(names []string, name string) bool {
+// matchesNames matches the names of a line against a name form like
+// OpenSSH. When the name field starts with "|", the whole field is one
+// hashed name. Else each name is a pattern. A name with a leading "!" is a
+// negated pattern. A matching negated pattern rules the line out. Else the
+// line needs one matching pattern without "!". Patterns are compared
+// without ASCII case.
+//
+// wild is set for @cert-authority lines. Without it, as on plain lines, a
+// pattern without "!" matches only when it equals the name form, and one
+// with "*", "?", "!" or "|" never matches. Negated patterns always use
+// "*" and "?", so they can only rule a plain line out.
+func matchesNames(names []string, name string, wild bool) bool {
 	if len(names) > 0 && strings.HasPrefix(names[0], "|") {
 		if len(names) != 1 {
 			return false
@@ -256,7 +239,11 @@ func matchesPatterns(names []string, name string) bool {
 			}
 			continue
 		}
-		found = found || rules.MatchPattern(rules.LowerASCII(n), name)
+		if wild {
+			found = found || rules.MatchPattern(rules.LowerASCII(n), name)
+		} else {
+			found = found || !strings.ContainsAny(n, "*?!|") && rules.LowerASCII(n) == name
+		}
 	}
 	return found
 }

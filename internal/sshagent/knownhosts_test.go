@@ -152,6 +152,8 @@ func TestKnownHostsLookup(t *testing.T) {
 	p384, p521, rsaK := ecKey(t, elliptic.P384()), ecKey(t, elliptic.P521()), rsaKey(t)
 	port, hash, hashPort := edKey(t), edKey(t), edKey(t)
 	multi, ip := edKey(t), edKey(t)
+	negOther, plainHash := edKey(t), edKey(t)
+	bang, trailing, negHash := edKey(t), edKey(t), edKey(t)
 	revoked, ca, wild, neg, dsaK := edKey(t), edKey(t), edKey(t), edKey(t), dsaKey(t)
 	bad := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(edKey(t))))
 	path := writeKnownHosts(t,
@@ -177,6 +179,17 @@ func TestKnownHostsLookup(t *testing.T) {
 		line("*.wild.example.com,w?ld.example.com", wild),
 		line("!neg.example.com", neg),
 		line("dsa.example.com", dsaK),
+		// A negated name that does not match leaves the line counting.
+		line("!x.n.test,a.n.test", negOther),
+		// After a plain name, a hashed name never matches. The plain name
+		// still counts.
+		line("b.n.test,"+hashed(t, "c.n.test"), plainHash),
+		// "!" alone negates the empty name, which never matches.
+		line("!,e1.n.test", bang),
+		// An empty name after a trailing comma never matches.
+		line("e2.n.test,", trailing),
+		// A negated hashed name is a pattern that never matches.
+		line("!"+hashed(t, "e3.n.test")+",e3.n.test", negHash),
 		"bad.example.com",
 		"bad.example.com ssh-ed25519",
 		"bad.example.com ssh-ed25519 !!notbase64",
@@ -201,6 +214,11 @@ func TestKnownHostsLookup(t *testing.T) {
 		{"u@multi.example.com", []ssh.PublicKey{multi}},
 		{"u@10.1.2.3", []ssh.PublicKey{multi}},
 		{"u@10.0.0.1", []ssh.PublicKey{ip}},
+		{"u@a.n.test", []ssh.PublicKey{negOther}},
+		{"u@b.n.test", []ssh.PublicKey{plainHash}},
+		{"u@e1.n.test", []ssh.PublicKey{bang}},
+		{"u@e2.n.test", []ssh.PublicKey{trailing}},
+		{"u@e3.n.test", []ssh.PublicKey{negHash}},
 		// "\r" at the end of a line is dropped.
 		{"u@bad.example.com", []ssh.PublicKey{mustParse(t, bad)}},
 	}
@@ -241,8 +259,28 @@ func TestKnownHostsLookupNoKey(t *testing.T) {
 		line("port.example.com", edKey(t)),
 		line("[port2.example.com]:2222", edKey(t)),
 		line(hashed(t, "hash.example.com"), edKey(t)),
+		// A matching negated name rules the line out, before or after the
+		// name, also without case, with "*" and with a port.
+		line("!neg1.n.test,neg1.n.test", edKey(t)),
+		line("neg2.n.test,!neg2.n.test", edKey(t)),
+		line("!NEG3.n.test,neg3.n.test", edKey(t)),
+		line("!*.w.n.test,x.w.n.test", edKey(t)),
+		line("[neg4.n.test]:2222,![neg4.n.test]:2222", edKey(t)),
+		// A name field that starts with a hashed name is one hash. Mixed
+		// with other names it never matches.
+		line(hashed(t, "mix1.n.test")+",mix2.n.test", edKey(t)),
+		// After a plain name, a hashed name never matches.
+		line("other.n.test,"+hashed(t, "mix3.n.test"), edKey(t)),
 	)
 	for _, h := range []string{
+		"u@neg1.n.test",
+		"u@neg2.n.test",
+		"u@neg3.n.test",
+		"u@x.w.n.test",
+		"u@neg4.n.test:2222",
+		"u@mix1.n.test",
+		"u@mix2.n.test",
+		"u@mix3.n.test",
 		"u@revoked.example.com",
 		"u@ca.example.com",
 		"u@x.wild.example.com",
