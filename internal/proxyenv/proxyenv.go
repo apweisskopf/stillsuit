@@ -1,5 +1,5 @@
-// Package proxyenv holds proxy URL helpers shared by the container and
-// image packages.
+// Package proxyenv holds proxy URL helpers shared by the container, image,
+// ghproxy and gitlab packages.
 package proxyenv
 
 import (
