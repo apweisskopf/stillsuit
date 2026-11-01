@@ -9,6 +9,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Component | What it does | Runs on |
 | --- | --- | --- |
 | GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to allowed ones. See [github-proxy.md](spec/github-proxy.md). | host |
+| GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules into project ids, mints the session token, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git in the container. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
 | SSH agent filter | Serves a filtered ssh-agent to the container over TCP. Checks binds and sign requests against the `user@host` allowlist and passes allowed ones to the host agent. See [ssh.md](spec/ssh.md). | host |
 | CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
 | Image build | Builds the image from an embedded Containerfile. Bakes in the stillsuit CA, the optional upstream proxy CA and the `gh` wrapper. See [image.md](spec/image.md). | host (podman build) |
@@ -94,9 +95,11 @@ start                                       stop (also after a failed start)
 -----                                       ----
 1. checks: not root, project dir            1. remove the container
 2. open the log                             2. stop the GitHub proxy and the SSH agent filter
-3. preflight, sweep dead sessions           3. delete the session dir
-4. create the session dir                   4. close the log
-5. GitHub token, Claude token
+3. preflight (GitLab host token from glab), 3. revoke the GitLab session token
+   sweep dead sessions                      4. delete the session dir
+4. create the session dir                   5. close the log
+5. GitHub token, GitLab cleanup and mint,
+   Claude token
 6. load CA, ensure image
 7. AWS credentials
 8. Claude dir
@@ -177,6 +180,7 @@ The container is the boundary. The agent is untrusted. See the threat model in [
 host (trusted)                          container (untrusted)
 --------------                          ---------------------
 GitHub token (memory only)              project dir (rw)
+GitLab host token (memory only)         GitLab session token (ro mount)
 CA private key                          proxy URL and password (env)
 SSO session, gh login data              AWS role credentials (ro mount)
 SSH private keys (host ssh-agent)       agent filter address and password (env)
@@ -191,7 +195,7 @@ session log                             shared Claude config (ro mounts)
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
 - Writes: the project dir, the transcripts of this project and its own tmpfs `HOME`. Shared Claude config and the AWS dir are read-only.
 - Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
-- Stays on the host: the GitHub token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
+- Stays on the host: the GitHub token, the GitLab host token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
 
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 
@@ -216,19 +220,24 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
 | `internal/claudetoken` | Claude token |
 | `internal/awscreds` | AWS credential writer |
+| `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint, revoke, the `gitlab/` dir and the git config |
+| `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
 | `internal/container` | container run |
-| `internal/proxyenv` | proxy URL helpers shared by `container` and `image` |
+| `internal/proxyenv` | proxy helpers shared by `container`, `image`, `ghproxy` and `gitlab`: the loopback rewrite and the safe upstream proxy lookup |
+| `internal/logscrub` | session log writer that scrubs every known token |
 
 Import rules:
 
 - `internal/session` imports no other stillsuit package. This keeps it free of import cycles.
 - Packages that add to the container return a `session.Contribution`.
 - `internal/app` owns the start and stop order. `cmd/stillsuit` only calls it.
-- `internal/ghproxy` may import `internal/ca`.
+- `internal/ghproxy` may import `internal/ca` and `internal/proxyenv`.
 - `internal/ghproxy` imports `internal/config` for the rule list and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation it returns "needs lookup" with the node id and type. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
 - `internal/image` imports `internal/config` only under the `integration` build tag, for the test helper `HostProxyCA`.
+- `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy`. `internal/gitlab/rules` imports no other stillsuit package.
+- `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
 - `internal/sshagent` imports `internal/config` for the `ssh_hosts` list. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.
 - `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.

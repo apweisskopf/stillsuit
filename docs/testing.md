@@ -38,7 +38,7 @@ Rules:
 
 ### Unit
 
-`go test ./...`. No podman, no network, no real credentials. External commands are replaced by fakes: a fake `podman`, `aws` or `gh` on `PATH`, or an unexported hook. Covered areas:
+`go test ./...`. No podman, no network, no real credentials. External commands are replaced by fakes: a fake `podman`, `aws`, `gh` or `glab` on `PATH`, or an unexported hook. Covered areas:
 
 - flag parsing, config loading, the project dir guard, added dir resolution and overlaps, the on-disk spelling of paths on a case-insensitive filesystem, preflight with the SSH host agent and known_hosts checks, the known_hosts files from a fake `ssh -G` (several files per value, a path split at a space, `none`, both values `none`, output without `userknownhostsfile`, output without `globalknownhostsfile`, a leading `~/` in a global file, a relative user path and a relative global path, a path inside the project dir or an added dir also through a symlink, a path inside the Claude project dir, the exact list of writable dirs, a path that is not a regular file and `/dev/null`, a missing user file with a usable global file, a missing global file, an unreadable file, which skips when run as root, keys from several files for one entry, a key in several files counted once, a path named by two entries read once, a file read only for another entry giving no keys, `@revoked` keys from the file of one entry applied to another, a failing and a hanging `ssh -G`, no `ssh` on `PATH`, the symlink walk (dangling links, chains, `..`, loops, a writable dir that does not exist yet), parallel `ssh -G` runs, the real runner's timeout and WaitDelay, the error line with `(missing)` marks), the start and stop order with failing steps, the SSH steps only with SSH hosts, signal exit codes
 - CA creation, modes and leaf certificates
@@ -47,6 +47,7 @@ Rules:
 - the Claude dir mounts, project dir name, `claude.json` and managed settings
 - the Claude token file and the AWS credential files, including refusal of long-lived profiles
 - session dir, lock and sweep
+- GitLab, see [GitLab tests](#gitlab-tests)
 - SSH agent filter, with host keys generated in the test, crafted binds and sign data, and a fake host agent: allowed and denied pairs, every bind and sign reason in [spec/ssh.md](spec/ssh.md#logging), forwarding chains, binds passed on to the fake agent, a bind the fake agent refuses that the filter still accepts with an `agent-bind-fail` line, denied messages never reaching it, the log escaping of user names (quotes, `\xNN`, the 64-byte cut with `...`, an empty user), the password check, the known_hosts lookup (plain, hashed, `[host]:port`, a negated name on a plain line, a hashed name mixed with other names on a plain line, `@revoked`, `@cert-authority`), host certificates made by `ssh-keygen -s` and kept as test data (each `check`, the plain key fallback, revoked certificates and CA keys, no CA hosts, a host that is both key host and CA host, the order of the `missing=` list, a `*` principal with a `*` CA line) and the `ssh_hosts` and `--ssh-host` rules
 
 ### Integration
@@ -81,6 +82,37 @@ Optional variables:
 - `STILLSUIT_TEST_CLAUDE_TOKEN`: a token from `claude setup-token`
 - `STILLSUIT_TEST_AWS_PROFILE`: a real profile name
 - `STILLSUIT_TEST_DUMP=1`: print the screen of the Claude start test
+
+### GitLab tests
+
+No test contacts a real GitLab or uses a real token.
+
+The spec pins every GitLab call and the credential helper to port 443. Unit tests run the fake GitLab on a random port and use a test-only dial override that sends the configured host to it. The host name stays the same, so SNI and the certificate check run as in a real call. Integration tests run the fake git server in a test container on the podman network of the session container, with the configured host name as network alias, listening on 443. This is the same setup as the sshd test containers.
+
+Unit:
+
+- config: the `gitlab` section rules, the host lowercased, `match` with `*`, `**` and case, first match wins
+- a fake `glab` on `PATH`: the token on stdout, an empty answer, a non-zero exit, a hang past the timeout, a token with a space. The fake records its env and working dir, so the test checks that `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` are removed and the call runs in the home dir. `glab` runs once at start.
+- a fake GitLab as a TLS server with a test CA given through `proxy_ca_file`. It serves the project list, the mint, the token lookup by name and the revoke, and records every request. Cases:
+  - paging over several pages with `id_after`, a last page of exactly 100 then an empty page, a page with an id not above `id_after`
+  - a `Link` and an `x-next-page` header that point to another host, which stillsuit ignores
+  - a 3xx answer, which is an error and is not followed
+  - 401 and 403 on the project list, 500 on the mint, 404 and 204 on the revoke, a timeout
+  - a project list that never ends: the start fails at the page cap, and a slow list fails at the time cap
+  - the mint body: field for field, ids sorted, an empty set left out, nothing minted when no project matches
+  - every request carries `Authorization: Bearer` with the fake host token and no other credential
+- token records: the pending record before the mint, the `id` after it, atomic writes, an unreadable record kept with a warning, expiry on the day of `expires_at`, a record already deleted by a parallel start, a pending record revoked by exact name only, a pending record with no match kept
+- cleanup with the session liveness of the sweep: a live session skipped, a dead one revoked, a dir with no lock file younger and older than 1 minute, no file locks
+- revoke at exit gets 401: `glab` runs once more and the revoke is retried once with the new token. A second 401, or a failing `glab`, keeps the record. Any other answer runs no `glab`.
+- Ctrl-C during the mint: the start aborts and the stop step looks up the pending name
+- the log holds neither the session token nor any host token, also the one `glab` returns at the re-read after a 401 at exit
+- a signal during the revoke at exit aborts it and keeps the record
+- without a `gitlab` section: no GitLab step runs, `/etc/stillsuit/gitlab` does not exist and git has no GitLab config
+
+Integration:
+
+- the credential helper against a fake git server: a TLS server in a test container with `git http-backend`, set up as above, that checks Basic auth `oauth2:<token>`. In the container, `git ls-remote` and a push work with the `GIT_CONFIG_*` entries. A repo config with its own `credential.helper` gets no `get` and no `store` for the host. A second fake host, a plain HTTP URL and another port get no credential. A redirect to another host is not followed.
+- `/etc/stillsuit/gitlab` is read-only and holds only `token`.
 
 ### e2e-check
 
@@ -236,6 +268,19 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
 - [ ] Real Claude start test. Run `STILLSUIT_TEST_CLAUDE_TOKEN=<token from claude setup-token> go test -tags integration -run TestClaudeStartsWithoutPrompts -v ./internal/claudedir/`. Add `STILLSUIT_TEST_DUMP=1` to see the screen. Record the Claude Code version here and in [spec/container.md](spec/container.md), since the `~/.claude.json` keys are undocumented.
 - [ ] Real AWS profile test. Run `STILLSUIT_TEST_AWS_PROFILE=<name> go test -tags integration ./internal/awscreds`. It runs `aws sts get-caller-identity` with only the written files and `HOME` pointed at an empty dir.
 - [ ] Linux first start. Measure the first container start after an image rebuild. Podman chowns the image for `keep-id`. Record the time in [spec/container.md](spec/container.md).
+
+### Real GitLab
+
+Against a throwaway GitLab 19.2 or later with a test user. Run on macOS and on Linux.
+
+- [ ] `glab auth login` with the token in the config file, then with `--use-keyring`. Pass: `stillsuit` gets the host token both ways. With a locked keyring the preflight fails with one clear line.
+- [ ] A session with a `read` rule and a `write` rule. Pass: clone of both works, push to the `write` project works, push to the `read` project fails with 403, a project with no rule fails, `curl` with the token on the REST API gets 403.
+- [ ] SSH remotes `git@<host>:` and `ssh://git@<host>/` work through HTTPS.
+- [ ] A private CA in `proxy_ca_file`. Pass: the mint and git in the session trust the host.
+- [ ] Exit. Pass: the token shows as revoked in the GitLab token list and the record is gone.
+- [ ] `kill -9` during a session, then start again. Pass: the old token is revoked and its record gone.
+- [ ] Ctrl-C during the mint, for example with a slow network. Pass: no active `stillsuit-<session id>` token is left after the next start.
+- [ ] An OAuth login of `glab`, with a session longer than 2 hours. Pass: the revoke at exit succeeds after the new `glab` read, and the record is gone.
 
 ### Real GitHub
 
