@@ -557,6 +557,9 @@ func TestRunGitLabOrderAndCleanup(t *testing.T) {
 	}) {
 		t.Errorf("no gitlab git config in %+v", r.spec.Contribution.GitConfig)
 	}
+	if got := r.spec.Contribution.Env[session.EnvGitLabHost]; got != "gitlab.example.test" {
+		t.Errorf("%s = %q", session.EnvGitLabHost, got)
+	}
 }
 
 func TestRunGitLabGetsProxyCAFile(t *testing.T) {
@@ -597,6 +600,9 @@ func TestRunWithoutGitLab(t *testing.T) {
 	if gc := r.spec.Contribution.GitConfig; len(gc) != 0 {
 		t.Errorf("gitlab git config without a gitlab section: %+v", gc)
 	}
+	if _, ok := r.spec.Contribution.Env[session.EnvGitLabHost]; ok {
+		t.Errorf("%s without a gitlab section", session.EnvGitLabHost)
+	}
 }
 
 func TestRunGitLabNoMint(t *testing.T) {
@@ -615,6 +621,9 @@ func TestRunGitLabNoMint(t *testing.T) {
 	}
 	if len(r.spec.Contribution.GitConfig) != 0 {
 		t.Errorf("git config without a token: %+v", r.spec.Contribution.GitConfig)
+	}
+	if _, ok := r.spec.Contribution.Env[session.EnvGitLabHost]; ok {
+		t.Errorf("%s without a token", session.EnvGitLabHost)
 	}
 }
 

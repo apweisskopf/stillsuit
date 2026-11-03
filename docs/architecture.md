@@ -9,7 +9,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Component | What it does | Runs on |
 | --- | --- | --- |
 | GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to allowed ones. See [github-proxy.md](spec/github-proxy.md). | host |
-| GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules into project ids, mints the session token, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git in the container. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
+| GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules into project ids, mints the session token, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git and `glab` in the container, and sets `STILLSUIT_GITLAB_HOST`. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
 | SSH agent filter | Serves a filtered ssh-agent to the container over TCP. Checks binds and sign requests against the `user@host` allowlist and passes allowed ones to the host agent. See [ssh.md](spec/ssh.md). | host |
 | CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
 | Image build | Builds the image from an embedded Containerfile. Bakes in the stillsuit CA, the optional upstream proxy CA and the `gh` wrapper. See [image.md](spec/image.md). | host (podman build) |
@@ -241,3 +241,4 @@ Import rules:
 - `internal/sshagent` imports `internal/config` for the `ssh_hosts` list. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.
 - `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.
+- `session.EnvGitLabHost` is the contract between `internal/gitlab` and the `glab` wrapper in the image.

@@ -361,10 +361,12 @@ func matchProjects(rs []rules.Rule, projects []project, unused func(n int, match
 	return sets, nil
 }
 
-// scope is one entry of granular_scopes in the mint request.
+// scope is one entry of granular_scopes in the mint request. The user
+// entry has no project_ids key. A project entry always has projects, so
+// omitempty drops the key for the user entry only.
 type scope struct {
 	Access      string   `json:"access"`
-	ProjectIDs  []int64  `json:"project_ids"`
+	ProjectIDs  []int64  `json:"project_ids,omitempty"`
 	Permissions []string `json:"permissions"`
 }
 
@@ -396,6 +398,15 @@ func mint(ctx context.Context, c *client, r record, sets map[string][]project) (
 			Permissions: perms,
 		})
 	}
+	// A token with the user entry alone is never minted. Start returns
+	// before the mint when no project matched.
+	if len(body.GranularScopes) == 0 {
+		return 0, "", errors.New("gitlab: no project to mint a token for")
+	}
+	body.GranularScopes = append(body.GranularScopes, scope{
+		Access:      "user",
+		Permissions: rules.UserPermissions(),
+	})
 	path := apiPrefix + "/user/personal_access_tokens"
 	b, err := c.call(ctx, http.MethodPost, path, nil, body, http.StatusCreated, http.StatusOK)
 	if err != nil {

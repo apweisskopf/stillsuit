@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"stillsuit/internal/config"
+	"stillsuit/internal/gitlab/rules"
 	"stillsuit/internal/logscrub"
 )
 
@@ -106,13 +107,32 @@ func TestStartMintBody(t *testing.T) {
 		"description": "stillsuit session token. Revoked when the session ends.",
 		"expires_at": "2026-03-12",
 		"granular_scopes": [
-			{"access": "selected_memberships", "project_ids": [3, 9], "permissions": ["download_code"]},
-			{"access": "selected_memberships", "project_ids": [5, 8], "permissions": ["download_code", "push_code"]}
+			{
+				"access": "selected_memberships",
+				"project_ids": [3, 9],
+				"permissions": [
+					"download_code", "read_project", "read_repository", "read_merge_request",
+					"read_pipeline", "read_job", "read_branch", "read_commit",
+					"read_repository_tag", "read_label", "read_member"
+				]
+			},
+			{
+				"access": "selected_memberships",
+				"project_ids": [5, 8],
+				"permissions": [
+					"download_code", "read_project", "read_repository", "read_merge_request",
+					"read_pipeline", "read_job", "read_branch", "read_commit",
+					"read_repository_tag", "read_label", "read_member",
+					"push_code", "create_merge_request", "update_merge_request"
+				]
+			},
+			{"access": "user", "permissions": ["read_user"]}
 		]
 	}`), &want)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("mint body\n got %s", mints[0].Body)
 	}
+	checkScopes(t, mints[0].Body)
 	r := readRecordFile(t, cfg.Home, "s1")
 	if r != (record{Session: "s1", Host: testHost, Name: "stillsuit-s1", ExpiresAt: "2026-03-12", ID: 901}) {
 		t.Errorf("record %+v", r)
@@ -167,14 +187,88 @@ func TestStartEmptySetLeftOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tok.Close(context.Background())
-	var body mintRequest
-	json.Unmarshal(f.requestsTo(http.MethodPost, "/api/v4/user/personal_access_tokens")[0].Body, &body)
-	if len(body.GranularScopes) != 1 || !reflect.DeepEqual(body.GranularScopes[0].ProjectIDs, []int64{2, 4}) ||
-		!reflect.DeepEqual(body.GranularScopes[0].Permissions, []string{"download_code", "push_code"}) {
-		t.Errorf("scopes %+v", body.GranularScopes)
+	b := f.requestsTo(http.MethodPost, "/api/v4/user/personal_access_tokens")[0].Body
+	var got, want any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
 	}
+	json.Unmarshal([]byte(`[
+		{
+			"access": "selected_memberships",
+			"project_ids": [2, 4],
+			"permissions": [
+				"download_code", "read_project", "read_repository", "read_merge_request",
+				"read_pipeline", "read_job", "read_branch", "read_commit",
+				"read_repository_tag", "read_label", "read_member",
+				"push_code", "create_merge_request", "update_merge_request"
+			]
+		},
+		{"access": "user", "permissions": ["read_user"]}
+	]`), &want)
+	if !reflect.DeepEqual(got.(map[string]any)["granular_scopes"], want) {
+		t.Errorf("mint body\n got %s", b)
+	}
+	checkScopes(t, b)
 	if got := stderr.String(); got != "stillsuit: warning: gitlab: rule 2 (nothing/*) matches no project\n" {
 		t.Errorf("stderr %q", got)
+	}
+}
+
+// checkScopes checks the rules of the granular_scopes on a raw mint body:
+// one user entry, last, with read_user only, no project_ids key and no
+// project names. read_user in no project entry. No project id in two
+// entries.
+func checkScopes(t *testing.T, body []byte) {
+	t.Helper()
+	var b struct {
+		GranularScopes []map[string]json.RawMessage `json:"granular_scopes"`
+	}
+	if err := json.Unmarshal(body, &b); err != nil {
+		t.Fatal(err)
+	}
+	n := len(b.GranularScopes)
+	if n < 2 {
+		t.Fatalf("%d scopes, want a project entry and the user entry", n)
+	}
+	user := b.GranularScopes[n-1]
+	if string(user["access"]) != `"user"` || string(user["permissions"]) != `["read_user"]` || len(user) != 2 {
+		t.Errorf("user entry %s", body)
+	}
+	seen := map[int64]bool{}
+	for _, sc := range b.GranularScopes[:n-1] {
+		if string(sc["access"]) != `"selected_memberships"` || len(sc) != 3 {
+			t.Errorf("project entry %v", sc)
+		}
+		var perms []string
+		json.Unmarshal(sc["permissions"], &perms)
+		if slices.Contains(perms, "read_user") {
+			t.Errorf("read_user in a project entry: %s", body)
+		}
+		var ids []int64
+		json.Unmarshal(sc["project_ids"], &ids)
+		if len(ids) == 0 {
+			t.Errorf("project entry without projects: %s", body)
+		}
+		for _, id := range ids {
+			if seen[id] {
+				t.Errorf("project %d in two entries: %s", id, body)
+			}
+			seen[id] = true
+		}
+	}
+}
+
+// The user entry alone is never minted.
+func TestMintNoProjects(t *testing.T) {
+	for name, sets := range map[string]map[string][]project{
+		"nil":   nil,
+		"empty": {rules.Read: {}, rules.Write: nil},
+	} {
+		// A nil client fails the test with a panic if mint calls GitLab.
+		id, tok, err := mint(context.Background(), nil, record{Name: "stillsuit-s1"}, sets)
+		if err == nil || id != 0 || tok != "" {
+			t.Errorf("%s: got %d %q %v", name, id, tok, err)
+		}
 	}
 }
 

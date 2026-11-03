@@ -34,6 +34,7 @@ func TestWriteToken(t *testing.T) {
 	helper := `!f() { if [ "$1" = get ]; then printf 'username=oauth2\npassword=%s\n' "$(cat /etc/stillsuit/gitlab/token)"; fi; }; f`
 	want := session.Contribution{
 		Mounts: []session.Mount{{Host: dir, Container: "/etc/stillsuit/gitlab", ReadOnly: true}},
+		Env:    map[string]string{"STILLSUIT_GITLAB_HOST": "gitlab.example.com"},
 		GitConfig: []session.GitConfigEntry{
 			{Key: "credential.https://gitlab.example.com.helper", Value: ""},
 			{Key: "credential.https://gitlab.example.com.helper", Value: helper},
@@ -45,8 +46,10 @@ func TestWriteToken(t *testing.T) {
 	if !reflect.DeepEqual(c, want) {
 		t.Errorf("contribution:\n got %+v\nwant %+v", c, want)
 	}
-	if len(c.Env) != 0 {
-		t.Errorf("env %v, the token must not go into an env var", c.Env)
+	for k, v := range c.Env {
+		if strings.Contains(v, fakeToken) {
+			t.Errorf("env %s holds the token, it must not go into an env var", k)
+		}
 	}
 
 	data, err := os.ReadFile(filepath.Join(dir, "token"))

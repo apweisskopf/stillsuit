@@ -99,7 +99,8 @@ Unit:
   - a 3xx answer, which is an error and is not followed
   - 401 and 403 on the project list, 500 on the mint, 404 and 204 on the revoke, a timeout
   - a project list that never ends: the start fails at the page cap, and a slow list fails at the time cap
-  - the mint body: field for field, ids sorted, an empty set left out, nothing minted when no project matches
+  - the mint body: field for field, ids sorted, the pinned permission lists in table order, an empty set left out, nothing minted when no project matches
+  - the `user` entry with only `read_user` and no `project_ids` key, `read_user` in no project entry, no project id in two entries, never a token with the `user` entry alone
   - every request carries `Authorization: Bearer` with the fake host token and no other credential
 - token records: the pending record before the mint, the `id` after it, atomic writes, an unreadable record kept with a warning, expiry on the day of `expires_at`, a record already deleted by a parallel start, a pending record revoked by exact name only, a pending record with no match kept
 - cleanup with the session liveness of the sweep: a live session skipped, a dead one revoked, a dir with no lock file younger and older than 1 minute, no file locks
@@ -107,7 +108,8 @@ Unit:
 - Ctrl-C during the mint: the start aborts and the stop step looks up the pending name
 - the log holds neither the session token nor any host token, also the one `glab` returns at the re-read after a 401 at exit
 - a signal during the revoke at exit aborts it and keeps the record
-- without a `gitlab` section: no GitLab step runs, `/etc/stillsuit/gitlab` does not exist and git has no GitLab config
+- `STILLSUIT_GITLAB_HOST` holds the host after a mint
+- without a `gitlab` section or without a matched project: no `/etc/stillsuit/gitlab`, no `STILLSUIT_GITLAB_HOST` and no GitLab git config. Without a section, no GitLab step runs
 
 Integration:
 
