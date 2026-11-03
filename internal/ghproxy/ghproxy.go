@@ -31,6 +31,7 @@ import (
 
 	"stillsuit/internal/ca"
 	"stillsuit/internal/ghproxy/rules"
+	"stillsuit/internal/proxyenv"
 	"stillsuit/internal/session"
 )
 
@@ -153,7 +154,7 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 			return http.ProxyFromEnvironment(&http.Request{URL: u})
 		}
 	}
-	p.proxyFor = safeProxyFor(rawProxy)
+	p.proxyFor = proxyenv.SafeProxyFor(rawProxy)
 	// Resolve once for the GitHub hosts, so a bad setting fails here and
 	// not on the first request.
 	for _, h := range []string{hostGit, hostAPI, hostUploads} {
@@ -205,26 +206,6 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		}
 	}()
 	return p, nil
-}
-
-// errBadProxy replaces every error from the proxy lookup. Those errors can
-// hold the proxy URL with its password.
-var errBadProxy = errors.New("bad upstream proxy setting, check HTTPS_PROXY")
-
-// safeProxyFor wraps a proxy lookup. Every caller gets errBadProxy instead
-// of the raw error. Proxy schemes other than http and https are refused,
-// because tunnels support only those.
-func safeProxyFor(f func(*url.URL) (*url.URL, error)) func(*url.URL) (*url.URL, error) {
-	return func(u *url.URL) (*url.URL, error) {
-		pu, err := f(u)
-		if err != nil {
-			return nil, errBadProxy
-		}
-		if pu != nil && pu.Scheme != "http" && pu.Scheme != "https" {
-			return nil, fmt.Errorf("upstream proxy scheme %q is not supported, use http or https", clean(pu.Scheme))
-		}
-		return pu, nil
-	}
 }
 
 func upstreamRoots(cfg Config) (*x509.CertPool, error) {

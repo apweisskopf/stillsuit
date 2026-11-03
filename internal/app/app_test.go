@@ -4,19 +4,24 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 
 	"stillsuit/internal/ca"
+	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
+	"stillsuit/internal/gitlab"
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
@@ -42,6 +47,36 @@ type recorder struct {
 	sshDirHosts   []sshagent.HostKeys
 	sshDirRevoked []ssh.PublicKey
 	filterConfig  sshagent.Config
+	// log is the session log.
+	log bytes.Buffer
+	// gitlabConfig is what the GitLab start got. gitlabNoMint makes it
+	// return no token, as when no project matched.
+	gitlabConfig gitlab.Config
+	gitlabNoMint bool
+	// revokeErr is returned by the revoke. revokeCtxErr and
+	// dirAtRevoke are the state when the revoke ran.
+	revokeErr    error
+	revokeCtxErr error
+	dirAtRevoke  bool
+}
+
+// Fake tokens. None is real.
+const (
+	fakeGitHubToken  = "gho_fake-github-token-for-the-app-test"
+	fakeHostToken    = "glpat-fake-host-token-for-the-app-test"
+	fakeSessionToken = "glpat-fake-session-token-for-the-app-test"
+)
+
+type fakeGitLabToken struct{ r *recorder }
+
+func (t fakeGitLabToken) Value() string { return fakeSessionToken }
+
+func (t fakeGitLabToken) Close(ctx context.Context) error {
+	t.r.events = append(t.r.events, "revoke gitlab")
+	t.r.revokeCtxErr = ctx.Err()
+	_, err := os.Stat(t.r.session.Dir)
+	t.r.dirAtRevoke = err == nil
+	return t.r.revokeErr
 }
 
 type fakeLog struct {
@@ -84,11 +119,15 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			if err := r.step("open log"); err != nil {
 				return nil, "", err
 			}
-			return fakeLog{io.Discard, r}, "/fake/log", nil
+			return fakeLog{&r.log, r}, "/fake/log", nil
 		},
-		preflight: func(_ context.Context, _ Options, writable []string) (sshSetup, error) {
+		preflight: func(_ context.Context, o Options, writable []string) (sshSetup, string, error) {
 			r.writable = writable
-			return r.ssh, r.step("preflight")
+			tok := ""
+			if o.GitLab != nil {
+				tok = fakeHostToken
+			}
+			return r.ssh, tok, r.step("preflight")
 		},
 		sweepContainers: func(string) ([]string, error) {
 			return nil, r.step("container sweep")
@@ -116,7 +155,30 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 		ensureImage: func(context.Context, image.Options) (string, error) {
 			return "stillsuit:test", r.step("image")
 		},
-		ghToken: func(context.Context) (string, error) { return "tok", r.step("ghtoken") },
+		ghToken: func(context.Context) (string, error) { return fakeGitHubToken, r.step("ghtoken") },
+		gitlabStart: func(_ context.Context, c gitlab.Config) (gitlabToken, error) {
+			r.gitlabConfig = c
+			// gitlab.Start adds the session token to the log. The host
+			// token must be there already.
+			c.Log.Add(fakeSessionToken)
+			// The GitHub token must be in the log scrubber already.
+			fmt.Fprintf(c.Log, "gitlab: github=%s\n", fakeGitHubToken)
+			fmt.Fprintf(c.Log, "gitlab: host=%s session=%s\n", fakeHostToken, fakeSessionToken)
+			if err := r.step("gitlab"); err != nil {
+				return nil, err
+			}
+			if r.gitlabNoMint {
+				return nil, nil
+			}
+			return fakeGitLabToken{r}, r.step("gitlab mint")
+		},
+		writeGitLabToken: func(s *session.Session, host, token string) (session.Contribution, error) {
+			if err := r.step("gitlab write"); err != nil {
+				return session.Contribution{}, err
+			}
+			return gitlab.WriteToken(s, host, token)
+		},
+		revokeContext: revokeContext,
 		startProxy: func(context.Context, ghproxy.Config) (proxy, error) {
 			if err := r.step("proxy"); err != nil {
 				return nil, err
@@ -437,8 +499,270 @@ func TestRulesAndTokenReachProxy(t *testing.T) {
 				t.Errorf("rules = %+v, want %+v", got.Rules, rc)
 			}
 			// The token is read for every config, also without a section.
-			if got.Token != "tok" || !contains(r.events, "ghtoken") {
+			if got.Token != fakeGitHubToken || !contains(r.events, "ghtoken") {
 				t.Errorf("token = %q, events %v", got.Token, r.events)
+			}
+		})
+	}
+}
+
+// gitlabOptions are the run options with a gitlab section.
+func gitlabOptions(r *recorder, t *testing.T, stderr io.Writer) Options {
+	return Options{
+		ConfigDir:  t.TempDir(),
+		Home:       r.home,
+		ProjectDir: t.TempDir(),
+		GitLab: &config.GitLab{Host: "gitlab.example.test", Rules: []config.GitLabRule{
+			{Match: "group/*", Permissions: config.PermWrite},
+		}},
+		Stderr: stderr,
+	}
+}
+
+func TestRunGitLabOrderAndCleanup(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	o := gitlabOptions(r, t, io.Discard)
+	code, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), o)
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	want := []string{
+		"open log", "preflight", "container sweep", "sweep", "session",
+		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "aws", "claudedir", "proxy", "run",
+		"rm stillsuit-test", "close proxy", "revoke gitlab", "close log",
+	}
+	if !reflect.DeepEqual(r.events, want) {
+		t.Errorf("events:\n got %v\nwant %v", r.events, want)
+	}
+	if !r.dirAtRevoke || r.revokeCtxErr != nil {
+		t.Errorf("revoke: session dir there=%v ctx err=%v", r.dirAtRevoke, r.revokeCtxErr)
+	}
+	if _, err := os.Stat(r.session.Dir); !os.IsNotExist(err) {
+		t.Error("session dir still exists")
+	}
+	c := r.gitlabConfig
+	if c.GitLab != o.GitLab || c.HostToken != fakeHostToken || c.SessionID != filepath.Base(r.session.Dir) ||
+		c.Home != r.home || c.Log == nil || c.Stderr == nil {
+		t.Errorf("gitlab config: %+v", c)
+	}
+	mounts := r.spec.Contribution.Mounts
+	if !slices.ContainsFunc(mounts, func(m session.Mount) bool {
+		return m.Container == gitlab.ContainerDir && m.ReadOnly && m.Host == filepath.Join(r.session.Dir, "gitlab")
+	}) {
+		t.Errorf("no gitlab mount in %+v", mounts)
+	}
+	if !slices.ContainsFunc(r.spec.Contribution.GitConfig, func(e session.GitConfigEntry) bool {
+		return strings.HasPrefix(e.Key, "credential.https://gitlab.example.test.")
+	}) {
+		t.Errorf("no gitlab git config in %+v", r.spec.Contribution.GitConfig)
+	}
+}
+
+func TestRunGitLabGetsProxyCAFile(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "proxy.pem")
+	if err := os.WriteFile(f, newCA(t).CertPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &recorder{}
+	r.home = t.TempDir()
+	o := gitlabOptions(r, t, io.Discard)
+	o.ProxyCAFile = f
+	if _, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), o); err != nil {
+		t.Fatal(err)
+	}
+	if r.gitlabConfig.ExtraCAFile != f {
+		t.Errorf("ExtraCAFile = %q", r.gitlabConfig.ExtraCAFile)
+	}
+}
+
+func TestRunWithoutGitLab(t *testing.T) {
+	r := &recorder{}
+	if _, err, _ := doRun(t, r, t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range r.events {
+		if strings.Contains(e, "gitlab") {
+			t.Errorf("GitLab step %q ran without a gitlab section", e)
+		}
+	}
+	for _, m := range r.spec.Contribution.Mounts {
+		if m.Container == gitlab.ContainerDir {
+			t.Errorf("gitlab mount without a gitlab section: %+v", m)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.session.Dir, "gitlab")); !os.IsNotExist(err) {
+		t.Error("gitlab dir in the session dir")
+	}
+	if gc := r.spec.Contribution.GitConfig; len(gc) != 0 {
+		t.Errorf("gitlab git config without a gitlab section: %+v", gc)
+	}
+}
+
+func TestRunGitLabNoMint(t *testing.T) {
+	r := &recorder{gitlabNoMint: true}
+	r.home = t.TempDir()
+	if _, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), gitlabOptions(r, t, io.Discard)); err != nil {
+		t.Fatal(err)
+	}
+	if contains(r.events, "gitlab write") || contains(r.events, "revoke gitlab") {
+		t.Errorf("events: %v", r.events)
+	}
+	for _, m := range r.spec.Contribution.Mounts {
+		if m.Container == gitlab.ContainerDir {
+			t.Errorf("gitlab mount without a token: %+v", m)
+		}
+	}
+	if len(r.spec.Contribution.GitConfig) != 0 {
+		t.Errorf("git config without a token: %+v", r.spec.Contribution.GitConfig)
+	}
+}
+
+func TestRunGitLabFailingStep(t *testing.T) {
+	// For each failing step, the cleanup events that must follow it.
+	tests := []struct {
+		failAt  string
+		cleanup []string
+	}{
+		// Nothing minted, no record: nothing to revoke.
+		{"gitlab", []string{"close log"}},
+		// A pending record or a minted token: revoked before the
+		// session dir is deleted.
+		{"gitlab mint", []string{"revoke gitlab", "close log"}},
+		{"gitlab write", []string{"revoke gitlab", "close log"}},
+		{"token", []string{"revoke gitlab", "close log"}},
+		{"image", []string{"revoke gitlab", "close log"}},
+		{"proxy", []string{"revoke gitlab", "close log"}},
+		{"run", []string{"rm stillsuit-test", "close proxy", "revoke gitlab", "close log"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.failAt, func(t *testing.T) {
+			r := &recorder{failAt: tc.failAt}
+			r.home = t.TempDir()
+			var stderr bytes.Buffer
+			code, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), gitlabOptions(r, t, &stderr))
+			if err == nil || code != 1 || !strings.Contains(err.Error(), tc.failAt) {
+				t.Fatalf("code=%d err=%v", code, err)
+			}
+			i := indexOf(r.events, tc.failAt)
+			if got := r.events[i+1:]; !reflect.DeepEqual(got, tc.cleanup) {
+				t.Errorf("cleanup:\n got %v\nwant %v", got, tc.cleanup)
+			}
+			if contains(r.events, "revoke gitlab") && (!r.dirAtRevoke || r.revokeCtxErr != nil) {
+				t.Errorf("revoke: session dir there=%v ctx err=%v", r.dirAtRevoke, r.revokeCtxErr)
+			}
+			if _, err := os.Stat(r.session.Dir); !os.IsNotExist(err) {
+				t.Error("session dir still exists")
+			}
+			if !strings.Contains(stderr.String(), "log: /fake/log") {
+				t.Errorf("stderr lacks the log path: %q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestRunGitLabInterruptDuringMint(t *testing.T) {
+	tests := []struct {
+		name  string
+		cause error
+		code  int
+	}{
+		{"Ctrl-C", nil, 130},
+		{"SIGTERM", &SignalError{syscall.SIGTERM}, 143},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			r := &recorder{}
+			r.home = t.TempDir()
+			st := r.steps(t, newCA(t))
+			// A signal arrives during the mint. The pending record comes
+			// back with the error.
+			st.gitlabStart = func(ctx context.Context, c gitlab.Config) (gitlabToken, error) {
+				r.events = append(r.events, "gitlab")
+				cancel(tc.cause)
+				return fakeGitLabToken{r}, ctx.Err()
+			}
+			code, err := run(t.Context(), ctx, st, gitlabOptions(r, t, io.Discard))
+			if code != tc.code || !errors.Is(err, errInterrupted) {
+				t.Fatalf("code=%d err=%v", code, err)
+			}
+			if want := []string{"gitlab", "revoke gitlab", "close log"}; !reflect.DeepEqual(r.events[indexOf(r.events, "gitlab"):], want) {
+				t.Errorf("events: %v", r.events)
+			}
+			// The revoke gets its own context, not the cancelled start context.
+			if !r.dirAtRevoke || r.revokeCtxErr != nil {
+				t.Errorf("revoke: session dir there=%v ctx err=%v", r.dirAtRevoke, r.revokeCtxErr)
+			}
+			if _, err := os.Stat(r.session.Dir); !os.IsNotExist(err) {
+				t.Error("session dir still exists")
+			}
+		})
+	}
+}
+
+func TestRunGitLabRevokeFailureIsAWarning(t *testing.T) {
+	r := &recorder{revokeErr: errors.New("gitlab: revoke name=stillsuit-x id=7 failed, the record stays for the next start: boom")}
+	r.home = t.TempDir()
+	r.code = 3
+	var stderr bytes.Buffer
+	code, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), gitlabOptions(r, t, &stderr))
+	if err != nil || code != 3 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	want := "stillsuit: warning: " + r.revokeErr.Error() + "\n"
+	if stderr.String() != want {
+		t.Errorf("stderr = %q, want %q", stderr.String(), want)
+	}
+	if i := indexOf(r.events, "revoke gitlab"); i < 0 || i > indexOf(r.events, "close log") {
+		t.Errorf("events: %v", r.events)
+	}
+	if !r.dirAtRevoke {
+		t.Error("session dir was gone at the revoke")
+	}
+}
+
+func TestRunGitLabLogHasNoToken(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	r.ssh.warnings = []string{"warning with " + fakeHostToken}
+	if _, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), gitlabOptions(r, t, io.Discard)); err != nil {
+		t.Fatal(err)
+	}
+	log := r.log.String()
+	for _, secret := range []string{fakeHostToken, fakeSessionToken, fakeGitHubToken} {
+		if strings.Contains(log, secret) {
+			t.Errorf("log holds a token:\n%s", log)
+		}
+	}
+	if strings.Count(log, "[redacted]") < 3 {
+		t.Errorf("log:\n%s", log)
+	}
+}
+
+func TestRunLogFlushesPartialLine(t *testing.T) {
+	// On success and after a failed start. The partial line is the last
+	// write before the log is closed.
+	for _, failAt := range []string{"", "aws"} {
+		t.Run("fail at "+failAt, func(t *testing.T) {
+			r := &recorder{failAt: failAt}
+			r.home = t.TempDir()
+			st := r.steps(t, newCA(t))
+			partial := func() { fmt.Fprint(r.session.Log, "partial "+fakeSessionToken) }
+			st.awsCreds = func(context.Context, *session.Session, []string) (session.Contribution, error) {
+				if failAt == "aws" {
+					partial()
+				}
+				return session.Contribution{}, r.step("aws")
+			}
+			st.removeContainer = func(name string) error {
+				partial()
+				r.events = append(r.events, "rm "+name)
+				return nil
+			}
+			run(t.Context(), t.Context(), st, gitlabOptions(r, t, io.Discard))
+			if log := r.log.String(); !strings.HasSuffix(log, "\npartial [redacted]") {
+				t.Errorf("log does not end with the scrubbed partial line:\n%s", log)
 			}
 		})
 	}

@@ -1,8 +1,11 @@
 package container
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -166,6 +169,87 @@ func TestGitHubProxyWiring(t *testing.T) {
 	}
 	if _, ok := b.Env[session.EnvGitHubProxy]; ok {
 		t.Error("GitHub proxy var set without a proxy")
+	}
+}
+
+func TestContributionGitConfig(t *testing.T) {
+	entries := []session.GitConfigEntry{
+		{Key: "credential.https://gitlab.example.com.helper", Value: ""},
+		{Key: "credential.https://gitlab.example.com.helper", Value: "!f() { :; }; f"},
+		{Key: "url.https://gitlab.example.com/.insteadOf", Value: "git@gitlab.example.com:"},
+	}
+	gitConfig := func(env map[string]string) [][2]string {
+		n, err := strconv.Atoi(env["GIT_CONFIG_COUNT"])
+		if err != nil {
+			t.Fatalf("GIT_CONFIG_COUNT %q", env["GIT_CONFIG_COUNT"])
+		}
+		var out [][2]string
+		for i := range n {
+			out = append(out, [2]string{env[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)], env[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)]})
+		}
+		return out
+	}
+	github := [][2]string{
+		{"url.https://github.com/.insteadOf", "git@github.com:"},
+		{"url.https://github.com/.insteadOf", "ssh://git@github.com/"},
+	}
+	var contributed [][2]string
+	for _, e := range entries {
+		contributed = append(contributed, [2]string{e.Key, e.Value})
+	}
+
+	// With the GitHub proxy: the GitHub entries, then the contribution.
+	s := baseSpec()
+	s.Contribution.Env[session.EnvGitHubProxy] = "http://p:1"
+	s.Contribution.GitConfig = entries
+	b, err := BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(append([][2]string{{"http.https://github.com/.proxy", "http://p:1"}}, github...), contributed...)
+	if got := gitConfig(b.Env); !reflect.DeepEqual(got, want) {
+		t.Errorf("with proxy:\n got %q\nwant %q", got, want)
+	}
+	for i := range len(want) {
+		for _, k := range []string{fmt.Sprintf("GIT_CONFIG_KEY_%d", i), fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)} {
+			if !slices.Contains(b.Args, k) {
+				t.Errorf("args lack --env %s", k)
+			}
+		}
+	}
+
+	// Without the GitHub proxy.
+	s = baseSpec()
+	s.Contribution.GitConfig = entries
+	b, err = BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append(append([][2]string{}, github...), contributed...)
+	if got := gitConfig(b.Env); !reflect.DeepEqual(got, want) {
+		t.Errorf("without proxy:\n got %q\nwant %q", got, want)
+	}
+
+	// Raw GIT_CONFIG_* env of a contribution stays in front.
+	s = baseSpec()
+	s.Contribution.Env["GIT_CONFIG_COUNT"] = "1"
+	s.Contribution.Env["GIT_CONFIG_KEY_0"] = "a.b"
+	s.Contribution.Env["GIT_CONFIG_VALUE_0"] = "1"
+	s.Contribution.GitConfig = entries
+	b, err = BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append(append([][2]string{{"a.b", "1"}}, github...), contributed...)
+	if got := gitConfig(b.Env); !reflect.DeepEqual(got, want) {
+		t.Errorf("with raw env:\n got %q\nwant %q", got, want)
+	}
+
+	// An empty key is an error.
+	s = baseSpec()
+	s.Contribution.GitConfig = []session.GitConfigEntry{{Key: "", Value: "x"}}
+	if _, err := BuildArgs(s, nil, false); err == nil {
+		t.Error("empty key: no error")
 	}
 }
 

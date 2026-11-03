@@ -36,6 +36,7 @@ The container runs `claude` with the claude args, see [cli.md](cli.md). With SSH
 | project dir, symlinks resolved. Not mounted when an added dir contains it | same path | rw |
 | each added dir, symlinks resolved, see [cli.md](cli.md#added-dirs) | same path | rw |
 | session `aws/` (only with AWS profiles) | `~/.aws` | ro |
+| session `gitlab/` (only with a GitLab token), see [gitlab.md](gitlab.md#in-the-container) | `/etc/stillsuit/gitlab` | ro |
 | session `ssh/` (only with SSH hosts), see [ssh.md](ssh.md#in-the-container) | `/etc/stillsuit/ssh` | ro |
 | session `ssh/config` (only with SSH hosts) | `/etc/ssh/ssh_config.d/stillsuit.conf` | ro |
 | session `claude/` | `~/.claude` | rw |
@@ -48,7 +49,7 @@ The container runs `claude` with the claude args, see [cli.md](cli.md). With SSH
 
 Rules:
 
-- Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, the host `~/.ssh` or anything at `~/.ssh`.
+- Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, `~/.config/glab-cli`, the host `~/.ssh` or anything at `~/.ssh`.
 - Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
 - The project dir and the added dirs come right after the `HOME` tmpfs. The project dir comes first, then the added dirs in the order given.
 - An added dir that contains the project dir replaces the project mount. Both would be read-write at the same path, so the project dir has no mount of its own. podman binds the added dir recursively, so the project dir is visible through it. claude still starts in the project dir.
@@ -200,7 +201,8 @@ Rules:
   - `http.https://github.com/.proxy` = the GitHub proxy URL
   - `url.https://github.com/.insteadOf` = `git@github.com:`
   - `url.https://github.com/.insteadOf` = `ssh://git@github.com/`
-- The `insteadOf` rules send SSH GitHub remotes through the GitHub proxy.
+  - only when a GitLab token was minted, for the GitLab host: the credential helper, `followRedirects` and the two `insteadOf` rules, see [gitlab.md](gitlab.md#in-the-container)
+- The `insteadOf` rules send SSH GitHub remotes through the GitHub proxy, and SSH GitLab remotes to HTTPS with the session token.
 
 ## Network
 

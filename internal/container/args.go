@@ -288,6 +288,13 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 	}
 	add("url.https://github.com/.insteadOf", "git@github.com:")
 	add("url.https://github.com/.insteadOf", "ssh://git@github.com/")
+	// Then the entries of the contribution, for example the GitLab host.
+	for _, e := range spec.Contribution.GitConfig {
+		if e.Key == "" {
+			return nil, errors.New("container: empty git config key")
+		}
+		add(e.Key, e.Value)
+	}
 	env["GIT_CONFIG_COUNT"] = strconv.Itoa(n)
 	return env, nil
 }

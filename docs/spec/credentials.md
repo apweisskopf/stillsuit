@@ -4,6 +4,8 @@
 | --- | --- | --- |
 | GitHub token | never | host memory, in the GitHub proxy |
 | `gh` placeholder token | a dummy value | nowhere, it is not valid |
+| GitLab host token | never | the `glab` login on the host, in host memory during the session |
+| GitLab session token | yes, at most 48 hours | the session dir, read-only mount. Its id is kept in the state dir |
 | AWS role credentials | yes, short-lived | the session dir, read-only mount |
 | Claude Code token | yes, 1 year | `~/.config/stillsuit/claude-token` on the host |
 | SSH private keys | never | the host ssh-agent, behind the SSH agent filter |
@@ -19,6 +21,15 @@ The container side:
 - No GitHub token is inside. The `gh` wrapper removes token variables and sets a dummy `GH_TOKEN`, see [image.md](image.md).
 - The proxy overwrites the `Authorization` header. It never swaps the dummy for the real token.
 - The git identity comes from the host `user.name` and `user.email`, see [container.md](container.md).
+
+## GitLab
+
+GitLab enforces the scope, like AWS. At start stillsuit mints a fine-grained personal access token from the developer's host token, for the projects in the `gitlab` rules only. The token goes into the container as a file, and git uses it for the GitLab host only. stillsuit revokes it at exit and revokes leftovers of crashed sessions at the next start. See [gitlab.md](gitlab.md).
+
+- The host token comes from `glab`, also when `glab` keeps it in the keyring. No env var or file fallback. It stays on the host.
+- The agent can read and copy the session token. It reaches git on the configured projects only and lives at most 48 hours.
+- A record in the state dir holds the token id, never the token.
+- Without a `gitlab` section, `glab` is not called and nothing is minted.
 
 ## AWS
 

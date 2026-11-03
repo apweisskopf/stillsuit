@@ -77,8 +77,9 @@ Dirs cannot be added to a running session.
 | --- | --- | --- |
 | `aws_profiles` | none | List of AWS profile names used when no `--aws-profile` flag is given. Flags replace the list. |
 | `ssh_hosts` | none | List of `user@host` or `user@host:port` entries used when no `--ssh-host` flag is given. Flags replace the list. See [SSH hosts](#ssh-hosts) and [ssh.md](ssh.md). |
-| `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS. A leading `~/` is expanded to the home dir. The GitHub proxy, the image and the image build all trust it, see [image.md](image.md). |
+| `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS or a GitLab host with a private CA. A leading `~/` is expanded to the home dir. The GitHub proxy, the GitLab calls on the host, the image and the image build all trust it, see [image.md](image.md). |
 | `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied. See below. |
+| `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
 
 The file is read strictly. These are errors, and the message names the file:
 
@@ -88,6 +89,7 @@ The file is read strictly. These are errors, and the message names the file:
 - a relative `proxy_ca_file` after `~/` expansion
 - a `github` rule with unknown keys, a missing `match` or `permissions`, or an unknown permission name
 - a `github` match that is not `owner/repo`, that has an empty part, that has a character other than letters, digits, `-`, `_`, `.` and `*`, or that has a `.` in the owner part. GitHub owner names have no dots.
+- a `gitlab` value that is not an object, unknown keys in it, a missing `host` or `rules`, or a rule that breaks the [GitLab rules](#the-gitlab-section)
 - an `ssh_hosts` value that is not a list of strings, an entry that breaks the [SSH host rules](#ssh-hosts), or a duplicate entry. A duplicate `--ssh-host` flag is not an error, it counts once. This is the same as for AWS profiles.
 
 ### The `github` section
@@ -108,6 +110,29 @@ The file is read strictly. These are errors, and the message names the file:
 - There are no defaults and no old-format fallback. A config without the section has no GitHub access.
 
 The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md#access-rules). Rules and permission sets are separate on purpose, so custom sets and finer rules can come later without a change of shape.
+
+### The `gitlab` section
+
+```json
+{
+  "gitlab": {
+    "host": "gitlab.example.com",
+    "rules": [
+      { "match": "team/secret", "permissions": "read" },
+      { "match": "team/**", "permissions": "write" }
+    ]
+  }
+}
+```
+
+- `host` is a DNS name with the same rules as an SSH host name. No scheme, no port, no path, no IP address. GitLab is reached over HTTPS on port 443.
+- `host` is compared without case and lowercased when the config is loaded.
+- `host` must not be `github.com`, `api.github.com`, `uploads.github.com` or a subdomain of `github.com`.
+- `rules` is a list. Each rule has `match` and `permissions` (`read` or `write`) and no other key.
+- `match` is `**` alone or has at least two segments split by `/`. A segment is not empty and uses letters, digits, `-`, `_`, `.` and `*`. A `**` segment is allowed, but `**` must be a whole segment. `***` is an error.
+- An empty `rules` list is valid. No project gets access.
+
+The meaning of the rules is in [gitlab.md](gitlab.md#rules).
 
 ### SSH hosts
 
@@ -143,7 +168,7 @@ An empty list, or no key, means no SSH access. The meaning of an entry is in [ss
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, token, image, proxy, SSH agent filter, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
+| 1 | startup failed (preflight, token, GitLab token mint, image, proxy, SSH agent filter, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
 | 2 | bad arguments, `--bare`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
@@ -158,7 +183,7 @@ These rules apply to the project dir and to every added dir. stillsuit exits wit
 
 - `/`, the home dir, or a parent of the home dir
 - `~/.config` itself
-- equal to, a parent of or inside one of: `~/.config/stillsuit`, the stillsuit state dir, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.claude`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/Library`
+- equal to, a parent of or inside one of: `~/.config/stillsuit`, the stillsuit state dir, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.config/glab-cli`, `~/.claude`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/Library`
 - equal to, a parent of or inside a system dir: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/tmp`, and on macOS also `/private` and `/System`
 
 System dirs hold host sockets, such as ssh-agent, gpg-agent and the podman API socket. The podman socket would let the agent start a container with the whole disk. Other system dirs hide parts of the image and break the container. "A parent of" matters: `/var` contains `/var/run`. Each system dir is checked as written and with symlinks resolved, because on macOS `/tmp`, `/var` and `/etc` point into `/private`, and on Linux `/var/run` usually points to `/run`. A system dir that does not exist is skipped. Other dirs such as `/opt`, `/srv`, `/mnt` and `/home` are allowed.
@@ -177,6 +202,7 @@ Before any side effect or slow step, stillsuit checks the host. It prints one li
 
 - podman is missing or not usable (for example the podman machine is stopped)
 - `gh` is missing or not logged in to github.com
+- with a `gitlab` section: `glab` is missing, has no token for the host, cannot read it from the keyring or takes longer than 10 seconds. This is the only `glab` call at start. At exit `glab` runs at most once more, after a 401 on the revoke, see [gitlab.md](gitlab.md#host-token)
 - `aws` is missing while AWS profiles are set
 - `claude` is missing while no Claude token file exists
 - `proxy_ca_file` does not exist

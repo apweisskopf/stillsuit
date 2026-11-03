@@ -24,6 +24,7 @@ import (
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/fakegithub"
 	"stillsuit/internal/ghproxy/rules"
+	"stillsuit/internal/gitlab"
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
 )
@@ -224,6 +225,9 @@ echo "gh_exit=$?"
 [ -e "$HOME/.ssh" ] || [ -e /etc/stillsuit/ssh ] || [ -e /etc/ssh/ssh_config.d/stillsuit.conf ] && echo ssh_dir_exists
 [ -n "$SSH_AUTH_SOCK" ] && echo ssh_auth_sock_set
 env | grep -q '^STILLSUIT_SSH' && echo ssh_agent_env_set
+[ -e ` + gitlab.ContainerDir + ` ] && echo gitlab_dir_exists
+git config --list | grep -iE '^credential\.|followredirects|` + gitlab.ContainerDir + `' | sed 's/^/gitlab_git_config /'
+git config --get-regexp '^url\.' | grep -iv '^url\.https://github\.com/\.insteadof ' | sed 's/^/gitlab_git_config /'
 true
 `
 		out, _, _ := h.run(t, fake, rules.Config{}, script)
@@ -235,6 +239,13 @@ true
 		}
 		if strings.Contains(out, "lsremote_exit=0") || strings.Contains(out, "gh_exit=0") {
 			t.Error("a GitHub request worked without a github section")
+		}
+		// Without a gitlab section there is nothing of GitLab in the
+		// container.
+		for _, bad := range []string{"gitlab_dir_exists", "gitlab_git_config"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("output has %q without a gitlab section", bad)
+			}
 		}
 		// Without SSH hosts there is nothing of SSH in the container.
 		for _, bad := range []string{"ssh_dir_exists", "ssh_auth_sock_set", "ssh_agent_env_set"} {
@@ -344,7 +355,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	// sweep touches the developer's containers. Neither belongs in this test.
 	// The SSH part comes from the test, not from the host agent and the
 	// developer's known_hosts.
-	st.preflight = func(context.Context, Options, []string) (sshSetup, error) { return h.ssh, nil }
+	st.preflight = func(context.Context, Options, []string) (sshSetup, string, error) { return h.ssh, "", nil }
 	st.sweepContainers = func(string) ([]string, error) { return nil, nil }
 	var logPath, sessionDir, name, proxyURL, filterAddr, filterPassword string
 	openLogReal := st.openLog

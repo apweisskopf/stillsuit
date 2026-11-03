@@ -9,10 +9,10 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 1. Refuse to run as root.
 2. Check the project dir and the added dirs, see [cli.md](cli.md).
 3. Open the session log.
-4. Preflight, see [cli.md](cli.md). Check `proxy_ca_file`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
+4. Preflight, see [cli.md](cli.md). Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
 5. Remove containers and session dirs left by crashed runs (sweep, below).
 6. Create the session dir. Check that the project, added dir and home paths can be mounted.
-7. Get the GitHub token, then the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
+7. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
 8. Load or create the CA, then make sure the image exists, see [image.md](image.md).
 9. Write the AWS credentials for each profile.
 10. Prepare the Claude dir, see [container.md](container.md).
@@ -27,17 +27,18 @@ Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
 1. Remove the container (`podman rm -f --ignore`). It is registered before the container starts, so a container that podman left behind after an error is removed too.
 2. Stop the GitHub proxy and the SSH agent filter. Each closes its listener and all open connections.
-3. Delete the session dir. The lock is released before the lock file is deleted, see [Session dir](#session-dir):
+3. Revoke the GitLab session token, if a token record was written, also a pending one. A failed revoke keeps the token record for the next start, see [gitlab.md](gitlab.md#revoke-at-exit).
+4. Delete the session dir. The lock is released before the lock file is deleted, see [Session dir](#session-dir):
    1. Delete everything in the dir except `.lock`, while the lock is held.
    2. Release the lock.
    3. Delete `.lock` and the dir. A file or dir that is already gone counts as deleted.
-4. Close the log file. The log is kept.
+5. Close the log file. The log is kept.
 
 A failing step undoes only what was set up before it. A failing cleanup step does not stop the others. Its error is printed.
 
-Guarantee: after exit there is no container, no listening proxy or agent filter and no session dir. This is checked by hand, see [../testing.md](../testing.md).
+Guarantee: after exit there is no container, no listening proxy or agent filter, no active GitLab session token unless its revoke failed, and no session dir. This is checked by hand, see [../testing.md](../testing.md).
 
-One exception on NFS: another stillsuit start can have `.lock` open in the short gap between steps 3.2 and 3.3. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
+One exception on NFS: another stillsuit start can have `.lock` open in the short gap between steps 4.2 and 4.3. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
 
 ## Signals
 
@@ -45,13 +46,14 @@ One exception on NFS: another stillsuit start can have `.lock` open in the short
 - SIGTERM and SIGHUP end the session before and after the container started. The exit code is 128 plus the signal number. After the container exits, a second signal ends the process even while cleanup runs.
 - While the container runs, stillsuit ignores SIGINT. With a terminal, podman puts it in raw mode and Ctrl-C reaches claude as a key press. Without a terminal, podman gets the signal and forwards it.
 - SIGHUP is passed on to podman.
+- A signal during the GitLab revoke in the stop step aborts the revoke and keeps the token record. The next start revokes, see [gitlab.md](gitlab.md#revoke-at-exit).
 - On SIGTERM stillsuit signals podman. If podman does not stop within 10 seconds, it is killed. The container is removed in the stop step.
 
 ## Session dir
 
-- `~/.local/state/stillsuit/sessions/<random>`, mode 0700. The state dir is mode 0700 too. The `claude/` dir inside is mode 0711, see [container.md](container.md#nfs).
+- `~/.local/state/stillsuit/sessions/<random>`, mode 0700. The `<random>` part is the session id. It names the container label and the GitLab token. The state dir is mode 0700 too. The `claude/` dir inside is mode 0711, see [container.md](container.md#nfs).
 - It is under the home dir, not the system temp dir, because podman machine on macOS does not share the temp dir.
-- It holds the generated files: AWS credentials, the `ssh/` dir, `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
+- It holds the generated files: AWS credentials, the GitLab `gitlab/` dir, the `ssh/` dir, `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
 - Deleted at exit.
 - A lock (`flock` on `.lock` in the dir) is held for the whole session. A dead process frees it, which marks the session as dead.
 - After a new session takes the lock, it checks that `.lock` is still the file it locked: the file at that path has the same inode, and the locked file has a link count above 0. Otherwise a sweep or a stop deleted `.lock` in between. The new session then gives up that dir and creates a new one.
@@ -74,13 +76,13 @@ At every start, before the new session exists:
 
 A session is dead when its dir is gone, its lock is free, or the dir has no lock file and is older than 1 minute. A live session in another project is never touched, because its lock is held. Sweep errors are only logged. On systems without file locks the sweep does nothing.
 
-If a run crashes (for example `kill -9`), the next run removes the leftover dir and container.
+If a run crashes (for example `kill -9`), the next run removes the leftover dir and container. The GitLab token of a crashed session is revoked later in the start, from its token record, see [gitlab.md](gitlab.md#cleanup). The sweep itself does not call GitLab.
 
 ## Logs
 
 - `~/.local/state/stillsuit/logs/<time>-<random>.log`, mode 0600, in a dir with mode 0700. One file per run.
 - It is outside the session dir, so it survives the cleanup.
 - On an error stillsuit prints the log path.
-- It holds the session steps, the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the Claude dir notes, and the container start and exit.
+- It holds the session steps, the GitLab token id, name and projects (see [gitlab.md](gitlab.md#logging)), the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the Claude dir notes, and the container start and exit.
 - It never holds a token, the proxy password, the agent filter password, SSH sign data or AWS secrets.
 - Logs are not rotated.
