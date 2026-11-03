@@ -46,17 +46,23 @@ RUN case "$(uname -m)" in \
     && /tmp/aws/install \
     && rm -rf /tmp/aws /tmp/awscli.zip
 
-# gh, Claude Code and mise from their official apt repos. Every build passes
+# glab install script. Copied before the refresh arg, so a change to it does
+# not depend on the arg. It runs in the refresh layer below.
+COPY glab-install.sh /usr/local/lib/stillsuit/glab-install.sh
+
+# gh, Claude Code and mise from their official apt repos, and glab from its
+# release (no apt repo, see glab-install.sh). Every build passes
 # a new STILLSUIT_REFRESH value, so this layer and the ones after it always
 # run again and get the newest versions. The RUN command uses the value,
 # because some podman versions keep the cache when only a build arg changes.
 # gh: the real binary is /usr/bin/gh. Claude Code (stable channel) is a
 # native binary in /usr/bin and needs no Node.js. mise is what the agent
-# uses to install tools.
+# uses to install tools. glab: the real binary is /usr/bin/glab.
 ARG STILLSUIT_REFRESH
 RUN echo "refresh ${STILLSUIT_REFRESH}" \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh claude-code mise \
+    && sh /usr/local/lib/stillsuit/glab-install.sh \
     && install -D -m 0644 /dev/null /usr/lib/mise/.disable-self-update \
     && rm -rf /var/lib/apt/lists/*
 
@@ -83,6 +89,10 @@ ENV PATH=/opt/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 # gh wrapper. /usr/local/bin comes before /usr/bin in PATH.
 COPY gh-wrapper.sh /usr/local/bin/gh
 RUN chmod 0755 /usr/local/bin/gh
+
+# glab wrapper, same place.
+COPY glab-wrapper.sh /usr/local/bin/glab
+RUN chmod 0755 /usr/local/bin/glab
 
 # SSH relay and its start script. Used only with SSH hosts. The relay runs
 # with /usr/bin/python3, so a python3 from mise cannot replace it.

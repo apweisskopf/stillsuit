@@ -89,9 +89,13 @@ func TestEnsureAndTrust(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 
+	// HOME is a writable tmpfs, as in a session. glab needs a writable
+	// config dir under it.
+	const home = "/home/stillsuit"
 	run := func(env []string, cmd ...string) (string, error) {
 		args := []string{"run", "--rm", "--userns=keep-id", "--user", "1000:1000",
-			"--cap-drop=ALL", "--security-opt=no-new-privileges"}
+			"--cap-drop=ALL", "--security-opt=no-new-privileges",
+			"--mount", "type=tmpfs,destination=" + home + ",tmpfs-mode=0700,U=true", "-e", "HOME=" + home}
 		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
 		args = append(args, env...)
 		args = append(args, tag)
@@ -107,7 +111,7 @@ func TestEnsureAndTrust(t *testing.T) {
 		// Any protocol error is fine, a trust error is not.
 		t.Errorf("git trust: %v %q", err, o)
 	}
-	for _, cmd := range [][]string{{"gh", "--version"}, {"aws", "--version"}, {"claude", "--version"}} {
+	for _, cmd := range [][]string{{"gh", "--version"}, {"aws", "--version"}, {"claude", "--version"}, {"/usr/bin/glab", "--version"}} {
 		if o, err := run([]string{"-e", "STILLSUIT_GITHUB_PROXY=http://p:1"}, cmd...); err != nil {
 			t.Errorf("%v: %v\n%s", cmd, err, o)
 		}
@@ -125,6 +129,27 @@ func TestEnsureAndTrust(t *testing.T) {
 	if err != nil || !strings.Contains(o, "HTTPS_PROXY=http://p:1\n") || !strings.Contains(o, "GH_TOKEN=stillsuit-dummy-token\n") ||
 		strings.Contains(o, "GITHUB_TOKEN=") || strings.Contains(o, "NO_PROXY=") || strings.Contains(o, "no_proxy=") {
 		t.Errorf("wrapper: %v %q", err, o)
+	}
+	// The glab wrapper exits 1 without the token file.
+	if o, err := run([]string{"-e", "STILLSUIT_GITLAB_HOST=gitlab.example.com"}, "glab", "--version"); err == nil || !strings.Contains(o, "session token") {
+		t.Errorf("glab without token file: %v %q", err, o)
+	}
+	// With the token file and the var, the wrapper hands the token and the
+	// GLAB_* settings to glab and removes the outer token vars. Run a copy
+	// with env in place of the real glab.
+	o, err = run([]string{"-e", "STILLSUIT_GITLAB_HOST=gitlab.example.com", "-e", "GITLAB_TOKEN=outer", "-e", "GITLAB_ACCESS_TOKEN=outer", "-e", "OAUTH_TOKEN=outer"},
+		"sh", "-c", "mkdir -p /tmp/gl && echo session-token > /tmp/gl/token && "+
+			"sed 's#/usr/bin/glab#/usr/bin/env#; s#/etc/stillsuit/gitlab/token#/tmp/gl/token#' /usr/local/bin/glab > /tmp/glab-test && sh /tmp/glab-test")
+	if err != nil || !strings.Contains(o, "GITLAB_TOKEN=session-token\n") || !strings.Contains(o, "GITLAB_HOST=gitlab.example.com\n") ||
+		!strings.Contains(o, "GLAB_API_PROTOCOL=https\n") || !strings.Contains(o, "GLAB_GIT_PROTOCOL=https\n") ||
+		!strings.Contains(o, "GLAB_NO_PROMPT=1\n") || !strings.Contains(o, "GLAB_CHECK_UPDATE=false\n") ||
+		!strings.Contains(o, "GLAB_SEND_TELEMETRY=false\n") || strings.Contains(o, "GITLAB_ACCESS_TOKEN=") ||
+		strings.Contains(o, "OAUTH_TOKEN=") || strings.Contains(o, "outer") {
+		t.Errorf("glab wrapper: %v %q", err, o)
+	}
+	o, err = run(nil, "sh", "-c", "command -v glab")
+	if err != nil || o != "/usr/local/bin/glab\n" {
+		t.Errorf("glab path: %v %q", err, o)
 	}
 	o, err = run(nil, "sh", "-c", "command -v gh; echo $DISABLE_AUTOUPDATER")
 	if err != nil || !strings.HasPrefix(o, "/usr/local/bin/gh\n") || !strings.HasSuffix(strings.TrimSpace(o), "1") {

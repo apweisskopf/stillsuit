@@ -41,7 +41,7 @@ Claude Code, gh, glab and mise are the latest versions at build time, on purpose
 
 ## The glab wrapper
 
-- Without the GitLab token file or `STILLSUIT_GITLAB_HOST` it exits 1 with a message and never runs `glab`.
+- Without the GitLab token file or `STILLSUIT_GITLAB_HOST` it exits 1 with a message for each case and never runs `glab`.
 - It unsets `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN`.
 - It sets `GITLAB_TOKEN` from the token file, `GITLAB_HOST` from `STILLSUIT_GITLAB_HOST` and a few `GLAB_*` settings, then runs the real `glab`.
 
