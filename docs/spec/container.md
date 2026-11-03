@@ -180,6 +180,7 @@ Not handled:
 | `STILLSUIT_GITHUB_PROXY` | the GitHub proxy URL with the session password |
 | `AWS_PROFILE` | only with exactly one AWS profile, see [credentials.md](credentials.md) |
 | `SSH_AUTH_SOCK` | `/tmp/stillsuit-ssh/agent.sock`, only with SSH hosts, see [ssh.md](ssh.md) |
+| `STILLSUIT_GITLAB_HOST` | the GitLab host in lowercase, only when a GitLab token was minted. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
 | `STILLSUIT_SSH_AGENT` | `host.containers.internal:<port>` of the SSH agent filter, only with SSH hosts |
 | `STILLSUIT_SSH_AGENT_PASSWORD` | the filter password, only with SSH hosts |
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` | git config, see below |

@@ -20,14 +20,11 @@ GitHub:
   - API-created branches and tags (`POST .../git/refs`, body limited to `refs/heads/` and `refs/tags/`)
 - a more flexible rule model: custom permission sets and finer rules, for example per branch or per operation. The config shape already separates rules from permission sets.
 - for GraphQL, allow only the queries `gh` sends for PRs, issues and comments, and tie queries to a repo
-- other git hosting services, with the same pattern. GitLab git is done, see [spec/gitlab.md](spec/gitlab.md).
+- other git hosting services, with the same pattern. GitLab git and `glab` are done, see [spec/gitlab.md](spec/gitlab.md).
 - git LFS, `raw.githubusercontent.com` for private repos and GitHub Enterprise hosts
 
 GitLab:
 
-- REST reads through `glab` in the container, with the session token from the session dir. The `read` set gets the REST read permissions `glab` needs, such as `read_project`, `read_merge_request` and `read_pipeline`.
-- merge request creation and comments. The `write` set gets permissions such as `create_merge_request`. Issues and notes may sit under work items, look up their permission names with `accessTokenPermissions`.
-- waves 2 and 3 ship together as one PR.
 - git LFS and more than one GitLab host
 
 AWS:

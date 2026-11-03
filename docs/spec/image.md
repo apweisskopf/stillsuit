@@ -7,6 +7,7 @@ stillsuit builds its image locally from an embedded Containerfile. The first run
 - Base: `debian:trixie-slim`, the current Debian stable. It works on arm64 and amd64.
 - Claude Code, from the official apt repo (stable channel). It is a native binary in `/usr/bin` and needs no Node.js.
 - gh, from the official GitHub CLI apt repo.
+- glab, from the `.deb` of the newest GitLab CLI release on gitlab.com, see [Layers](#layers).
 - Tools from Debian:
   - git, curl, wget, ripgrep, jq, less, tree, patch, file, procps and openssh-client
   - unzip, zip, xz-utils and bzip2. Some mise downloads are `.tar.xz`.
@@ -18,6 +19,7 @@ stillsuit builds its image locally from an embedded Containerfile. The first run
 - The stillsuit CA certificate in the system trust store.
 - The upstream proxy CA in the system trust store, if `proxy_ca_file` is set.
 - A `gh` wrapper at `/usr/local/bin/gh`, ahead of the real `/usr/bin/gh` in `PATH`.
+- A `glab` wrapper at `/usr/local/bin/glab`, ahead of the real `/usr/bin/glab` in `PATH`.
 - The SSH relay and its start script, see [The SSH relay](#the-ssh-relay).
 - `DISABLE_AUTOUPDATER=1`. Claude Code never updates itself. Use `stillsuit --rebuild`.
 - `LANG=C.UTF-8` and `EDITOR=vi`.
@@ -29,13 +31,21 @@ Not in the image:
 - no per-session values. The proxy URL, its password and the git identity change each run, so they are set at run time
 - no git config. The routing to the GitHub proxy comes from `GIT_CONFIG_*` env vars
 
-Claude Code, gh and mise are the latest versions at build time, on purpose.
+Claude Code, gh, glab and mise are the latest versions at build time, on purpose.
 
 ## The gh wrapper
 
 - Without `STILLSUIT_GITHUB_PROXY` it exits 1 with a message and never talks to GitHub directly.
 - It unsets `GITHUB_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `GH_ENTERPRISE_TOKEN`, `NO_PROXY` and `no_proxy`. A `NO_PROXY` with `github.com` would skip the proxy.
 - It sets `HTTPS_PROXY` and `https_proxy` to the GitHub proxy URL and a dummy `GH_TOKEN=stillsuit-dummy-token`, then runs the real `gh`. `gh` refuses to run when logged out, which is why the dummy exists.
+
+## The glab wrapper
+
+- Without the GitLab token file or `STILLSUIT_GITLAB_HOST` it exits 1 with a message and never runs `glab`.
+- It unsets `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN`.
+- It sets `GITLAB_TOKEN` from the token file, `GITLAB_HOST` from `STILLSUIT_GITLAB_HOST` and a few `GLAB_*` settings, then runs the real `glab`.
+
+The details are in [gitlab.md](gitlab.md#glab).
 
 ## The SSH relay
 
@@ -56,7 +66,7 @@ ssh needs a unix socket for `SSH_AUTH_SOCK`. The SSH agent filter on the host li
 - Without `proxy_ca_file` the hash is computed as if the option did not exist.
 - A change to any input gives a new tag and a rebuild. The old image stays.
 - If the tag exists, nothing is built. A podman error other than "no such image" stops the start and shows the podman stderr.
-- Every build refreshes gh, Claude Code and mise to the newest versions in their repos. The Debian packages and the AWS CLI come from the layer cache. So a new tag, for example after a new CA, never gets older tools than the image it replaces.
+- Every build refreshes gh, glab, Claude Code and mise to the newest versions. The Debian packages and the AWS CLI come from the layer cache. So a new tag, for example after a new CA, never gets older tools than the image it replaces.
 - `stillsuit --rebuild` builds even if the tag exists, with `--pull=newer` and the layer cache. A newer base image redoes all layers anyway, since they build on it.
 - `stillsuit --rebuild-all` builds with `--no-cache --pull=newer`. It redoes every layer, also the Debian packages and the AWS CLI.
 - Neither rebuild changes the tag.
@@ -76,8 +86,17 @@ The layer order keeps builds fast:
 1. The upstream proxy CA.
 2. All Debian packages, with one `apt-get update`. The install and `update-ca-certificates` come first, which also trusts the proxy CA from layer 1. Then the layer downloads the apt keys with curl and writes the sources for gh, Claude Code and mise. It installs nothing from them and runs no second `apt-get update`.
 3. The AWS CLI.
-4. The refresh layer: one `apt-get update`, then gh, Claude Code and mise from their repos, and the mise self-update marker. It comes after a build arg that gets a new value on every build. So every build redoes this layer and the ones after it. The command of this layer uses the value, so the cache misses even on podman versions that ignore a changed build arg alone. The build arg is not part of the tag hash.
-5. Env vars, the mise dir, the gh wrapper, the SSH relay and the stillsuit CA.
+4. The refresh layer: one `apt-get update`, then gh, Claude Code and mise from their repos, glab from its release, and the mise self-update marker. It comes after a build arg that gets a new value on every build. So every build redoes this layer and the ones after it. The command of this layer uses the value, so the cache misses even on podman versions that ignore a changed build arg alone. The build arg is not part of the tag hash.
+5. Env vars, the mise dir, the gh and glab wrappers, the SSH relay and the stillsuit CA.
+
+glab has no apt repo. The refresh layer installs it like this:
+
+- It asks the gitlab.com releases API of the GitLab CLI project for the newest release.
+- It downloads `glab_<version>_linux_<arch>.deb` and `checksums.txt` of that release. `<arch>` is `amd64` or `arm64`, from `dpkg --print-architecture`.
+- It checks the sha256 of the `.deb` against `checksums.txt`. Any failed call, the releases API or a download, fails the build, the same as a checksum mismatch or a missing line.
+- It installs the `.deb` with `apt-get`.
+
+The release has no signature. The checksum guards against a broken download, not against a tampered release.
 
 ## CAs
 
@@ -88,7 +107,7 @@ The container trusts two CAs:
 
 `proxy_ca_file` must hold at least one PEM certificate, otherwise stillsuit stops before the build with an error that names the file.
 
-Claude Code, gh, git, curl and the AWS CLI must all trust both CAs. Claude Code and the AWS CLI are believed to read the system store, so `NODE_EXTRA_CA_CERTS` and `AWS_CA_BUNDLE` are not set. This is not yet verified behind a real inspecting proxy, see [../testing.md](../testing.md).
+Claude Code, gh, glab, git, curl and the AWS CLI must all trust both CAs. glab reads the system store. Claude Code and the AWS CLI are believed to read the system store, so `NODE_EXTRA_CA_CERTS` and `AWS_CA_BUNDLE` are not set. This is not yet verified behind a real inspecting proxy, see [../testing.md](../testing.md).
 
 ### The stillsuit CA
 
