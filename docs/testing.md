@@ -66,7 +66,7 @@ In a session the `gh` wrapper sets `HTTPS_PROXY` to the session proxy, which hol
 | Test | Time | What it checks |
 | --- | --- | --- |
 | `internal/ghproxy` git, curl, gh | short | git and gh on the host through the proxy. With a read config a push is denied. With a write config a push, a release with an asset and an allowed mutation reach the fake |
-| `internal/image` `TestEnsureAndTrust` | about 2 min | first build, second run reuses it, curl trusts a leaf, git has no certificate error, `gh`, `aws`, `claude` and `/usr/bin/glab` run, the `gh` wrapper refuses without its variable, the `glab` wrapper exits 1 without a token file and with one hands `GITLAB_TOKEN` and the `GLAB_*` values to `glab` without the outer token vars, `command -v glab` is `/usr/local/bin/glab`, `DISABLE_AUTOUPDATER=1` |
+| `internal/image` `TestEnsureAndTrust` | about 2 min | first build, second run reuses it, curl trusts a leaf, git has no certificate error, `gh`, `aws`, `claude` and `/usr/bin/glab` run, the `gh` wrapper refuses without its variable, the `glab` wrapper exits 1 without a token file and with one hands `GITLAB_TOKEN` and the `GLAB_*` values to `glab` without the outer token vars, with `STILLSUIT_GITLAB_ROOT` it sets `GITLAB_SUBFOLDER` and drops an outer `GITLAB_API_HOST`, `GITLAB_URI` and `GL_HOST`, `command -v glab` is `/usr/local/bin/glab`, `DISABLE_AUTOUPDATER=1` |
 | `internal/image` `TestProxyCATrust` | about 75 s | both CAs are in the store, curl trusts a leaf from the test proxy CA |
 | `internal/image` `TestSSHRelay` | not measured | the relay against a TCP stub with a password check: `ssh-add -l` lists the stub key, socket dir 0700 and socket 0600, the command runs in place of the start script with its exit code, a wrong password gets no agent, exit 122 without the filter env |
 | `internal/container` | about 75 s | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is writable, the exit code passes through, the container is gone, a missing image gives a podman error |
@@ -112,9 +112,9 @@ Unit:
 - Ctrl-C during the mint: the start aborts and the stop step looks up the pending name
 - the log holds neither the session token nor any host token, also the one `glab` returns at the re-read after a 401 at exit
 - a signal during the revoke at exit aborts it and keeps the record
-- `STILLSUIT_GITLAB_HOST` holds the host after a mint
+- `STILLSUIT_GITLAB_HOST` holds the host after a mint. `STILLSUIT_GITLAB_ROOT` is set only when the host has a context root
 - without a `gitlab` section or without a matched project: no `/etc/stillsuit/gitlab`, no `STILLSUIT_GITLAB_HOST` and no GitLab git config. Without a section, no GitLab step runs
-- the `glab` wrapper with a copy that runs a fake `glab`: the session token is only in the env of the fake, the outer `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` are removed, the `GLAB_*` values and `GITLAB_HOST`, the token is read again on each call, exit 1 and no run of the fake without the token file or `STILLSUIT_GITLAB_HOST`
+- the `glab` wrapper with a copy that runs a fake `glab`: the session token is only in the env of the fake, the outer `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` are removed, the `GLAB_*` values and `GITLAB_HOST`, the outer `GITLAB_URI`, `GL_HOST`, `GITLAB_API_HOST` and `GITLAB_SUBFOLDER` are removed, `GITLAB_SUBFOLDER` is set from `STILLSUIT_GITLAB_ROOT` only when that is set and not empty, the token is read again on each call, exit 1 and no run of the fake without the token file or `STILLSUIT_GITLAB_HOST`
 
 Integration:
 
@@ -292,6 +292,7 @@ Against a throwaway GitLab 19.2 or later with a test user. Run on macOS and on L
 - [ ] `glab mr create` without `--target-branch` on GitLab CE. Pass: a warning, and the default branch is the target.
 - [ ] The token goes only to the configured host. Run `glab` against another host, for example with `GITLAB_REPO` or `-R` naming it. Pass: the session token is not sent to that host.
 - [ ] A clone whose git remote points at another host. Pass: `glab` refuses. Outside a clone, `-R group/project` works.
+- [ ] A host under a context root, for example `"host": "gitlab.example.com/git"`. Pass: the mint, `git ls-remote`, a push and `glab mr list -R group/project` work. The session token goes only to URLs under `https://gitlab.example.com/git/`. `git@gitlab.example.com:group/project.git` is rewritten to the HTTPS form under the root.
 - [ ] `glab auth status`. Pass: it says the host is not authenticated, and other commands work.
 - [ ] `glab api graphql` with a query for a project with access and one without. Pass: the first works, the second returns `null`.
 - [ ] The token is not in the agent env. Pass: `env` in the session has no `GITLAB_TOKEN`, and `glab` still works.

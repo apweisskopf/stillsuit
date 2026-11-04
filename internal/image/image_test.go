@@ -447,6 +447,9 @@ func glabWrapperSetup(t *testing.T) (dir, wrapper, tokenFile string) {
 	if !strings.Contains(s, `"${`+session.EnvGitLabHost+`:-}"`) || !strings.Contains(s, `"$`+session.EnvGitLabHost+`"`) {
 		t.Fatalf("wrapper does not read %s", session.EnvGitLabHost)
 	}
+	if !strings.Contains(s, `"${`+session.EnvGitLabRoot+`:-}"`) || !strings.Contains(s, `"$`+session.EnvGitLabRoot+`"`) {
+		t.Fatalf("wrapper does not read %s", session.EnvGitLabRoot)
+	}
 	s = strings.Replace(s, "token_file="+gitlab.ContainerToken, "token_file="+tokenFile, 1)
 	s = strings.Replace(s, "exec /usr/bin/glab ", "exec "+fake+" ", 1)
 	wrapper = filepath.Join(dir, "wrapper.sh")
@@ -520,6 +523,49 @@ func TestGlabWrapperEnv(t *testing.T) {
 	}
 	if args, _ := os.ReadFile(filepath.Join(dir, "args")); string(args) != "mr\nview\n5\n" {
 		t.Errorf("args: %q", args)
+	}
+}
+
+// The wrapper removes outer host settings of glab and sets GITLAB_SUBFOLDER
+// from STILLSUIT_GITLAB_ROOT only when that is set and not empty.
+func TestGlabWrapperContextRoot(t *testing.T) {
+	outer := []string{
+		"GITLAB_URI=https://other.example.com", "GL_HOST=other.example.com",
+		"GITLAB_API_HOST=other.example.com/x", "GITLAB_SUBFOLDER=outer-root",
+	}
+	cases := map[string]struct {
+		root    []string
+		want    string
+		wantSet bool
+	}{
+		"root":       {[]string{"STILLSUIT_GITLAB_ROOT=git/Sub"}, "git/Sub", true},
+		"no root":    {nil, "", false},
+		"empty root": {[]string{"STILLSUIT_GITLAB_ROOT="}, "", false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir, wrapper, tokenFile := glabWrapperSetup(t)
+			if err := os.WriteFile(tokenFile, []byte("session-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := append([]string{"STILLSUIT_GITLAB_HOST=gitlab.example.com"}, outer...)
+			if out, err := runWrapper(t, wrapper, append(env, tc.root...)); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			got := envMap(t, filepath.Join(dir, "env"))
+			for _, k := range []string{"GITLAB_URI", "GL_HOST", "GITLAB_API_HOST"} {
+				if v, ok := got[k]; ok {
+					t.Errorf("%s leaked: %q", k, v)
+				}
+			}
+			v, ok := got["GITLAB_SUBFOLDER"]
+			if ok != tc.wantSet || v != tc.want {
+				t.Errorf("GITLAB_SUBFOLDER = %q (set %v), want %q (set %v)", v, ok, tc.want, tc.wantSet)
+			}
+			if got["GITLAB_HOST"] != "gitlab.example.com" {
+				t.Errorf("GITLAB_HOST = %q", got["GITLAB_HOST"])
+			}
+		})
 	}
 }
 

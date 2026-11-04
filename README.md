@@ -69,6 +69,13 @@ Every other argument goes to `claude` unchanged. A claude value that looks like 
   ],
   "aws_profiles": ["dev-readonly"],
   "ssh_hosts": ["deploy@build.example.com", "deploy@db.example.com:2222"],
+  "gitlab": {
+    "host": "gitlab.example.com",
+    "rules": [
+      { "match": "team/secret", "permissions": "read" },
+      { "match": "team/**", "permissions": "write" }
+    ]
+  },
   "proxy_ca_file": "/path/to/extra-ca.pem"
 }
 ```
@@ -78,6 +85,7 @@ Every other argument goes to `claude` unchanged. A claude value that looks like 
 | `github` | Ordered list of rules. Each has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`). The first match wins. A repo with no match is denied. Without this key, all GitHub access is denied. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
 | `ssh_hosts` | SSH logins the agent may use, as `user@host` or `user@host:port`. Each host needs a line in a known_hosts file that ssh uses, for example `~/.ssh/known_hosts`. Jump hosts need their own entry. Uses your ssh-agent, so `SSH_AUTH_SOCK` must be set. Flags replace this list. |
+| `gitlab` | One self-hosted GitLab host and its ordered access rules, `host` and a `rules` list. Each rule has `match`, a project path where `*` matches inside one segment and `**` matches any number of segments, and `permissions` (`read` or `write`). A project with no matching rule is denied. Without this key, GitLab support is off. `host` is a host name, with an optional context root if GitLab is served under a path, for example `"host": "gitlab.example.com/git"` when its API is at `https://gitlab.example.com/git/api/v4`. The host name is lowercased, the root keeps its case. `glab` must be logged in to the host on your machine. With a context root, log in with `glab auth login --hostname gitlab.example.com/git`. |
 | `proxy_ca_file` | Absolute path, or starting with `~/`, to a PEM file with extra CA certificates. Set it if an upstream proxy inspects TLS. |
 
 If you are behind an upstream proxy, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container as they are. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.
