@@ -119,6 +119,17 @@ Each start step that sets something up registers its undo step. A failure undoes
 
 A stillsuit command such as `stillsuit add` runs on the host in another terminal. It finds the session by its dir and `session.json`, and talks to the session over the control channel.
 
+Before the transport, `cmd/stillsuit` does the work that needs no session:
+
+1. `run` sends a reserved word in the first argument to the command code. Everything else starts a session.
+2. `parseCommand` turns the words into a `Command`. A bad line is exit 2 with the usage, `-h` prints the usage. No config is read.
+3. The command refuses to run as root.
+4. It picks the session from `control.Sessions`: `-s`, the only running one, or a menu.
+5. `add` and `remove` ask for the kind and the values, or take them from the line. The `kindCmd` of the kind checks the values and builds the payload.
+6. After the answer, the `kindCmd` prints the result. `list` and `ps` print on stdout, everything else on stderr.
+
+`exec` is the one command that runs a process. It sends one request with the first word and gets the container name back. It then runs `podman exec` itself on the terminal, so the shell is not part of the request and the exit code is the one of podman.
+
 ```
 command (host)                          session (host)
 --------------                          --------------
@@ -242,7 +253,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 
 | Package | Component |
 | --- | --- |
-| `cmd/stillsuit` | entry point and argument parsing |
+| `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove` and `exec`. A `kindCmd` per kind holds the values and the output of that kind |
 | `internal/app` | start and stop order, preflight, project and added dir guard, finding the known_hosts files with `ssh -G` |
 | `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) |
 | `internal/session` | session dir, lock, log, sweep, shared types |
@@ -276,6 +287,7 @@ Import rules:
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the tests import `internal/config` for the test helper `HostProxyCA`.
 - `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy`. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
+- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
 - `internal/sshagent` imports `internal/config` for the `ssh_hosts` list. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.

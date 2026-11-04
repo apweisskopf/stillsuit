@@ -5,10 +5,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"syscall"
+
+	"golang.org/x/term"
 
 	"stillsuit/internal/app"
 	"stillsuit/internal/config"
+	"stillsuit/internal/control"
 	"stillsuit/internal/ghproxy"
 )
 
@@ -22,6 +26,9 @@ func main() {
 }
 
 func run(argv []string) int {
+	if startsCommand(argv) {
+		return runCommandMain(argv)
+	}
 	args, err := parseArgs(argv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "stillsuit:", err)
@@ -76,4 +83,37 @@ func run(argv []string) int {
 		}
 	}
 	return code
+}
+
+// startsCommand reports whether argv is a command line. A reserved word
+// counts only as the first argument.
+func startsCommand(argv []string) bool {
+	return len(argv) > 0 && isCommandWord(argv[0])
+}
+
+// runCommandMain runs a command on a running session. It reads no config.
+func runCommandMain(argv []string) int {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "stillsuit:", err)
+		return 1
+	}
+	tty := func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
+	e := &cmdEnv{
+		Stdin:       os.Stdin,
+		Stdout:      os.Stdout,
+		Stderr:      os.Stderr,
+		Home:        home,
+		Client:      &control.Client{Version: version},
+		Interactive: tty(os.Stdin) && tty(os.Stderr),
+		TTY:         tty(os.Stdin) && tty(os.Stdout),
+		EUID:        os.Geteuid(),
+		UID:         os.Getuid(),
+		GID:         os.Getgid(),
+		Getenv:      os.Getenv,
+	}
+	// Ctrl-C ends a wait or a prompt with exit code 130.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return runCommand(ctx, e, argv)
 }

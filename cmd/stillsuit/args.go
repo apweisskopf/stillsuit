@@ -195,8 +195,20 @@ func resolveSSHHosts(cfg, flags []config.SSHHost) []config.SSHHost {
 }
 
 const usage = `Usage: stillsuit [stillsuit flags] [claude args]
+       stillsuit COMMAND ...
 
 Runs Claude Code in a container for the current directory.
+
+Commands change or reach a running session. COMMAND is the first argument.
+Run stillsuit COMMAND -h for the usage of one.
+  ps      List the running sessions.
+  list    Show what a session has: AWS profiles, GitHub rules, SSH hosts.
+  add     Give a session more of a kind (aws, github or ssh).
+  remove  Take something away from a session.
+  exec    Run a shell or a command in the container of a session.
+  init    Not available yet.
+A reserved word that is not the first argument goes to claude. Put "--" in
+front to send one first, for example: stillsuit -- ps
 
 Stillsuit flags:
   --add-dir PATH      Mount this dir too and give it to claude. Takes one

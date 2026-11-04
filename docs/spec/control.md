@@ -64,7 +64,7 @@ Flags and arguments:
 - `--last` belongs to `add github`. With another kind or without a kind it is an error with exit code 2.
 - `-h` and `--help` after a command word print the usage of that command and exit 0.
 - Flags of a command can stand anywhere after the command word and before a bare `--`. After `--`, nothing is parsed.
-- Only `exec` takes a bare `--`. After `add`, `remove` or `list` it is an error with exit code 2.
+- Only `exec` takes a bare `--`. After `add`, `remove` or `list` it is an error with exit code 2. For `exec`, a bare `--` with nothing after it is an error with exit code 2.
 - An unknown flag, a value after `list KIND` or an argument to `ps` is an error with exit code 2. The message shows the usage of the command.
 - Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--config`, `--rebuild`, `--rebuild-all`) after a command word are unknown flags. A command never reads the config file.
 - A command refuses to run as root, like a session start.
@@ -148,6 +148,7 @@ ID          STARTED           PROJECT          AWS  GITHUB  SSH
 - A session that has a record but whose socket does not listen yet shows `starting` in place of the counts.
 - A session that is stopping shows `ending` in place of the counts.
 - A session without a control channel shows `no control` in place of the counts, see [Control channel](#control-channel).
+- Any other failure to get the counts shows `no answer`. A session that has stopped since the lock check is left out.
 - A session started by a stillsuit version without a control channel is not listed.
 - Two sessions can run in the same project dir. `ps` and the session menu tell them apart by id and start time.
 - Dead sessions are not listed. `ps` never deletes or sweeps anything. The next session start sweeps them, see [session.md](session.md#sweep).
@@ -243,7 +244,7 @@ What the shell gets:
 
 - The user is the developer, the same uid and gid as claude.
 - The dir is the project dir.
-- The shell is `bash` from the image, interactive, not a login shell.
+- The shell is plain `bash` from the image, not a login shell and not `bash -i`. bash is interactive when `podman exec` gets `-t`, which needs stdin and stdout to be terminals. With piped input it runs quietly.
 - The env is the env of the container, see [container.md](container.md#environment). It holds the same values that claude got at start, also the Claude token and the proxy passwords. `TERM` comes from the env of the command when it is set.
 - `podman exec` always gets `-i`. It gets `-t` only when stdin and stdout are both terminals, the same rule as for the container start.
 - The exit code is the code of the shell or command. 125, 126 and 127 come from podman, as for a session start.
@@ -413,7 +414,7 @@ control: fail add aws reason=version
 | 0 | the command did what it was asked, `ps` with no session, `-h` |
 | 1 | no running session, the session is not running, is starting, is busy or does not answer, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec`, a failed export or SSH check, a value the session refuses, a menu with nothing to choose, an aborted prompt, running as root |
 | 2 | bad arguments, an unknown kind or flag, `init` or a reserved kind of a later feature, a missing kind or value without a terminal, a bad value, a value the session does not have, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
-| 130 | Ctrl-C at a prompt or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel) |
+| 130 | Ctrl-C at a prompt or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |
 
 Errors start with `stillsuit:` and go to stderr.
