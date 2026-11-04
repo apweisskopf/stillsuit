@@ -1,16 +1,16 @@
 # SSH
 
-The agent can use SSH to a fixed list of `user@host` pairs. It signs with the keys of the host ssh-agent. No key enters the container.
+The agent can use SSH to a list of `user@host` pairs. The developer can change the list of a running session, see [Changes during a session](#changes-during-a-session). It signs with the keys of the host ssh-agent. No key enters the container.
 
 stillsuit serves a filtering agent to the container. The filter runs inside `stillsuit` on the host. It passes only allowed requests on to the host agent. It stops when `stillsuit` exits.
 
 - The host agent is the one in `SSH_AUTH_SOCK` on the host. It can be a local agent or an agent forwarded from another machine.
 - No key is created, copied or added.
-- Without any SSH host configured there is no filter, no `SSH_AUTH_SOCK` and no stillsuit ssh config or known_hosts in the container.
+- Every session starts the filter, the relay, the env vars and the mounts, also without any SSH host. The allowlist is then empty, and the filter denies every request, also the list of keys. ssh in the container refuses unknown hosts by default. The filter is the real limit. A login with a password and `-o` options that override the host key check stays possible. See [control.md](control.md#setup-at-start).
 
 ## Allowlist
 
-The list comes from `ssh_hosts` in the config file or from `--ssh-host` flags, see [cli.md](cli.md). Flags replace the config list.
+The list comes from `ssh_hosts` in the config file or from `--ssh-host` flags, see [cli.md](cli.md). Flags replace the config list. `stillsuit add ssh` and `remove ssh` change it during the session. Added entries go to the end of the list. List order is the order of the live list.
 
 ```json
 {
@@ -81,7 +81,7 @@ ssh-keyscan -t ed25519 HOST >> ~/.ssh/known_hosts
 
 An allowed host with no usable key and no usable CA key is a startup error with exit code 1, see [Known hosts files](#known-hosts-files).
 
-The keys, the CA keys and the revoked keys are fixed for the session.
+The keys and the CA keys of an entry are fixed from the time the entry is added, at start or later. The revoked keys only grow, see [Changes during a session](#changes-during-a-session).
 
 Two allowed hosts with the same host key count as one host for the filter. A user allowed for one name is allowed for every name with that key. A host certificate that is valid for several allowed hosts through a CA follows a stricter rule, see [Host certificates](#host-certificates).
 
@@ -122,7 +122,7 @@ How the files combine:
 - A path that exists but is not a regular file is a startup error that names the file. `/dev/null` is allowed and reads as empty.
 - A file that exists but cannot be read is a startup error that names the file. It could hold `@revoked` lines.
 
-The files are fixed for the session. Later changes to them or to the ssh config have no effect.
+The files are read at start for the entries of the start, and at `add ssh` for the new entries. Later changes to them or to the ssh config have no effect on entries that are already allowed.
 
 Startup errors, all in the preflight with exit code 1, see [cli.md](cli.md#preflight):
 
@@ -191,7 +191,7 @@ The filter handles one request at a time per connection. Each client connection 
 
 | Message | Decision |
 | --- | --- |
-| list identities (`REQUEST_IDENTITIES`) | passed on. The answer comes back unchanged. |
+| list identities (`REQUEST_IDENTITIES`) | passed on. The answer comes back unchanged. Denied while the allowlist is empty. |
 | `session-bind@openssh.com` extension | checked by the filter, see [Binds](#binds) |
 | sign (`SIGN_REQUEST`) | checked by the filter, see [Sign requests](#sign-requests). Flags pass unchanged. |
 | add identity, add constrained identity, remove, remove all | denied |
@@ -259,7 +259,7 @@ A certificate with more than 256 principals does not parse (`parse`), like in Op
 
 A certificate that is valid for no allowed host, and whose plain key no allowed host has, is denied:
 
-- with `cert-invalid` when an allowed host has its CA key. The log shows the first failed check for the first such host in config order.
+- with `cert-invalid` when an allowed host has its CA key. The log shows the first failed check for the first such host in list order.
 - with `host-unknown` otherwise
 
 The certificate is checked once, when the bind arrives. An accepted bind stays accepted on its connection after the certificate expires. OpenSSH also checks only at key exchange.
@@ -338,13 +338,13 @@ Accepted risk: root on a forwarding hop can use the forwarded agent while the co
 
 ## Host agent
 
-Checked in the preflight, only when SSH hosts are set, see [cli.md](cli.md#preflight):
+Checked in the preflight, only when SSH hosts are set at start, see [cli.md](cli.md#preflight), and again at each `add ssh`:
 
 - `SSH_AUTH_SOCK` is unset or empty: error.
 - The agent does not answer a list request within 5 seconds: error. The message names the socket path.
 - The agent holds no keys: a warning only. A key can be added on the host later.
 
-The socket path is read once at start. A new forwarded login on the host with a new path does not reach a running session.
+The socket path is read once at start, also without SSH hosts. A new forwarded login on the host with a new path does not reach a running session. `add ssh` uses the path from the start, not the one of the command. If it was unset at start, `add ssh` fails.
 
 During the session:
 
@@ -378,7 +378,7 @@ sshagent: deny add-identity reason=message
 sshagent: deny message reason=too-long
 ```
 
-The `host` lines come once at start, one per allowed host with the number of keys and CA keys found. A sign or bind line names the first allowed host, in config order, that the bind belongs to. A `cert-invalid` line adds `check=<check>`, see [Host certificates](#host-certificates). A `user-not-on-all-hosts` line adds `missing=<host>,<host>`, the CA hosts where the user is not allowed, in config order. A sign line names the host whenever the connection has a bind, also when it is denied. A sign through forwarding hops adds `via=<hop>,<hop>`.
+The `host` lines come at start and at each `add ssh`, one per new allowed host with the number of keys and CA keys found. Changes get `control:` lines, see [control.md](control.md#logging). A sign or bind line names the first allowed host, in list order, that the bind belongs to. A `cert-invalid` line adds `check=<check>`, see [Host certificates](#host-certificates). A `user-not-on-all-hosts` line adds `missing=<host>,<host>`, the CA hosts where the user is not allowed, in list order. A sign line names the host whenever the connection has a bind, also when it is denied. A sign through forwarding hops adds `via=<hop>,<hop>`.
 
 Reasons:
 
@@ -402,6 +402,18 @@ Reasons:
 | `user-not-on-all-hosts` | the bind belongs to several hosts through a CA, and the user is allowed on some of them but not on all, and on no key host |
 
 Other line kinds: `auth-fail`, `agent-error` and `agent-bind-fail`.
+
+## Changes during a session
+
+`stillsuit add ssh`, `remove ssh` and `list ssh` change and show the allowlist of a running session, see [control.md](control.md#ssh).
+
+- A new entry goes through the same checks as an entry at start: `ssh -G`, the known_hosts paths and files, and a usable key. A failed check changes nothing.
+- The keys and CA keys of a new entry come from the files read for it at the add. Other entries keep their keys.
+- `@revoked` keys of every file read at an add apply to every allowed host from then on. A remove never drops a revoked key.
+- The filter checks every bind and sign request against the allowlist as it is when the request arrives. A bind accepted before a remove counts only for hosts that are still allowed. The CA host rule uses the current list too.
+- The session `ssh/known_hosts` is rewritten in place for each change. The mounted dir shows the change at once.
+- A remove does not close an open ssh connection. ssh connection sharing can open new sessions over it without a new signature. Changes on the remote host stay. These are accepted risks, see [control.md](control.md#remove-ssh).
+- Nothing is written back to the config file.
 
 ## Out of scope
 

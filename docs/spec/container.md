@@ -27,7 +27,7 @@ The path does not exist in the image. `HOME` is an empty tmpfs (mode 0700, owned
 
 ## Command
 
-The container runs `claude` with the claude args, see [cli.md](cli.md). With SSH hosts it puts `/usr/local/bin/stillsuit-ssh-start` in front of `claude`. That script starts the SSH relay and then runs `claude` and the args in its place, see [image.md](image.md#the-ssh-relay). If the relay does not start, the script exits 122 before claude runs.
+The script `/usr/local/bin/stillsuit-ssh-start` starts the SSH relay and then runs `claude` and the args in its place, see [image.md](image.md#the-ssh-relay). The container runs it in front of `claude` in every session, see [control.md](control.md#setup-at-start). `claude` gets the claude args, see [cli.md](cli.md). With no SSH host the relay still starts, so a later `add ssh` works. stillsuit passes `required` as the first argument when the session has SSH hosts at start, and `optional` when it has none. When the relay does not start, the script exits 122 with `required`, before claude runs. With `optional` it prints a warning and runs claude.
 
 ## Mounts
 
@@ -35,10 +35,10 @@ The container runs `claude` with the claude args, see [cli.md](cli.md). With SSH
 | --- | --- | --- |
 | project dir, symlinks resolved. Not mounted when an added dir contains it | same path | rw |
 | each added dir, symlinks resolved, see [cli.md](cli.md#added-dirs) | same path | rw |
-| session `aws/` (only with AWS profiles) | `~/.aws` | ro |
+| session `aws/`, empty files with no AWS profile | `~/.aws` | ro |
 | session `gitlab/` (only with a GitLab token), see [gitlab.md](gitlab.md#in-the-container) | `/etc/stillsuit/gitlab` | ro |
-| session `ssh/` (only with SSH hosts), see [ssh.md](ssh.md#in-the-container) | `/etc/stillsuit/ssh` | ro |
-| session `ssh/config` (only with SSH hosts) | `/etc/ssh/ssh_config.d/stillsuit.conf` | ro |
+| session `ssh/`, also with no SSH host, see [ssh.md](ssh.md#in-the-container) | `/etc/stillsuit/ssh` | ro |
+| session `ssh/config`, also with no SSH host | `/etc/ssh/ssh_config.d/stillsuit.conf` | ro |
 | session `claude/` | `~/.claude` | rw |
 | session `claude.json` | `~/.claude.json` | rw |
 | session `managed-settings.json` | `/etc/claude-code/managed-settings.json` | ro |
@@ -49,6 +49,7 @@ The container runs `claude` with the claude args, see [cli.md](cli.md). With SSH
 
 Rules:
 
+- The session dir itself is never mounted. Its `session.json` and `control.sock` stay out of the container, see [control.md](control.md#control-channel).
 - Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, `~/.config/glab-cli`, the host `~/.ssh` or anything at `~/.ssh`.
 - Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
 - The project dir and the added dirs come right after the `HOME` tmpfs. The project dir comes first, then the added dirs in the order given.
@@ -78,7 +79,7 @@ Rules:
 - Dirs that stillsuit creates in the session `claude/` dir on the way to a mount target allow `go+x`.
 - If stillsuit creates `~/.claude/projects/<this project>/` on NFS, it creates it with mode 0711. It is the outer mount of the empty `memory/` mount.
 - stillsuit never changes the mode of a dir it did not create.
-- On Linux, at start, stillsuit checks the dirs it did not create, see [session.md](session.md#start) step 13. For each nested mount whose outer mount source is on NFS, every dir from the root of the outer mount down to the parent of the target must allow `go+x`. stillsuit finds NFS with `statfs`. Dirs on a local file system are never checked. On macOS podman machine reaches the home dir through the VM share, not as a subuid, so there is no check.
+- On Linux, at start, stillsuit checks the dirs it did not create, see [session.md](session.md#start) step 14. For each nested mount whose outer mount source is on NFS, every dir from the root of the outer mount down to the parent of the target must allow `go+x`. stillsuit finds NFS with `statfs`. Dirs on a local file system are never checked. On macOS podman machine reaches the home dir through the VM share, not as a subuid, so there is no check.
 - If a dir fails the check, stillsuit exits with code 1 before the container starts. The message says the dirs are on NFS and need `go+x`, and names each one. It prints the command to fix it: `chmod go+x` followed by all failing dirs as absolute paths, quoted for the shell where needed.
 
 With the mounts above, the only dir of the developer that the check can fail on is an existing `~/.claude/projects/<this project>/`. The project dir and the added dirs never nest, because a dir inside another one gets no mount of its own, see [cli.md](cli.md#added-dirs).
@@ -178,12 +179,11 @@ Not handled:
 | `DISABLE_AUTOUPDATER` | `1` |
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | `1` |
 | `STILLSUIT_GITHUB_PROXY` | the GitHub proxy URL with the session password |
-| `AWS_PROFILE` | only with exactly one AWS profile, see [credentials.md](credentials.md) |
-| `SSH_AUTH_SOCK` | `/tmp/stillsuit-ssh/agent.sock`, only with SSH hosts, see [ssh.md](ssh.md) |
+| `SSH_AUTH_SOCK` | `/tmp/stillsuit-ssh/agent.sock`, also with no SSH host, see [ssh.md](ssh.md) |
 | `STILLSUIT_GITLAB_HOST` | the GitLab host name in lowercase, without the context root, only when a GitLab token was minted. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
 | `STILLSUIT_GITLAB_ROOT` | the GitLab context root without leading or trailing `/`, only when a GitLab token was minted and the config has a context root. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
-| `STILLSUIT_SSH_AGENT` | `host.containers.internal:<port>` of the SSH agent filter, only with SSH hosts |
-| `STILLSUIT_SSH_AGENT_PASSWORD` | the filter password, only with SSH hosts |
+| `STILLSUIT_SSH_AGENT` | `host.containers.internal:<port>` of the SSH agent filter |
+| `STILLSUIT_SSH_AGENT_PASSWORD` | the filter password |
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` | git config, see below |
 | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | from the host git config, each only if set |
 | `GIT_TERMINAL_PROMPT` | `0`, so git fails at once instead of asking for a password |
@@ -191,6 +191,7 @@ Not handled:
 
 Rules:
 
+- stillsuit sets no `AWS_PROFILE`. The default profile is a `[default]` section in the files, so it can follow changes during the session, see [credentials.md](credentials.md#aws).
 - No other host variable passes. `GH_TOKEN` is not passed and no GitHub token is set. The host `SSH_AUTH_SOCK` is not passed.
 - Values reach podman through its own environment, so secrets do not show in the process list.
 - A package cannot set a variable that the container package owns (`HOME`, proxy variables, git identity, `GIT_TERMINAL_PROMPT`). That is an error.
