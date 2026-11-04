@@ -9,6 +9,12 @@ import (
 // lockName is the lock file inside each session dir.
 const lockName = ".lock"
 
+// StoppingName is the empty file that marks a session as ending. The
+// control channel creates it. removeDir deletes it right before it
+// releases the lock, so a session that holds its lock and has no stopping
+// file is not ending.
+const StoppingName = "stopping"
+
 // graceAge is how old a session dir without a lock file must be before
 // Sweep removes it. A new dir has no lock file for a short moment.
 const graceAge = time.Minute
@@ -66,10 +72,25 @@ func Sweep(homeDir string) ([]string, error) {
 // whether a labelled container is left over from a crashed run. id must be
 // one clean path element. On systems without file locks it returns false.
 func Orphaned(homeDir, id string) bool {
-	if !locksSupported || id == "" || id != filepath.Base(id) || id == "." || id == ".." {
+	if id == "" || id != filepath.Base(id) || id == "." || id == ".." {
 		return false
 	}
-	dir := filepath.Join(SessionsDir(homeDir), id)
+	return orphanedDir(filepath.Join(SessionsDir(homeDir), id))
+}
+
+// Running reports whether a live session holds the session dir. It is the
+// opposite of Orphaned and uses the same rule as the sweep. When the lock
+// is free, it takes it and lets go of it at once. On systems without file
+// locks it returns true.
+func Running(dir string) bool {
+	return !orphanedDir(dir)
+}
+
+// orphanedDir is Orphaned for a session dir path.
+func orphanedDir(dir string) bool {
+	if !locksSupported {
+		return false
+	}
 	info, err := os.Stat(dir)
 	if os.IsNotExist(err) {
 		return true

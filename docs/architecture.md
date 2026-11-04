@@ -17,6 +17,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. See [credentials.md](spec/credentials.md). | host |
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the project dir, the added dirs and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
+| Control channel | Serves `control.sock` in the session dir. The stillsuit commands on the host use it to change a running session. Checks the uid of each peer and answers one request at a time. Writes the session record `session.json`. See [control.md](spec/control.md). | host |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
 | SSH relay | Turns the TCP port of the agent filter into the unix socket in `SSH_AUTH_SOCK`. Runs in every session, also with no SSH host. See [image.md](spec/image.md#the-ssh-relay). | container |
 | Claude Code, git, gh, aws | The agent and its tools. They see only the mounts, the env and the proxy. | container |
@@ -94,23 +95,49 @@ The cheap checks come first, so a missing login fails before the slow image buil
 ```
 start                                       stop (also after a failed start)
 -----                                       ----
-1. checks: not root, project dir            1. remove the container
-2. open the log                             2. stop the GitHub proxy and the SSH agent filter
-3. preflight (GitLab host token from glab), 3. revoke the GitLab session token
-   sweep dead sessions                      4. delete the session dir
-4. create the session dir                   5. close the log
-5. GitHub token, GitLab cleanup and mint,
-   Claude token
+1. checks: not root, project dir            1. create `stopping`, finish or undo a running
+2. open the log                                change, close the control channel
+3. preflight (GitLab host token from glab), 2. remove the container
+   sweep dead sessions                      3. stop the GitHub proxy and the SSH agent filter
+4. create the session dir,                  4. revoke the GitLab session token
+   write `session.json`                     5. delete the session dir, `stopping` last
+5. GitHub token, GitLab cleanup and mint,      before the lock is released
+   Claude token                             6. close the log
 6. load CA, ensure image
 7. AWS files, empty with no profile
 8. Claude dir
 9. start the GitHub proxy
 10. SSH dir, start the SSH agent filter, also with no SSH host
-11. merge the contributions, check nested mounts on NFS
-12. run the container and wait
+11. start the control channel
+12. merge the contributions, check nested mounts on NFS
+13. run the container and wait
 ```
 
-Each start step that sets something up registers its undo step. A failure undoes only what ran before it.
+Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists.
+
+### A command on a running session
+
+A stillsuit command such as `stillsuit add` runs on the host in another terminal. It finds the session by its dir and `session.json`, and talks to the session over the control channel.
+
+```
+command (host)                          session (host)
+--------------                          --------------
+find the session dir with session.json
+check owner and mode of the dir
+check the socket path length
+check owner and mode of control.sock
+connect to control.sock --------------> check the peer uid
+  nothing listens: lock probe and
+  `stopping`
+send one request (version, op, kind) -> check the version
+                                        wait for the turn, one request at a time
+                                        apply or undo the change as a whole
+<------------------------------------- one answer
+```
+
+- One connection carries one request and one answer, each one line of JSON.
+- The command waits at most 30 seconds, its wait for the turn included.
+- A record with no listener is a session that is starting, or ending when `stopping` exists. A free lock means the session is not running.
 
 ### CA trust
 
@@ -189,6 +216,7 @@ host ssh config and known_hosts files   ssh config, known_hosts with keys and CA
 host Claude config, other projects      Claude token (env)
 GitHub proxy and its rules              stillsuit CA cert (public)
 SSH agent filter and its allowlist
+control channel, session.json
 session log                             shared Claude config (ro mounts)
                                         transcripts of this project (rw)
 ```
@@ -197,6 +225,14 @@ session log                             shared Claude config (ro mounts)
 - Writes: the project dir, the transcripts of this project and its own tmpfs `HOME`. Shared Claude config and the AWS dir are read-only.
 - Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
 - Stays on the host: the GitHub token, the GitLab host token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
+
+The control channel has its own boundary, the file system:
+
+- The container runs under the developer's uid on the host. A uid check cannot tell it from the host.
+- The socket and `session.json` are in the session dir, which is never mounted. A unix socket can only be reached through a path, so the container cannot reach it. Never a TCP port, the container reaches the host loopback.
+- The state dir and the session dir are 0700, the socket is 0600. The command checks the owner and the mode before it connects.
+- The session checks the uid of each peer with the kernel, a second layer against other users.
+- Accepted risk: every process of the developer's user on the host can use the channel, also code the agent planted in the project dir. Such code can do more harm directly.
 
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 
@@ -210,6 +246,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/app` | start and stop order, preflight, project and added dir guard, finding the known_hosts files with `ssh -G` |
 | `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) |
 | `internal/session` | session dir, lock, log, sweep, shared types |
+| `internal/control` | control channel: server, client transport, session record, kind registry |
 | `internal/ghproxy` | GitHub proxy |
 | `internal/ghproxy/rules` | request rules, no I/O |
 | `internal/ghproxy/fakegithub` | fake GitHub for tests |
@@ -239,6 +276,7 @@ Import rules:
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the tests import `internal/config` for the test helper `HostProxyCA`.
 - `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy`. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
+- `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
 - `internal/sshagent` imports `internal/config` for the `ssh_hosts` list. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.
 - `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.

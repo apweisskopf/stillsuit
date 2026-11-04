@@ -154,18 +154,24 @@ func (s *Session) Close() error {
 
 // removeDir deletes a session dir in this order:
 //
-//  1. everything except the lock file, while the lock is held
-//  2. release the lock by closing lock, which may be nil
-//  3. the lock file and the dir
+//  1. everything except the lock file and the stopping file, while the
+//     lock is held
+//  2. the stopping file
+//  3. release the lock by closing lock, which may be nil
+//  4. the lock file and the dir
 //
 // On NFS, deleting a file that is still open leaves a hidden .nfs file,
 // and then the dir cannot be removed. A file or dir that is already gone
-// counts as deleted. It returns the first error. Step 3 runs even after
+// counts as deleted. It returns the first error. Step 4 runs even after
 // an error, so a dir that stays behind has no lock file and a later sweep
 // removes it.
 // beforeUnlock runs in removeDir after the content is deleted and before
 // the lock is released. Tests replace it to check the order.
 var beforeUnlock = func(dir string) {}
+
+// removeEntry deletes one entry of the dir in removeDir. Tests replace it
+// to check the order.
+var removeEntry = os.RemoveAll
 
 func removeDir(dir string, lock *os.File) error {
 	var firstErr error
@@ -177,11 +183,12 @@ func removeDir(dir string, lock *os.File) error {
 	entries, err := os.ReadDir(dir)
 	keep(err)
 	for _, e := range entries {
-		if e.Name() == lockName {
+		if e.Name() == lockName || e.Name() == StoppingName {
 			continue
 		}
-		keep(os.RemoveAll(filepath.Join(dir, e.Name())))
+		keep(removeEntry(filepath.Join(dir, e.Name())))
 	}
+	keep(removeEntry(filepath.Join(dir, StoppingName)))
 	beforeUnlock(dir)
 	if lock != nil {
 		lock.Close()

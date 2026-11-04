@@ -31,16 +31,17 @@ Runs when `claude` exits, on a signal, and after a failed start. In this order:
 3. Stop the GitHub proxy and the SSH agent filter. Each closes its listener and all open connections.
 4. Revoke the GitLab session token, if a token record was written, also a pending one. A failed revoke keeps the token record for the next start, see [gitlab.md](gitlab.md#revoke-at-exit).
 5. Delete the session dir. The lock is released before the lock file is deleted, see [Session dir](#session-dir):
-   1. Delete everything in the dir except `.lock`, while the lock is held.
-   2. Release the lock.
-   3. Delete `.lock` and the dir. A file or dir that is already gone counts as deleted.
+   1. Delete everything in the dir except `.lock` and `stopping`, while the lock is held.
+   2. Delete `stopping`, still while the lock is held. It goes last, so a command that finds the lock held sees an ending session, not a starting one.
+   3. Release the lock.
+   4. Delete `.lock` and the dir. A file or dir that is already gone counts as deleted.
 6. Close the log file. The log is kept.
 
 A failing step undoes only what was set up before it. A failing cleanup step does not stop the others. Its error is printed.
 
 Guarantee: after exit there is no container, no listening proxy, agent filter or control channel, no change made during the session, no active GitLab session token unless its revoke failed, and no session dir. This is checked by hand, see [../testing.md](../testing.md).
 
-One exception on NFS: another stillsuit start can have `.lock` open in the short gap between steps 5.2 and 5.3. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
+One exception on NFS: another stillsuit process can have `.lock` open in the short gap between steps 5.3 and 5.4. This can be a session start or the lock probe of any command, such as `ps` or `add`. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
 
 ## Signals
 
@@ -75,7 +76,7 @@ If deleting some files fails, or another process still has `.lock` open on NFS, 
 At every start, before the new session exists:
 
 1. Remove containers that carry the label `stillsuit.session=<id>` where the session of that id is dead.
-2. Remove session dirs that are dead, in the same order as the stop step: everything except `.lock` while the sweep holds the lock, then release the lock, then delete `.lock` and the dir.
+2. Remove session dirs that are dead, in the same order as the stop step: everything except `.lock` while the sweep holds the lock, with `stopping` last, then release the lock, then delete `.lock` and the dir.
 
 A session is dead when its dir is gone, its lock is free, or the dir has no lock file and is older than 1 minute. A live session in another project is never touched, because its lock is held. Sweep errors are only logged. On systems without file locks the sweep does nothing.
 

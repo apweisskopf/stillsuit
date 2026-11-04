@@ -68,9 +68,9 @@ func TestSSHStepsOrderAndCleanup(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	want := []string{
-		"open log", "preflight", "container sweep", "sweep", "session",
-		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter",
-		"run", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
+		"open log", "preflight", "container sweep", "sweep", "session", "record",
+		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control",
+		"run", "stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
@@ -104,9 +104,9 @@ func TestFailingSSHStepCleansUpWhatWasSetUp(t *testing.T) {
 		failAt  string
 		cleanup []string
 	}{
-		{"sshdir", []string{"close proxy", "close log"}},
-		{"ssh filter", []string{"close proxy", "close log"}},
-		{"run", []string{"rm stillsuit-test", "close ssh filter", "close proxy", "close log"}},
+		{"sshdir", []string{"stopping", "close proxy", "close log"}},
+		{"ssh filter", []string{"stopping", "close proxy", "close log"}},
+		{"run", []string{"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.failAt, func(t *testing.T) {

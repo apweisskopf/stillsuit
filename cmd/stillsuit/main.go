@@ -62,6 +62,7 @@ func run(argv []string) int {
 		Rebuild:     args.Rebuild,
 		RebuildAll:  args.RebuildAll,
 		ClaudeArgs:  args.ClaudeArgs,
+		Version:     version,
 		Stdin:       os.Stdin,
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,

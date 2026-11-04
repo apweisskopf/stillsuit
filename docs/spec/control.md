@@ -206,7 +206,7 @@ The command checks only the owner and the mode of the socket. It does not check 
 
 Peer check, a second layer against other users:
 
-- On each connection the session checks the uid of the peer process with the kernel. A peer with another uid than the stillsuit process gets no answer and the connection is closed. The log gets a `control: deny peer uid=<uid>` line. Tests cover the deny with an injected check, since a test cannot connect as another user.
+- On each connection the session checks the uid of the peer process with the kernel. A peer with another uid than the stillsuit process gets no answer and the connection is closed. The log gets a `control: deny peer uid=<uid>` line, with `uid=unknown` when the kernel gives no uid. Tests cover the deny with an injected check, since a test cannot connect as another user.
 
 Requests:
 
@@ -393,6 +393,7 @@ control: github rules 1=myorg/app:write 2=myorg/*:read
 control: add ssh deploy@build.example.com keys=2 cas=0
 control: remove ssh deploy@build.example.com
 control: exec bash
+control: fail exec bash reason=no-container
 control: deny peer uid=1001
 control: fail add ssh deploy@build.example.com reason=no-usable-key
 control: fail add aws reason=version
@@ -401,6 +402,7 @@ control: fail add aws reason=version
 - After each GitHub change, a `github rules` line shows the whole list. The rule numbers in later `cfg=<n>` lines and deny messages refer to it.
 - A failed change gets a `fail` line with a short reason.
 - The reason is `not-found` for a value the session lacks and `bad-request` for a payload it cannot use, the same for all kinds. Other words, like `bad-rule` or `write`, name one case.
+- A refused `exec` gets a `fail exec` line with the first word of the command and `reason=no-container`.
 - A refused version mismatch gets a `fail` line with `reason=version`, because the session sees the request. The mode check of the session dir and socket runs in the command before it connects. The session never sees it, so it is not logged.
 - The log never holds AWS secrets, the GitHub token, a password or the arguments of `exec`.
 

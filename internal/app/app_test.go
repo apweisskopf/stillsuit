@@ -19,6 +19,7 @@ import (
 	"stillsuit/internal/ca"
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
+	"stillsuit/internal/control"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/gitlab"
@@ -58,6 +59,17 @@ type recorder struct {
 	revokeErr    error
 	revokeCtxErr error
 	dirAtRevoke  bool
+	// record and controlConfig are what the control steps got.
+	// controlErr is returned by the control start. stoppingAtClose is
+	// whether the stopping file existed when the control channel closed.
+	record          control.Record
+	controlConfig   control.Config
+	controlErr      error
+	stoppingAtClose bool
+	// containerStopped and containerErr are what the container state
+	// check returns.
+	containerStopped bool
+	containerErr     error
 }
 
 // Fake tokens. None is real.
@@ -92,6 +104,15 @@ func (p fakeProxy) Contribution() session.Contribution {
 	return session.Contribution{Env: map[string]string{session.EnvGitHubProxy: "http://x"}}
 }
 func (p fakeProxy) Close() error { p.r.events = append(p.r.events, "close proxy"); return nil }
+
+type fakeControl struct{ r *recorder }
+
+func (c fakeControl) Close() error {
+	c.r.events = append(c.r.events, "close control")
+	_, err := os.Stat(filepath.Join(c.r.session.Dir, control.StoppingName))
+	c.r.stoppingAtClose = err == nil
+	return nil
+}
 
 type fakeFilter struct{ r *recorder }
 
@@ -140,6 +161,27 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			s, err := session.New(p, h, l)
 			r.session = s
 			return s, err
+		},
+		writeRecord: func(dir string, rec control.Record) error {
+			r.record = rec
+			if err := r.step("record"); err != nil {
+				return err
+			}
+			return control.WriteRecord(dir, rec)
+		},
+		markStopping: func(dir string) error {
+			r.events = append(r.events, "stopping")
+			return control.MarkStopping(dir)
+		},
+		startControl: func(c control.Config) (controlServer, error) {
+			r.controlConfig = c
+			if err := r.step("control"); err != nil {
+				return nil, err
+			}
+			if r.controlErr != nil {
+				return nil, r.controlErr
+			}
+			return fakeControl{r}, nil
 		},
 		claudeToken: func(context.Context, string) (session.Contribution, error) {
 			return session.Contribution{Env: map[string]string{"TOKEN": "t"}}, r.step("token")
@@ -213,6 +255,9 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			r.events = append(r.events, "rm "+name)
 			return nil
 		},
+		containerRunning: func(_ context.Context, name string) (bool, error) {
+			return !r.containerStopped && r.containerErr == nil, r.containerErr
+		},
 	}
 }
 
@@ -245,8 +290,9 @@ func TestRunOrderAndCleanup(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	want := []string{
-		"open log", "preflight", "container sweep", "sweep", "session",
-		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "run", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
+		"open log", "preflight", "container sweep", "sweep", "session", "record",
+		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run",
+		"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
@@ -280,16 +326,18 @@ func TestFailingStepCleansUpWhatWasSetUp(t *testing.T) {
 		{"container sweep", nil}, // sweep errors are not fatal, see below
 		{"sweep", nil},
 		{"session", []string{"close log"}},
-		{"ghtoken", []string{"close log"}},
-		{"token", []string{"close log"}},
-		{"ca", []string{"close log"}},
-		{"image", []string{"close log"}},
-		{"aws", []string{"close log"}},
-		{"claudedir", []string{"close log"}},
-		{"proxy", []string{"close log"}},
-		{"sshdir", []string{"close proxy", "close log"}},
-		{"ssh filter", []string{"close proxy", "close log"}},
-		{"run", []string{"rm stillsuit-test", "close ssh filter", "close proxy", "close log"}},
+		{"record", []string{"stopping", "close log"}},
+		{"ghtoken", []string{"stopping", "close log"}},
+		{"token", []string{"stopping", "close log"}},
+		{"ca", []string{"stopping", "close log"}},
+		{"image", []string{"stopping", "close log"}},
+		{"aws", []string{"stopping", "close log"}},
+		{"claudedir", []string{"stopping", "close log"}},
+		{"proxy", []string{"stopping", "close log"}},
+		{"sshdir", []string{"stopping", "close proxy", "close log"}},
+		{"ssh filter", []string{"stopping", "close proxy", "close log"}},
+		{"control", []string{"stopping", "close ssh filter", "close proxy", "close log"}},
+		{"run", []string{"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.failAt, func(t *testing.T) {
@@ -530,9 +578,9 @@ func TestRunGitLabOrderAndCleanup(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	want := []string{
-		"open log", "preflight", "container sweep", "sweep", "session",
-		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "run",
-		"rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log",
+		"open log", "preflight", "container sweep", "sweep", "session", "record",
+		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run",
+		"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
@@ -677,15 +725,15 @@ func TestRunGitLabFailingStep(t *testing.T) {
 		cleanup []string
 	}{
 		// Nothing minted, no record: nothing to revoke.
-		{"gitlab", []string{"close log"}},
+		{"gitlab", []string{"stopping", "close log"}},
 		// A pending record or a minted token: revoked before the
 		// session dir is deleted.
-		{"gitlab mint", []string{"revoke gitlab", "close log"}},
-		{"gitlab write", []string{"revoke gitlab", "close log"}},
-		{"token", []string{"revoke gitlab", "close log"}},
-		{"image", []string{"revoke gitlab", "close log"}},
-		{"proxy", []string{"revoke gitlab", "close log"}},
-		{"run", []string{"rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log"}},
+		{"gitlab mint", []string{"stopping", "revoke gitlab", "close log"}},
+		{"gitlab write", []string{"stopping", "revoke gitlab", "close log"}},
+		{"token", []string{"stopping", "revoke gitlab", "close log"}},
+		{"image", []string{"stopping", "revoke gitlab", "close log"}},
+		{"proxy", []string{"stopping", "revoke gitlab", "close log"}},
+		{"run", []string{"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.failAt, func(t *testing.T) {
@@ -739,7 +787,7 @@ func TestRunGitLabInterruptDuringMint(t *testing.T) {
 			if code != tc.code || !errors.Is(err, errInterrupted) {
 				t.Fatalf("code=%d err=%v", code, err)
 			}
-			if want := []string{"gitlab", "revoke gitlab", "close log"}; !reflect.DeepEqual(r.events[indexOf(r.events, "gitlab"):], want) {
+			if want := []string{"gitlab", "stopping", "revoke gitlab", "close log"}; !reflect.DeepEqual(r.events[indexOf(r.events, "gitlab"):], want) {
 				t.Errorf("events: %v", r.events)
 			}
 			// The revoke gets its own context, not the cancelled start context.
