@@ -22,7 +22,9 @@ const (
 const credentialHelper = `!f() { if [ "$1" = get ]; then printf 'username=oauth2\npassword=%s\n' "$(cat ` + ContainerToken + `)"; fi; }; f`
 
 // WriteToken writes token to <session>/gitlab/token and returns the
-// read-only mount of that dir at ContainerDir and the git config for host.
+// read-only mount of that dir at ContainerDir, the git config for host and
+// session.EnvGitLabHost set to host. The caller runs it only after a mint,
+// so without a token there is no file, no env var and no git config.
 // host is the configured GitLab host in lowercase. The file is mode 0600
 // in a dir with mode 0700. It is written once, in place, and holds only
 // the token.
@@ -51,6 +53,7 @@ func WriteToken(s *session.Session, host, token string) (session.Contribution, e
 	base := "https://" + host
 	return session.Contribution{
 		Mounts: []session.Mount{{Host: dir, Container: ContainerDir, ReadOnly: true}},
+		Env:    map[string]string{session.EnvGitLabHost: host},
 		GitConfig: []session.GitConfigEntry{
 			{Key: "credential." + base + ".helper", Value: ""},
 			{Key: "credential." + base + ".helper", Value: credentialHelper},

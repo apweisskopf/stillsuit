@@ -7,7 +7,7 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 ## Goals
 
 - GitHub: access per repo, set in the config. `read` or `write` for each matching repo, nothing for the rest. No config means no access.
-- GitLab: git over HTTPS to one self-hosted host, `read` or `write` per project. GitLab enforces it through a fine-grained token minted per session, see [gitlab.md](gitlab.md).
+- GitLab: git over HTTPS and `glab` for one self-hosted host, `read` or `write` per project. `write` adds push and merge request creation, edits and comments. GitLab enforces it through a fine-grained token minted per session, see [gitlab.md](gitlab.md).
 - AWS: role credentials for chosen profiles
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
 - Claude Code: works with a regular Anthropic subscription
@@ -84,7 +84,7 @@ These are project decisions. Do not raise them again without new facts.
 | Symlinks inside `skills/`, `agents/`, `commands/` or `plugins/` that point outside `~/.claude` are dead in the container. | No warning. Mounting link targets can come later with an opt-in file list. |
 | A hook or status line file under `~/.claude` can be swapped for a link or another file between the check and the container start. | It needs write access to the host `~/.claude`, which already allows more direct harm. |
 | GraphQL queries can use up the developer's GitHub rate limit. | Rare. |
-| GitLab: the agent can copy the session token, which stays valid until revoked or for at most 48 hours. There is no push check, so branch deletes and tag moves are stopped only by protected branches and tags. The host token has full `api` scope. One inactive token per session stays in the developer's token list. | See [gitlab.md](gitlab.md#accepted-risks). |
+| GitLab: the agent can copy the session token, which stays valid until revoked or for at most 48 hours. There is no push check, so branch deletes and tag moves are stopped only by protected branches and tags. `write` lets the agent edit and comment on any merge request in the project. The host token has full `api` scope. One inactive token per session stays in the developer's token list. | See [gitlab.md](gitlab.md#accepted-risks). |
 | Session logs are mode 0600 and never rotated. | The log is on the developer's own machine. A retention rule can come later. |
 | Tunnels through an upstream proxy skip the loopback check, because the upstream proxy resolves the name. | Loopback IP literals and `localhost` never go through the upstream proxy. |
 | Tunnel clients that half-close a connection may hang until the idle timeout. | Tunnel clients are TLS clients that do not half-close. |
@@ -115,7 +115,7 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Fine-grained personal access tokens | Manual browser creation, org admins can block them, and they cannot contribute to public repos you are not a member of. |
 | GitHub App installation tokens | An org owner or the maintainers must install the App. Actions show up as the App, not as you. |
 | Token minting tools and secret engines | None fits: no per-token scoping, CI-only, an OIDC identity needed, or a server needed. |
-| GitLab classic tokens, project and group tokens, impersonation tokens, a proxy that injects the GitLab token, a request-parsing GitLab proxy | See [gitlab.md](gitlab.md#rejected-ideas). |
+| GitLab classic tokens, project and group tokens, impersonation tokens, a proxy that injects the GitLab token, a request-parsing GitLab proxy, GitLab issue support, `read_user` at the instance boundary | See [gitlab.md](gitlab.md#rejected-ideas). |
 | GitHub MCP server on the host | No repo scoping, no `git fetch`, and the agent would use MCP tools instead of `gh` and `git`. |
 | Route all container traffic through the GitHub proxy | If the proxy breaks, everything breaks. Behind an upstream proxy it adds a second proxy to every request. |
 | Bind the GitHub proxy to `0.0.0.0` or another non-loopback address | It would expose the proxy to the LAN. |

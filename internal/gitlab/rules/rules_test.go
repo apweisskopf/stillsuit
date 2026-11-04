@@ -2,6 +2,8 @@ package rules
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -93,9 +95,15 @@ func TestFindNoMatch(t *testing.T) {
 // GitLab answers an unknown permission name with 500, so the names are
 // pinned exactly.
 func TestTokenPermissions(t *testing.T) {
+	read := []string{
+		"download_code", "read_project", "read_repository", "read_merge_request",
+		"read_pipeline", "read_job", "read_branch", "read_commit",
+		"read_repository_tag", "read_label", "read_member",
+	}
 	for set, want := range map[string][]string{
-		"read":  {"download_code"},
-		"write": {"download_code", "push_code"},
+		"read": read,
+		"write": append(append([]string(nil), read...),
+			"push_code", "create_merge_request", "update_merge_request"),
 	} {
 		got, ok := TokenPermissions(set)
 		if !ok || !reflect.DeepEqual(got, want) {
@@ -104,6 +112,30 @@ func TestTokenPermissions(t *testing.T) {
 	}
 	if _, ok := TokenPermissions("admin"); ok {
 		t.Error("unknown set must not map")
+	}
+}
+
+// read_user sits at the user boundary only. In a project entry GitLab
+// mints it but grants nothing.
+func TestUserPermissions(t *testing.T) {
+	if got := UserPermissions(); !reflect.DeepEqual(got, []string{"read_user"}) {
+		t.Errorf("UserPermissions() = %v", got)
+	}
+	for _, set := range []string{Read, Write} {
+		p, _ := TokenPermissions(set)
+		if slices.Contains(p, "read_user") {
+			t.Errorf("set %s has read_user", set)
+		}
+		for _, name := range p {
+			if strings.Contains(name, "user") {
+				t.Errorf("set %s has user permission %q", set, name)
+			}
+		}
+	}
+	u := UserPermissions()
+	u[0] = "changed"
+	if v := UserPermissions(); v[0] != "read_user" {
+		t.Errorf("the list was changed: %v", v)
 	}
 }
 

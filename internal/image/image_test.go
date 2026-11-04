@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 
 	"stillsuit/internal/ca"
 	"stillsuit/internal/container"
+	"stillsuit/internal/gitlab"
 	"stillsuit/internal/session"
 )
 
@@ -106,14 +109,28 @@ func TestContainerfileUsesRefreshArg(t *testing.T) {
 		t.Fatal(err)
 	}
 	var declared, used bool
-	for _, line := range strings.Split(string(data), "\n") {
+	lines := strings.Split(string(data), "\n")
+	argAt, copyAt, installAt := -1, -1, -1
+	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "ARG "+refreshBuildArg {
 			declared = true
+			argAt = i
+		}
+		if strings.HasPrefix(line, "COPY glab-install.sh ") {
+			copyAt = i
+		}
+		if strings.Contains(line, "glab-install.sh") && strings.HasPrefix(line, "&&") {
+			installAt = i
 		}
 		if strings.HasPrefix(line, "RUN ") && (strings.Contains(line, "${"+refreshBuildArg+"}") || strings.Contains(line, "$"+refreshBuildArg)) {
 			used = true
 		}
+	}
+	// The install script is copied before the arg and runs in the refresh
+	// layer, after it.
+	if copyAt < 0 || argAt < 0 || installAt < 0 || copyAt > argAt || installAt < argAt {
+		t.Errorf("glab install order: copy line %d, arg line %d, install line %d", copyAt, argAt, installAt)
 	}
 	if !declared {
 		t.Errorf("Containerfile has no ARG %s", refreshBuildArg)
@@ -156,7 +173,7 @@ func TestEnsureBuildsOnExit1(t *testing.T) {
 	dir := fakePodman(t, `if [ "$1" = image ]; then exit 1; fi
 echo building
 d=$(dirname "$5")
-test -f "$d/ca.crt" && test -f "$d/proxy-ca.crt" && test -f "$d/gh-wrapper.sh" && echo files-ok`)
+test -f "$d/ca.crt" && test -f "$d/proxy-ca.crt" && test -f "$d/gh-wrapper.sh" && test -f "$d/glab-wrapper.sh" && test -f "$d/glab-install.sh" && echo files-ok`)
 	t.Setenv("HTTPS_PROXY", "http://localhost:3128")
 	t.Setenv("NO_PROXY", "")
 	t.Setenv("HTTP_PROXY", "")
@@ -403,5 +420,345 @@ func TestSSHRelayPaths(t *testing.T) {
 		if !strings.Contains(relay, `"`+env+`"`) {
 			t.Errorf("relay does not read %s", env)
 		}
+	}
+}
+
+// glabWrapperSetup writes a fake glab that records its env and args, and returns the
+// dir and the path of a copy of the wrapper that runs the fake. The wrapper
+// is the embedded file with its paths replaced. tokenFile is the fake token
+// path.
+func glabWrapperSetup(t *testing.T) (dir, wrapper, tokenFile string) {
+	t.Helper()
+	dir = t.TempDir()
+	tokenFile = filepath.Join(dir, "token")
+	fake := filepath.Join(dir, "glab")
+	script := "#!/bin/sh\nenv > '" + dir + "/env'\nprintf '%s\\n' \"$@\" > '" + dir + "/args'\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src, err := files.ReadFile("files/glab-wrapper.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	if !strings.Contains(s, "token_file="+gitlab.ContainerToken+"\n") || !strings.Contains(s, "exec /usr/bin/glab ") {
+		t.Fatal("wrapper does not use the expected token path or real glab")
+	}
+	if !strings.Contains(s, `"${`+session.EnvGitLabHost+`:-}"`) || !strings.Contains(s, `"$`+session.EnvGitLabHost+`"`) {
+		t.Fatalf("wrapper does not read %s", session.EnvGitLabHost)
+	}
+	s = strings.Replace(s, "token_file="+gitlab.ContainerToken, "token_file="+tokenFile, 1)
+	s = strings.Replace(s, "exec /usr/bin/glab ", "exec "+fake+" ", 1)
+	wrapper = filepath.Join(dir, "wrapper.sh")
+	if err := os.WriteFile(wrapper, []byte(s), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, wrapper, tokenFile
+}
+
+// runWrapper runs the wrapper with only env as its environment.
+func runWrapper(t *testing.T, wrapper string, env []string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", append([]string{wrapper}, args...)...)
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func envMap(t *testing.T, path string) map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("fake glab did not run: %v", err)
+	}
+	m := map[string]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(l, "="); ok {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func TestGlabWrapperEnv(t *testing.T) {
+	dir, wrapper, tokenFile := glabWrapperSetup(t)
+	if err := os.WriteFile(tokenFile, []byte("session-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The outer vars must be gone and must not leak into glab.
+	out, err := runWrapper(t, wrapper, []string{
+		"STILLSUIT_GITLAB_HOST=gitlab.example.com",
+		"GITLAB_TOKEN=outer-1", "GITLAB_ACCESS_TOKEN=outer-2", "OAUTH_TOKEN=outer-3",
+		"GITLAB_HOST=other.example.com", "GLAB_API_PROTOCOL=http", "GLAB_NO_PROMPT=0",
+	}, "mr", "view", "5")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	env := envMap(t, filepath.Join(dir, "env"))
+	for k, want := range map[string]string{
+		"GITLAB_TOKEN":        "session-token",
+		"GITLAB_HOST":         "gitlab.example.com",
+		"GLAB_API_PROTOCOL":   "https",
+		"GLAB_GIT_PROTOCOL":   "https",
+		"GLAB_NO_PROMPT":      "1",
+		"GLAB_CHECK_UPDATE":   "false",
+		"GLAB_SEND_TELEMETRY": "false",
+	} {
+		if env[k] != want {
+			t.Errorf("%s = %q, want %q", k, env[k], want)
+		}
+	}
+	for _, k := range []string{"GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"} {
+		if v, ok := env[k]; ok {
+			t.Errorf("%s leaked: %q", k, v)
+		}
+	}
+	for k, v := range env {
+		if strings.Contains(v, "outer-") {
+			t.Errorf("outer value leaked in %s=%s", k, v)
+		}
+	}
+	if args, _ := os.ReadFile(filepath.Join(dir, "args")); string(args) != "mr\nview\n5\n" {
+		t.Errorf("args: %q", args)
+	}
+}
+
+// The token is read again on each call.
+func TestGlabWrapperRereadsToken(t *testing.T) {
+	dir, wrapper, tokenFile := glabWrapperSetup(t)
+	for _, tok := range []string{"first", "second"} {
+		if err := os.WriteFile(tokenFile, []byte(tok), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runWrapper(t, wrapper, []string{"STILLSUIT_GITLAB_HOST=h.example.com"}); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if got := envMap(t, filepath.Join(dir, "env"))["GITLAB_TOKEN"]; got != tok {
+			t.Errorf("token = %q, want %q", got, tok)
+		}
+	}
+}
+
+func TestGlabWrapperRefusesWithoutConfig(t *testing.T) {
+	for name, tc := range map[string]struct {
+		token bool
+		env   []string
+		want  string
+	}{
+		"no token file": {false, []string{"STILLSUIT_GITLAB_HOST=h.example.com"}, "no GitLab session token file"},
+		"no host var":   {true, nil, session.EnvGitLabHost + " is not set"},
+		"empty host":    {true, []string{session.EnvGitLabHost + "="}, session.EnvGitLabHost + " is not set"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, wrapper, tokenFile := glabWrapperSetup(t)
+			if tc.token {
+				if err := os.WriteFile(tokenFile, []byte("tok"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := runWrapper(t, wrapper, append([]string{"GITLAB_TOKEN=outer"}, tc.env...), "auth", "status")
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+				t.Errorf("want exit 1, got %v", err)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("message %q lacks %q", out, tc.want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "env")); err == nil {
+				t.Error("glab ran")
+			}
+		})
+	}
+}
+
+// installRig is a PATH with fake curl, dpkg, apt-get and sha256sum.
+type installRig struct {
+	dir string
+	// api is the body the release API call returns.
+	api string
+	// checksums is the body of checksums.txt, deb is the .deb content.
+	checksums, deb string
+}
+
+const goodAPI = `{"name":"v1.128.0","tag_name":"v1.128.0","description":"x"}`
+
+func newInstallRig(t *testing.T, arch string) *installRig {
+	t.Helper()
+	r := &installRig{dir: t.TempDir(), api: goodAPI}
+	bin := filepath.Join(r.dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := r.dir
+	// curl: log the URL, write a file per URL kind. A file named fail-<n>
+	// in the rig dir makes the n-th call fail.
+	write("curl", `out=; url=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        -*) ;;
+        *) url=$1 ;;
+    esac
+    shift
+done
+echo "$url" >> '`+d+`/urls'
+n=$(wc -l < '`+d+`/urls' | tr -d ' ')
+if [ -f '`+d+`/fail-'$n ]; then echo "curl: failed" >&2; exit 22; fi
+case "$url" in
+    */releases/permalink/latest) cp '`+d+`/api' "$out" ;;
+    */checksums.txt) cp '`+d+`/checksums' "$out" ;;
+    *.deb) cp '`+d+`/deb' "$out" ;;
+    *) echo "unexpected url $url" >&2; exit 1 ;;
+esac`)
+	write("dpkg", `test "$1" = --print-architecture || exit 1
+echo `+arch)
+	write("apt-get", `echo "$@" > '`+d+`/apt'
+for a in "$@"; do case "$a" in *.deb) cp "$a" '`+d+`/installed' ;; esac; done`)
+	// The image has sha256sum. macOS does not, so shim it with shasum.
+	// Check the dirs the script sees, not the test PATH, which may hold
+	// a sha256sum from another place.
+	have := false
+	for _, dir := range []string{"/usr/bin", "/bin"} {
+		if _, err := os.Stat(filepath.Join(dir, "sha256sum")); err == nil {
+			have = true
+		}
+	}
+	if !have {
+		write("sha256sum", `exec shasum -a 256 "$@"`)
+	}
+	return r
+}
+
+func (r *installRig) run(t *testing.T) (string, error) {
+	t.Helper()
+	for name, body := range map[string]string{"api": r.api, "checksums": r.checksums, "deb": r.deb} {
+		if err := os.WriteFile(filepath.Join(r.dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src, err := files.ReadFile("files/glab-install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(r.dir, "install.sh")
+	if err := os.WriteFile(script, src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", script)
+	cmd.Env = []string{"PATH=" + filepath.Join(r.dir, "bin") + ":/usr/bin:/bin", "TMPDIR=" + r.dir}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (r *installRig) urls(t *testing.T) []string {
+	t.Helper()
+	b, _ := os.ReadFile(filepath.Join(r.dir, "urls"))
+	return strings.Fields(string(b))
+}
+
+func sumLine(content, name string) string {
+	h := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(h[:]) + "  " + name + "\n"
+}
+
+func TestGlabInstallOK(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Run(arch, func(t *testing.T) {
+			r := newInstallRig(t, arch)
+			deb := "glab_1.128.0_linux_" + arch + ".deb"
+			r.deb = "deb-content"
+			// Other lines, also for the other arch, must not confuse the lookup.
+			r.checksums = sumLine("other", "glab_1.128.0_linux_other.deb") + sumLine(r.deb, deb) + sumLine("x", "glab_1.128.0_linux_amd64.rpm")
+			if out, err := r.run(t); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			base := "https://gitlab.com/gitlab-org/cli/-/releases/v1.128.0/downloads/"
+			want := []string{
+				"https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/releases/permalink/latest",
+				base + deb,
+				base + "checksums.txt",
+			}
+			if got := r.urls(t); !slices.Equal(got, want) {
+				t.Errorf("urls:\n%q\nwant\n%q", got, want)
+			}
+			apt, _ := os.ReadFile(filepath.Join(r.dir, "apt"))
+			if !strings.Contains(string(apt), "install -y") || !strings.Contains(string(apt), deb) {
+				t.Errorf("apt-get args: %q", apt)
+			}
+			if got, _ := os.ReadFile(filepath.Join(r.dir, "installed")); string(got) != r.deb {
+				t.Errorf("installed content %q", got)
+			}
+		})
+	}
+}
+
+func TestGlabInstallParsesVersion(t *testing.T) {
+	r := newInstallRig(t, "amd64")
+	r.api = "{\n  \"tag_name\": \"v2.0.1\",\n  \"name\": \"x\"\n}\n"
+	r.deb = "d"
+	r.checksums = sumLine(r.deb, "glab_2.0.1_linux_amd64.deb")
+	if out, err := r.run(t); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := r.urls(t); len(got) != 3 || !strings.Contains(got[1], "/v2.0.1/downloads/glab_2.0.1_linux_amd64.deb") {
+		t.Errorf("urls: %q", got)
+	}
+}
+
+func TestGlabInstallFails(t *testing.T) {
+	deb := "glab_1.128.0_linux_amd64.deb"
+	for name, tc := range map[string]struct {
+		api, checksums string
+		failCall       int
+		want           string
+	}{
+		"checksum mismatch":    {goodAPI, sumLine("other-content", deb), 0, "checksum mismatch"},
+		"missing checksum":     {goodAPI, sumLine("deb-content", "glab_1.128.0_linux_arm64.deb"), 0, "no checksum"},
+		"empty checksums":      {goodAPI, "", 0, "no checksum"},
+		"api call fails":       {goodAPI, sumLine("deb-content", deb), 1, "failed"},
+		"deb download fails":   {goodAPI, sumLine("deb-content", deb), 2, "failed"},
+		"checksums call fails": {goodAPI, sumLine("deb-content", deb), 3, "failed"},
+		"no tag in api answer": {`{"name":"x"}`, sumLine("deb-content", deb), 0, "no release version"},
+		"dot tag":              {`{"tag_name":"v."}`, sumLine("deb-content", deb), 0, "no release version"},
+		"double dot tag":       {`{"tag_name":"v1..2"}`, sumLine("deb-content", deb), 0, "no release version"},
+		"leading dot tag":      {`{"tag_name":"v.1"}`, sumLine("deb-content", deb), 0, "no release version"},
+		"trailing dot tag":     {`{"tag_name":"v1."}`, sumLine("deb-content", deb), 0, "no release version"},
+		"odd tag":              {`{"tag_name":"v1.2/../x"}`, sumLine("deb-content", deb), 0, "no release version"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRig(t, "amd64")
+			r.api, r.checksums, r.deb = tc.api, tc.checksums, "deb-content"
+			if tc.failCall > 0 {
+				if err := os.WriteFile(filepath.Join(r.dir, "fail-"+strconv.Itoa(tc.failCall)), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := r.run(t)
+			if err == nil {
+				t.Fatalf("want failure, got success\n%s", out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("output %q lacks %q", out, tc.want)
+			}
+			if _, err := os.Stat(filepath.Join(r.dir, "installed")); err == nil {
+				t.Error("installed after a failure")
+			}
+		})
+	}
+}
+
+func TestGlabInstallRejectsArch(t *testing.T) {
+	r := newInstallRig(t, "riscv64")
+	r.deb, r.checksums = "d", ""
+	if out, err := r.run(t); err == nil || !strings.Contains(out, "unsupported architecture") {
+		t.Errorf("want arch failure: %v %q", err, out)
+	}
+	if len(r.urls(t)) != 0 {
+		t.Error("curl ran for an unsupported arch")
 	}
 }

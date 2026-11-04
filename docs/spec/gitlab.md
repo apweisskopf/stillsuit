@@ -1,18 +1,23 @@
 # GitLab
 
-stillsuit gives the agent git over HTTPS to one self-hosted GitLab host. Clone, fetch and push work per project, as the config allows.
+stillsuit gives the agent git over HTTPS and `glab` for one self-hosted GitLab host. Per project, as the config allows:
 
-GitLab enforces the rules itself. At session start stillsuit mints a fine-grained personal access token for exactly the projects in the config. The token goes into the container, like the AWS credentials. git uses it for the GitLab host only. stillsuit revokes it when the session ends.
+- git clone, fetch and push
+- `glab` reads of projects, merge requests, pipelines and jobs
+- `glab` creates, edits and comments on merge requests
+
+GitLab enforces the rules itself. At session start stillsuit mints a fine-grained personal access token for exactly the projects in the config. The token goes into the container, like the AWS credentials. git and `glab` use it for the GitLab host only. stillsuit revokes it when the session ends.
 
 The model is a short-lived, scoped credential in the container plus the filesystem limits. It is not about hiding the token from the agent. There is no GitLab proxy. This differs from GitHub, where the proxy holds the token and enforces the rules, see [github-proxy.md](github-proxy.md).
 
 Scope:
 
 - git over HTTPS: clone, fetch and push
+- the GitLab REST and GraphQL API through `glab` in the container: reads, plus merge request creation, edits and comments
 - one GitLab host per config, HTTPS on port 443
 - GitLab with fine-grained personal access tokens, GitLab 19.2 or later, any tier
 
-Not in scope: the GitLab REST API, `glab` in the container, merge requests, git LFS and plain HTTP GitLab. See [../roadmap.md](../roadmap.md).
+Not in scope: issues, user lookups by name, git LFS and plain HTTP GitLab. See [Rejected ideas](#rejected-ideas) and [../roadmap.md](../roadmap.md).
 
 ## Config
 
@@ -29,7 +34,7 @@ The `gitlab` object of the config file holds the host and an ordered list of rul
 }
 ```
 
-- No `gitlab` section means GitLab support is off. stillsuit does not call `glab`, mints nothing and sets no GitLab config in the container.
+- No `gitlab` section means GitLab support is off. stillsuit does not call `glab` on the host, mints nothing and sets no GitLab config in the container.
 - With a section, `host` is required and `glab` must have a token for it, see [Host token](#host-token).
 - `host` is lowercased when the config is loaded. stillsuit uses the lowercase form everywhere, also in the git config keys.
 - An empty `rules` list is valid. No project matches, so nothing is minted.
@@ -48,12 +53,21 @@ Permission sets:
 
 | Name | Allows | Token permissions |
 | --- | --- | --- |
-| `read` | clone and fetch | `download_code` |
-| `write` | everything in `read`, plus push | `download_code`, `push_code` |
+| `read` | clone and fetch. REST and GraphQL reads of the project, its files, branches, commits, tags, labels, members, merge requests with their comments, pipelines and jobs | `download_code`, `read_project`, `read_repository`, `read_merge_request`, `read_pipeline`, `read_job`, `read_branch`, `read_commit`, `read_repository_tag`, `read_label`, `read_member` |
+| `write` | everything in `read`, plus push, and create, edit and comment on merge requests | the `read` list, plus `push_code`, `create_merge_request`, `update_merge_request` |
 
-The names are the fine-grained permission names that GitLab lists through GraphQL (`accessTokenPermissions`). The docs show only titles like "Code: Download". A permission set maps to a fixed list of names in stillsuit. Later waves add names to the lists or add sets, without a change of the config shape, see [../roadmap.md](../roadmap.md).
+Each name in `read` is needed by at least one `glab` read command, except `read_repository_tag`, `read_label` and `read_member`. These three are cheap extras. The agent can learn the same facts through git or the merge requests anyway.
 
-GitLab answers an unknown permission name with 500, not with a 4xx. The names are fixed in stillsuit and covered by tests, never taken from the config.
+On top of the project permissions, every token gets `read_user` at the user boundary. `glab` calls `GET /user` for `@me` filters, `glab repo clone`, `glab repo view <name>` without a namespace and the `:user` placeholder of `glab api`. It returns the developer's own profile. Nothing else is granted at account level.
+
+The names are the fine-grained permission names that GitLab lists through GraphQL (`accessTokenPermissions`). The docs show only titles like "Code: Download". A permission set maps to a fixed list of names in stillsuit. New names can be added to the lists without a change of the config shape.
+
+GitLab does not check names and boundaries well on mint:
+
+- An unknown permission name gets 500, not a 4xx.
+- A name at the wrong boundary, for example `read_user` in a project entry, mints with 201 but grants nothing.
+
+So the names and their boundaries are fixed in stillsuit and covered by tests, never taken from the config.
 
 ## Host token
 
@@ -111,20 +125,25 @@ The request body, verbatim apart from the values in angle brackets:
     {
       "access": "selected_memberships",
       "project_ids": [<read project ids>],
-      "permissions": ["download_code"]
+      "permissions": [<read permissions>]
     },
     {
       "access": "selected_memberships",
       "project_ids": [<write project ids>],
-      "permissions": ["download_code", "push_code"]
+      "permissions": [<write permissions>]
+    },
+    {
+      "access": "user",
+      "permissions": ["read_user"]
     }
   ]
 }
 ```
 
 - Project ids are sorted ascending.
-- An entry with no projects is left out. If no project matched at all, nothing is minted and no record is written, see [Failures](#failures).
-- The permissions come from the [permission sets](#rules).
+- The permissions come from the [permission sets](#rules), in the order of the table.
+- Each project sits in exactly one entry. GitLab refuses a token with two entries for the same project with 422. So the `write` entry holds the full `read` list plus the write names, and a project is never also in the `read` entry. The first matching rule puts each project in one set, so this holds by construction.
+- A project entry with no projects is left out. If no project matched at all, nothing is minted and no record is written, see [Failures](#failures). The `read_user` entry alone is never minted.
 - The GitLab docs give no limit on the number of project ids per entry or per token. This is not verified. A mint that GitLab refuses fails the start with GitLab's status and message.
 
 The rules become project ids once, at start. A project created or renamed during the session is not covered until the next start. A project that the developer can see but is not a member of, for example an `internal` project, is not covered.
@@ -134,6 +153,7 @@ Token facts:
 - The `stillsuit-` prefix shows the developer which tokens stillsuit made.
 - GitLab ends a token at midnight UTC at the start of its expiry date. So the token lives at least 24 hours and at most 48 hours, even when no revoke happens. A session longer than that loses GitLab access. Quit and run `stillsuit --resume` for a new token.
 - The token has no permission on personal access tokens. The agent holds it, but cannot list, mint or revoke tokens with it. stillsuit uses the host token for that.
+- The token has no permission on issues, project settings, member changes or other users' profiles.
 - `--resume` is a new session and mints a new token.
 
 Ctrl-C or a signal during the mint aborts the request and the start, see [session.md](session.md#signals). GitLab may still have created the token. The stop step then handles the pending record like the cleanup does, by its exact name.
@@ -199,7 +219,7 @@ The session token reaches the container as a file, the same way as the AWS crede
 - stillsuit writes it to `<session>/gitlab/token`, mode 0600, in a dir with mode 0700, right after the mint. It is written once, in place, and holds only the token.
 - The dir is mounted read-only at `/etc/stillsuit/gitlab`.
 - No env var holds the token. An env var would be inherited by every child process of the agent and shows up in env dumps, as the Claude token does, see [credentials.md](credentials.md). A file in a mounted dir also leaves room for a refresh in a running session later.
-- When no token was minted, there is no file and no git config for GitLab.
+- When no token was minted, there is no file, no `STILLSUIT_GITLAB_HOST` and no git config for GitLab.
 
 git config, set through `GIT_CONFIG_*` in this order, see [container.md](container.md#git). `<host>` is the configured host in lowercase.
 
@@ -223,9 +243,53 @@ Other rules:
 - SSH remotes of the host are rewritten to HTTPS. An SSH remote with a port, such as `ssh://git@<host>:2222/`, is not rewritten. It goes out as plain ssh and needs an `ssh_hosts` entry, see [ssh.md](ssh.md).
 - git reaches the host like all other traffic, directly or through the upstream proxy. stillsuit does not change `NO_PROXY` for it.
 - git trusts the host through the system store of the image. A GitLab host with a private CA needs that CA in `proxy_ca_file`, see [image.md](image.md#cas).
-- git LFS is not set up. `glab` is not in the image.
+- git LFS is not set up.
 
-What GitLab answers, tested on GitLab CE:
+### glab
+
+The image has `glab` and a wrapper at `/usr/local/bin/glab`, ahead of the real `glab` in `PATH`, see [image.md](image.md#the-glab-wrapper). The wrapper runs the real `glab` with the session token for the GitLab host.
+
+- Without the token file or without `STILLSUIT_GITLAB_HOST`, it exits 1 with a message and does not run `glab`.
+- It unsets `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN`.
+- It reads the token from `/etc/stillsuit/gitlab/token` on each call and sets `GITLAB_TOKEN` to it. The token is in the env of `glab` and its child processes only, never in the env of the agent.
+- It sets `GITLAB_HOST` to the value of `STILLSUIT_GITLAB_HOST`, the configured host in lowercase, without scheme or port.
+
+It also sets, for `glab` only:
+
+| Variable | Value | Why |
+| --- | --- | --- |
+| `GLAB_API_PROTOCOL` | `https` | API calls go over HTTPS. This is the `glab` default, set so an outer value cannot change it by accident. |
+| `GLAB_GIT_PROTOCOL` | `https` | `glab repo clone` and remotes that `glab` adds use HTTPS and the credential helper. The `glab` default is ssh. |
+| `GLAB_NO_PROMPT` | `1` | No prompts. The agent has no terminal to answer them. |
+| `GLAB_CHECK_UPDATE` | `false` | The update check calls the public gitlab.com API. |
+| `GLAB_SEND_TELEMETRY` | `false` | Telemetry posts usage events to the GitLab host with the session token. |
+
+The wrapper sets defaults. It is not a security boundary. The agent can read the token file and set other `GLAB_*` vars itself, for example `GLAB_API_PROTOCOL`, or call the real `glab` directly.
+
+The wrapper does no expiry check. When the token has expired, `glab` gets a 401 and the wrapper passes it through.
+
+The test route is a fake `glab` on `PATH` that records its env and args. It checks:
+
+- the token is set only for `glab`
+- the outer `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` are removed
+- the `GLAB_*` values
+- exit 1 when the token file or `STILLSUIT_GITLAB_HOST` is missing
+
+The image integration test runs the wrapper with and without the token file.
+
+Observed behavior of `glab` with the session token, seen with `glab` 1.128.0 on GitLab CE. Tests never contact real GitLab, so the manual "Real GitLab" checklist checks these facts, see [../testing.md](../testing.md):
+
+- `glab` sends an env token only to the `GITLAB_HOST` host, or to hosts the agent names itself through `GITLAB_REPO` or the `glab` config. The agent can read the token anyway.
+- In a clone, a git remote must point at the configured host. Otherwise `glab` refuses. Outside a clone, name the project with `-R group/project`.
+- `glab` trusts the host through the system store of the image, like git. A private CA goes in `proxy_ca_file`, see [image.md](image.md#cas).
+- GraphQL works with the token, with the same permissions as REST. A query for a project without access returns `null`.
+- Merge request comments work through discussions: `glab mr view --comments` and `glab mr note create`. The deprecated `glab mr note -m` and `.../merge_requests/<n>/notes` in the REST API get 403. They need work item permissions, see [Rejected ideas](#rejected-ideas).
+- Filters by another user's name, such as `--assignee <name>` or `--reviewer <name>`, get 403. `@me` works.
+- Issue commands get 403.
+- `glab mr create` without `--target-branch` prints a warning on GitLab CE and uses the default branch. The target branch rules it looks up exist in EE only.
+- `glab auth status` says the host is not authenticated. It looks for a login in the `glab` config, not for the env token. Other commands work.
+
+What GitLab answers, observed on GitLab CE and checked by the same manual "Real GitLab" checklist:
 
 | Case | Answer |
 | --- | --- |
@@ -234,8 +298,12 @@ What GitLab answers, tested on GitLab CE:
 | clone a project the developer can reach but no rule matched | 403 with a message that names the missing permission |
 | push to a project with `write` | ok |
 | push to a project with `read` | 403 with a message that names the missing permission |
-| the REST API with the token | 403, the token has no REST permission |
-| any request after the revoke | 401 |
+| `glab` reads on a project with `read` or `write` | ok |
+| `glab mr create`, `glab mr update` and `glab mr note create` on a project with `write` | ok |
+| the same on a project with `read` | 403 with a message that names the missing permission |
+| any `glab` call on a project the developer can reach but no rule matched | 403 with a message that names the missing permission |
+| any `glab` call on a project the developer cannot reach | 404 "Project Not Found" |
+| any request after the revoke or the expiry | 401 |
 
 Basic auth works with user `oauth2` and the token. Not verified: whether the token can read a public or internal project outside its scope. A public project can be cloned without a token anyway.
 
@@ -244,6 +312,7 @@ Basic auth works with user `oauth2` and the token. Not verified: whether the tok
 | Case | Result |
 | --- | --- |
 | `gitlab` section, `glab` missing | preflight error, exit 1 |
+| `glab` in the container without a session token | the wrapper exits 1 with a message |
 | `glab` has no token for the host | preflight error, exit 1. The message says to run `glab auth login --hostname <host>` |
 | the keyring cannot be read, or `glab` times out | preflight error, exit 1, with the `glab` error |
 | the host token is rejected (401) or lacks `api` (403) | start error, exit 1, with a hint, see [Host token](#host-token) |
@@ -272,10 +341,13 @@ The session log gets:
 
 | Risk | Why accepted |
 | --- | --- |
-| The agent can read the session token and copy it out of the container. It stays valid until it is revoked at exit, at the next start after a crash, or at its expiry date, at most 48 hours. | stillsuit passes short-lived, scoped credentials, like AWS. The token reaches only the projects in the rules, git only. GitLab enforces the scope. |
+| The agent can read the session token and copy it out of the container. It stays valid until it is revoked at exit, at the next start after a crash, or at its expiry date, at most 48 hours. | stillsuit passes short-lived, scoped credentials, like AWS. The token reaches only the projects in the rules and the developer's own profile. GitLab enforces the scope. |
 | No push check. A push can force a branch, delete a branch or move a tag, as far as GitLab allows it. | Protected branches and tags on the server are the only guard. Give `write` only to projects where that is acceptable. |
 | The host token has full `api` scope and lives on the host. | Minting needs it. It is the same trust level as the GitHub token, and it never enters the container. |
-| A push to a `read` project, or a clone of a project the developer can reach but no rule matched, returns 403 and names the missing permission. This shows that the project exists. A project the developer cannot reach returns 404 and shows nothing. | GitLab decides the answer. The developer can see these projects anyway. |
+| A push to a `read` project, or a clone or `glab` call on a project the developer can reach but no rule matched, returns 403 and names the missing permission. This shows that the project exists. A project the developer cannot reach returns 404 and shows nothing. | GitLab decides the answer. The developer can see these projects anyway. |
+| `write` lets the agent create, edit and comment on any merge request in the project, also those of other people. It can change title, description, labels, draft state and target branch. | The agent needs to update its own merge requests. GitLab has no permission for own merge requests only. Merging stays under the project's approval and protected branch rules. Give `write` only to projects where that is acceptable. |
+| `read` also gives the member list, labels and tags of each project. | Low risk. The agent can reach the same facts through git and the merge requests. |
+| `read_user` lets the agent read the developer's own profile through `GET /user`. | `glab` needs it for `@me`, `repo clone` and more. It covers the developer only, not other users. |
 | Projects created during the session are not covered until the next start. | Rules become project ids at start. |
 | One inactive `stillsuit-<session id>` token per session stays in the developer's token list. | GitLab cannot delete tokens, only revoke them. The UI hides inactive tokens by default. |
 | `http.<url>.*` settings in git use the most specific URL, unlike credential helpers. A repo config such as `http.https://<host>/group/.followRedirects=true` overrides the host entry. | Only the agent can write repo config, and it can read the token anyway. |
@@ -293,3 +365,5 @@ The session log gets:
 | Plain HTTP GitLab | The token would cross the network in clear text. |
 | Minting through the admin endpoint `POST /users/:id/personal_access_tokens` | It needs an admin and rejects a body with only `granular_scopes`. |
 | Revoking leftover tokens by name prefix | It would revoke live sessions on other machines. |
+| Issue support: `read_work_item` and `create_work_item` | Issues, issue comments and merge request notes all sit under work item permissions. `create_work_item` is the only way to comment on an issue, and it also lets the agent open issues. Merge request comments through discussions are enough. |
+| `read_user` at the instance boundary | It lists every user on the instance. It would only enable filters by another user's name, such as `--assignee <name>`. `@me` works without it. |

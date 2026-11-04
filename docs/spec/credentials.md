@@ -18,18 +18,19 @@ The host token is the same for every repo. The `github` section of the config de
 
 The container side:
 
-- No GitHub token is inside. The `gh` wrapper removes token variables and sets a dummy `GH_TOKEN`, see [image.md](image.md).
+- No GitHub token is inside. The `gh` wrapper removes token variables and sets a dummy `GH_TOKEN`, see [image.md](image.md#the-gh-wrapper).
 - The proxy overwrites the `Authorization` header. It never swaps the dummy for the real token.
 - The git identity comes from the host `user.name` and `user.email`, see [container.md](container.md).
 
 ## GitLab
 
-GitLab enforces the scope, like AWS. At start stillsuit mints a fine-grained personal access token from the developer's host token, for the projects in the `gitlab` rules only. The token goes into the container as a file, and git uses it for the GitLab host only. stillsuit revokes it at exit and revokes leftovers of crashed sessions at the next start. See [gitlab.md](gitlab.md).
+GitLab enforces the scope, like AWS. At start stillsuit mints a fine-grained personal access token from the developer's host token, for the projects in the `gitlab` rules only. The token goes into the container as a file. git and `glab` use it for the GitLab host only. stillsuit revokes it at exit and revokes leftovers of crashed sessions at the next start. See [gitlab.md](gitlab.md).
 
 - The host token comes from `glab`, also when `glab` keeps it in the keyring. No env var or file fallback. It stays on the host.
-- The agent can read and copy the session token. It reaches git on the configured projects only and lives at most 48 hours.
+- The agent can read and copy the session token. It reaches the configured projects only, through git, REST and GraphQL, plus the developer's own profile. It lives at most 48 hours.
+- The `glab` wrapper reads the token from the file on each call and passes it to `glab` only. It is not in the env of the agent, see [gitlab.md](gitlab.md#glab).
 - A record in the state dir holds the token id, never the token.
-- Without a `gitlab` section, `glab` is not called and nothing is minted.
+- Without a `gitlab` section, `glab` is not called on the host and nothing is minted.
 
 ## AWS
 

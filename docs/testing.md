@@ -48,6 +48,7 @@ Rules:
 - the Claude token file and the AWS credential files, including refusal of long-lived profiles
 - session dir, lock and sweep
 - GitLab, see [GitLab tests](#gitlab-tests)
+- the image files: the `glab` install script against fake `curl`, `dpkg` and `apt-get` (arch, URLs, version from the API answer, checksum match, mismatch and missing line, a failed API call or download, an unsupported arch, `sha256sum` shimmed with `shasum` on macOS) and the Containerfile order of the refresh arg and the glab install
 - SSH agent filter, with host keys generated in the test, crafted binds and sign data, and a fake host agent: allowed and denied pairs, every bind and sign reason in [spec/ssh.md](spec/ssh.md#logging), forwarding chains, binds passed on to the fake agent, a bind the fake agent refuses that the filter still accepts with an `agent-bind-fail` line, denied messages never reaching it, the log escaping of user names (quotes, `\xNN`, the 64-byte cut with `...`, an empty user), the password check, the known_hosts lookup (plain, hashed, `[host]:port`, a negated name on a plain line, a hashed name mixed with other names on a plain line, `@revoked`, `@cert-authority`), host certificates made by `ssh-keygen -s` and kept as test data (each `check`, the plain key fallback, revoked certificates and CA keys, no CA hosts, a host that is both key host and CA host, the order of the `missing=` list, a `*` principal with a `*` CA line) and the `ssh_hosts` and `--ssh-host` rules
 
 ### Integration
@@ -65,7 +66,7 @@ In a session the `gh` wrapper sets `HTTPS_PROXY` to the session proxy, which hol
 | Test | Time | What it checks |
 | --- | --- | --- |
 | `internal/ghproxy` git, curl, gh | short | git and gh on the host through the proxy. With a read config a push is denied. With a write config a push, a release with an asset and an allowed mutation reach the fake |
-| `internal/image` `TestEnsureAndTrust` | about 2 min | first build, second run reuses it, curl trusts a leaf, git has no certificate error, `gh`, `aws` and `claude` run, the wrapper refuses without its variable, `DISABLE_AUTOUPDATER=1` |
+| `internal/image` `TestEnsureAndTrust` | about 2 min | first build, second run reuses it, curl trusts a leaf, git has no certificate error, `gh`, `aws`, `claude` and `/usr/bin/glab` run, the `gh` wrapper refuses without its variable, the `glab` wrapper exits 1 without a token file and with one hands `GITLAB_TOKEN` and the `GLAB_*` values to `glab` without the outer token vars, `command -v glab` is `/usr/local/bin/glab`, `DISABLE_AUTOUPDATER=1` |
 | `internal/image` `TestProxyCATrust` | about 75 s | both CAs are in the store, curl trusts a leaf from the test proxy CA |
 | `internal/image` `TestSSHRelay` | not measured | the relay against a TCP stub with a password check: `ssh-add -l` lists the stub key, socket dir 0700 and socket 0600, the command runs in place of the start script with its exit code, a wrong password gets no agent, exit 122 without the filter env |
 | `internal/container` | about 75 s | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is writable, the exit code passes through, the container is gone, a missing image gives a podman error |
@@ -99,7 +100,8 @@ Unit:
   - a 3xx answer, which is an error and is not followed
   - 401 and 403 on the project list, 500 on the mint, 404 and 204 on the revoke, a timeout
   - a project list that never ends: the start fails at the page cap, and a slow list fails at the time cap
-  - the mint body: field for field, ids sorted, an empty set left out, nothing minted when no project matches
+  - the mint body: field for field, ids sorted, the pinned permission lists in table order, an empty set left out, nothing minted when no project matches
+  - the `user` entry with only `read_user` and no `project_ids` key, `read_user` in no project entry, no project id in two entries, never a token with the `user` entry alone
   - every request carries `Authorization: Bearer` with the fake host token and no other credential
 - token records: the pending record before the mint, the `id` after it, atomic writes, an unreadable record kept with a warning, expiry on the day of `expires_at`, a record already deleted by a parallel start, a pending record revoked by exact name only, a pending record with no match kept
 - cleanup with the session liveness of the sweep: a live session skipped, a dead one revoked, a dir with no lock file younger and older than 1 minute, no file locks
@@ -107,7 +109,9 @@ Unit:
 - Ctrl-C during the mint: the start aborts and the stop step looks up the pending name
 - the log holds neither the session token nor any host token, also the one `glab` returns at the re-read after a 401 at exit
 - a signal during the revoke at exit aborts it and keeps the record
-- without a `gitlab` section: no GitLab step runs, `/etc/stillsuit/gitlab` does not exist and git has no GitLab config
+- `STILLSUIT_GITLAB_HOST` holds the host after a mint
+- without a `gitlab` section or without a matched project: no `/etc/stillsuit/gitlab`, no `STILLSUIT_GITLAB_HOST` and no GitLab git config. Without a section, no GitLab step runs
+- the `glab` wrapper with a copy that runs a fake `glab`: the session token is only in the env of the fake, the outer `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` are removed, the `GLAB_*` values and `GITLAB_HOST`, the token is read again on each call, exit 1 and no run of the fake without the token file or `STILLSUIT_GITLAB_HOST`
 
 Integration:
 
@@ -214,7 +218,7 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
 6. [ ] Ctrl-C and terminal. This covers the terminal and signal checks. In a session, start an agent turn that runs at least 30 s, for example ask it to run `sleep 60`. Press Ctrl-C. Pass: the turn stops within 5 s, `stillsuit` stays up and the next prompt works. Exit claude normally and run step 5. Then press Ctrl-C while the image builds (`stillsuit --rebuild`). Pass: exit code 130 within 10 s and step 5 is clean. Also send SIGTERM to `stillsuit` in a session. Pass: the container is gone within 10 s and step 5 is clean.
 7. [ ] Two sessions at once. Start `stillsuit` in two terminals, in two project dirs. Both must work. Exit one. Pass: the other keeps working and its session dir stays (`ls ~/.local/state/stillsuit/sessions/`). Exit the other and run step 5.
 8. [ ] `kill -9`. Start `stillsuit`, then `kill -9` the `stillsuit` process from another terminal. Pass: within 10 s no stillsuit container is running (`podman ps -a --filter name=stillsuit`). A container that survives is a FAIL and a bug in the cleanup. Run `stillsuit` again and exit. Pass: the sweep removed the old session dir and any orphan container, and step 5 is clean. Remove a leftover container with `podman rm -f <name>`.
-9. [ ] Proxy rows. Set `HTTPS_PROXY` to a proxy on `localhost`, then to a proxy with TLS inspection (with `proxy_ca_file`). Run steps 1 and 2 each time, plus `curl https://example.com` in the session. Pass: all three work. For the `localhost` proxy, a failure is a FAIL. Record the error text and update [spec/container.md](spec/container.md). For the inspection proxy, `claude`, `gh`, `git`, `curl`, `aws` and the image build must all trust the proxy CA. This also verifies that Claude Code and the AWS CLI read the system store, which is assumed and not yet checked.
+9. [ ] Proxy rows. Set `HTTPS_PROXY` to a proxy on `localhost`, then to a proxy with TLS inspection (with `proxy_ca_file`). Run steps 1 and 2 each time, plus `curl https://example.com` in the session. Pass: all three work. For the `localhost` proxy, a failure is a FAIL. Record the error text and update [spec/container.md](spec/container.md). For the inspection proxy, `claude`, `gh`, `glab`, `git`, `curl`, `aws` and the image build must all trust the proxy CA. This also verifies that Claude Code and the AWS CLI read the system store, which is assumed and not yet checked.
 10. [ ] Linux rows. Pass:
     - `stillsuit` starts with rootless podman
     - a file created in the project dir is owned by the developer (`stat -c %U`)
@@ -274,9 +278,22 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
 Against a throwaway GitLab 19.2 or later with a test user. Run on macOS and on Linux.
 
 - [ ] `glab auth login` with the token in the config file, then with `--use-keyring`. Pass: `stillsuit` gets the host token both ways. With a locked keyring the preflight fails with one clear line.
-- [ ] A session with a `read` rule and a `write` rule. Pass: clone of both works, push to the `write` project works, push to the `read` project fails with 403, a project with no rule fails, `curl` with the token on the REST API gets 403.
+- [ ] A session with a `read` rule and a `write` rule. Pass: clone of both works, push to the `write` project works, push to the `read` project fails with 403, a project with no rule fails.
+- [ ] `glab` reads, with `-R group/project` outside a clone. Pass: reads of projects, merge requests, pipelines and jobs work on a `read` and a `write` project.
+- [ ] `glab mr create`, `glab mr update` and `glab mr note create`. Pass: they work on the `write` project and get 403 on the `read` project.
+- [ ] A project with no rule and a project the developer cannot reach. Pass: any `glab` call on the first gets 403, on the second 404 "Project Not Found".
+- [ ] `glab mr view --comments` and `glab mr note -m`. Pass: the first works, the second gets 403.
+- [ ] `--assignee @me` and `--assignee <name>`. Pass: `@me` works, a name gets 403. The same for `--reviewer`.
+- [ ] Issue commands, for example `glab issue list`. Pass: 403.
+- [ ] `glab mr create` without `--target-branch` on GitLab CE. Pass: a warning, and the default branch is the target.
+- [ ] The token goes only to the configured host. Run `glab` against another host, for example with `GITLAB_REPO` or `-R` naming it. Pass: the session token is not sent to that host.
+- [ ] A clone whose git remote points at another host. Pass: `glab` refuses. Outside a clone, `-R group/project` works.
+- [ ] `glab auth status`. Pass: it says the host is not authenticated, and other commands work.
+- [ ] `glab api graphql` with a query for a project with access and one without. Pass: the first works, the second returns `null`.
+- [ ] The token is not in the agent env. Pass: `env` in the session has no `GITLAB_TOKEN`, and `glab` still works.
+- [ ] A call with `glab` after the revoke or the expiry. Pass: 401.
 - [ ] SSH remotes `git@<host>:` and `ssh://git@<host>/` work through HTTPS.
-- [ ] A private CA in `proxy_ca_file`. Pass: the mint and git in the session trust the host.
+- [ ] A private CA in `proxy_ca_file`. Pass: the mint, git and `glab` in the session trust the host.
 - [ ] Exit. Pass: the token shows as revoked in the GitLab token list and the record is gone.
 - [ ] `kill -9` during a session, then start again. Pass: the old token is revoked and its record gone.
 - [ ] Ctrl-C during the mint, for example with a slow network. Pass: no active `stillsuit-<session id>` token is left after the next start.
