@@ -60,7 +60,8 @@ type Options struct {
 	// AWSProfiles get credentials in the session.
 	AWSProfiles []string
 	// SSHHosts are the allowed SSH logins, without duplicates. Without
-	// them there is no SSH dir, no agent filter and no relay.
+	// them the SSH dir, the agent filter and the relay still start, with
+	// an empty allowlist, and a relay failure is not fatal.
 	SSHHosts []config.SSHHost
 	// ProxyCAFile is passed to the GitHub proxy as ExtraCAFile and to the
 	// image build.
@@ -476,26 +477,30 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	}
 	cl.add("stop proxy", px.Close)
 
-	// Nothing SSH-related without SSH hosts: no dir, no filter, no env.
-	var sshDirC, filterC session.Contribution
-	useSSH := len(o.SSHHosts) > 0
-	if useSSH {
-		if sshDirC, err = st.sshDir(s, ssh.hostKeys, ssh.revoked); err != nil {
-			return fail(fmt.Errorf("ssh dir: %w", err))
-		}
-		// The filter outlives startCtx. It stops through Close.
-		f, err := st.startSSHFilter(context.Background(), sshagent.Config{
-			Hosts:       ssh.hostKeys,
-			Revoked:     ssh.revoked,
-			AgentSocket: ssh.agentSocket,
-			Log:         s.Log,
-		})
-		if err != nil {
-			return fail(fmt.Errorf("ssh agent filter: %w", err))
-		}
-		cl.add("stop ssh agent filter", f.Close)
-		filterC = f.Contribution()
+	// Every session gets the SSH dir, the filter and the relay, also with
+	// no SSH host, so the allowlist can change later. An empty allowlist
+	// denies every request. The relay is required only with SSH hosts at
+	// start.
+	sshMode := container.SSHOptional
+	if len(o.SSHHosts) > 0 {
+		sshMode = container.SSHRequired
 	}
+	sshDirC, err := st.sshDir(s, ssh.hostKeys, ssh.revoked)
+	if err != nil {
+		return fail(fmt.Errorf("ssh dir: %w", err))
+	}
+	// The filter outlives startCtx. It stops through Close.
+	f, err := st.startSSHFilter(context.Background(), sshagent.Config{
+		Hosts:       ssh.hostKeys,
+		Revoked:     ssh.revoked,
+		AgentSocket: ssh.agentSocket,
+		Log:         s.Log,
+	})
+	if err != nil {
+		return fail(fmt.Errorf("ssh agent filter: %w", err))
+	}
+	cl.add("stop ssh agent filter", f.Close)
+	filterC := f.Contribution()
 
 	merged, err := session.Merge(tokenC, gitlabC, awsC, dirC, px.Contribution(), sshDirC, filterC)
 	if err != nil {
@@ -535,7 +540,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		SessionID:    filepath.Base(s.Dir),
 		ClaudeArgs:   o.ClaudeArgs,
 		Command:      o.command,
-		SSH:          useSSH,
+		SSH:          sshMode,
 		Contribution: merged,
 		Stdin:        o.Stdin,
 		Stdout:       o.Stdout,
@@ -547,8 +552,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		code = 1
 	}
 	// A claude exit with the same code gets the same message. claude is
-	// not known to use it.
-	if err == nil && useSSH && code == container.ExitSSHRelay {
+	// not known to use it. With an optional relay the script never exits
+	// with it.
+	if err == nil && sshMode == container.SSHRequired && code == container.ExitSSHRelay {
 		err = fmt.Errorf("the SSH relay in the container did not start (exit %d), see its output above", code)
 	}
 	// A signal that ended the run gives its code, not what podman returned.

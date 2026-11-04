@@ -348,7 +348,7 @@ The socket path is read once at start, also without SSH hosts. A new forwarded l
 
 During the session:
 
-- The filter connects to the host agent once per client connection. If that fails, the client connection is closed and the log gets an `agent-error` line. ssh in the container then goes on without an agent.
+- The filter connects to the host agent lazily, on the first request the allowlist lets pass. It keeps that connection for the rest of the client connection. If the connect fails, the client connection is closed and the log gets an `agent-error` line. ssh in the container then goes on without an agent.
 - If the host agent closes the connection or sends a reply that does not parse, the client connection is closed.
 - There is no timeout on a host agent answer. The host agent may wait for a confirmation.
 - Idle connections are kept. A forwarded agent connection can stay open for a long time.
@@ -364,6 +364,7 @@ The container can fill the log with requests. This is accepted, the same as for 
 ```
 sshagent: host build.example.com keys=2 cas=1
 sshagent: allow list
+sshagent: deny list reason=no-hosts
 sshagent: allow bind build.example.com fwd=no key=SHA256:...
 sshagent: deny bind key=SHA256:... reason=host-unknown
 sshagent: allow bind build.example.com fwd=no key=SHA256:... ca=SHA256:...
@@ -387,6 +388,7 @@ Reasons:
 | `message` | the message type is not in the allowed list |
 | `too-long` | a client message is longer than 256 KiB |
 | `parse` | the message does not parse |
+| `no-hosts` | a list request while the allowlist is empty |
 | `bind-signature` | the bind signature does not verify |
 | `host-unknown` | the host key of a bind belongs to no allowed host |
 | `cert-revoked` | the host certificate of a bind, its plain key or its CA key is in an `@revoked` line |

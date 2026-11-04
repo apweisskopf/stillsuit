@@ -299,14 +299,14 @@ func TestSSHRelay(t *testing.T) {
 	}()
 	addr := "host.containers.internal:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 
-	run := func(env []string, cmd ...string) (string, int) {
+	run := func(env []string, mode container.SSHMode, cmd ...string) (string, int) {
 		args := []string{"run", "--rm", "--init", "--userns=keep-id", "--user", "1000:1000",
 			"--cap-drop=ALL", "--security-opt=no-new-privileges"}
 		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
 		for _, e := range env {
 			args = append(args, "-e", e)
 		}
-		args = append(args, "-e", "SSH_AUTH_SOCK="+container.SSHAuthSock, tag, container.SSHStartScript)
+		args = append(args, "-e", "SSH_AUTH_SOCK="+container.SSHAuthSock, tag, container.SSHStartScript, string(mode))
 		b, err := exec.Command("podman", append(args, cmd...)...).CombinedOutput()
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -318,7 +318,7 @@ func TestSSHRelay(t *testing.T) {
 	}
 	good := []string{session.EnvSSHAgent + "=" + addr, session.EnvSSHAgentPassword + "=" + password}
 
-	o, code := run(good, "sh", "-c", "stat -c '%a %u' /tmp/stillsuit-ssh "+container.SSHAuthSock+" && ssh-add -l && ssh-add -l")
+	o, code := run(good, container.SSHRequired, "sh", "-c", "stat -c '%a %u' /tmp/stillsuit-ssh "+container.SSHAuthSock+" && ssh-add -l && ssh-add -l")
 	fp := ssh.FingerprintSHA256(signer.PublicKey())
 	if code != 0 || !strings.Contains(o, "700 1000\n600 1000\n") || strings.Count(o, fp+" stub key (ED25519)") != 2 {
 		t.Errorf("relay: exit %d\n%s", code, o)
@@ -328,13 +328,19 @@ func TestSSHRelay(t *testing.T) {
 	}
 
 	// The command and its args run in place of the script.
-	if o, code := run(good, "sh", "-c", "exit 7"); code != 7 {
-		t.Errorf("exit code %d, want 7\n%s", code, o)
+	for _, mode := range []container.SSHMode{container.SSHRequired, container.SSHOptional} {
+		if o, code := run(good, mode, "sh", "-c", "exit 7"); code != 7 || strings.Contains(o, "warning") {
+			t.Errorf("%s: exit code %d, want 7\n%s", mode, code, o)
+		}
+	}
+	// With optional the relay works the same.
+	if o, code := run(good, container.SSHOptional, "ssh-add", "-l"); code != 0 || !strings.Contains(o, fp+" stub key (ED25519)") {
+		t.Errorf("optional relay: exit %d\n%s", code, o)
 	}
 
 	// A wrong password gets no agent. ssh-add fails, the relay stays.
 	bad := []string{session.EnvSSHAgent + "=" + addr, session.EnvSSHAgentPassword + "=" + strings.Repeat("0", 64)}
-	o, code = run(bad, "sh", "-c", "ssh-add -l; echo rc=$?")
+	o, code = run(bad, container.SSHRequired, "sh", "-c", "ssh-add -l; echo rc=$?")
 	if code != 0 || strings.Contains(o, fp) || strings.Contains(o, "rc=0") || !strings.Contains(o, "rc=") {
 		t.Errorf("wrong password: exit %d\n%s", code, o)
 	}
@@ -343,8 +349,13 @@ func TestSSHRelay(t *testing.T) {
 	}
 
 	// No filter address: the relay exits, so the socket never shows up.
-	o, code = run(nil, "sh", "-c", "echo claude ran")
+	o, code = run(nil, container.SSHRequired, "sh", "-c", "echo claude ran")
 	if code != container.ExitSSHRelay || strings.Contains(o, "claude ran") || !strings.Contains(o, "SSH relay did not start") {
 		t.Errorf("no relay: exit %d\n%s", code, o)
+	}
+	// With optional the script warns and runs the command.
+	o, code = run(nil, container.SSHOptional, "sh", "-c", "echo claude ran; exit 7")
+	if code != 7 || !strings.Contains(o, "claude ran") || !strings.Contains(o, "warning: the SSH relay did not start") {
+		t.Errorf("no relay, optional: exit %d\n%s", code, o)
 	}
 }

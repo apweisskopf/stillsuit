@@ -246,7 +246,7 @@ func TestRunOrderAndCleanup(t *testing.T) {
 	}
 	want := []string{
 		"open log", "preflight", "container sweep", "sweep", "session",
-		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "run", "rm stillsuit-test", "close proxy", "close log",
+		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "run", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
@@ -287,7 +287,9 @@ func TestFailingStepCleansUpWhatWasSetUp(t *testing.T) {
 		{"aws", []string{"close log"}},
 		{"claudedir", []string{"close log"}},
 		{"proxy", []string{"close log"}},
-		{"run", []string{"rm stillsuit-test", "close proxy", "close log"}},
+		{"sshdir", []string{"close proxy", "close log"}},
+		{"ssh filter", []string{"close proxy", "close log"}},
+		{"run", []string{"rm stillsuit-test", "close ssh filter", "close proxy", "close log"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.failAt, func(t *testing.T) {
@@ -529,8 +531,8 @@ func TestRunGitLabOrderAndCleanup(t *testing.T) {
 	}
 	want := []string{
 		"open log", "preflight", "container sweep", "sweep", "session",
-		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "aws", "claudedir", "proxy", "run",
-		"rm stillsuit-test", "close proxy", "revoke gitlab", "close log",
+		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "run",
+		"rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
@@ -683,7 +685,7 @@ func TestRunGitLabFailingStep(t *testing.T) {
 		{"token", []string{"revoke gitlab", "close log"}},
 		{"image", []string{"revoke gitlab", "close log"}},
 		{"proxy", []string{"revoke gitlab", "close log"}},
-		{"run", []string{"rm stillsuit-test", "close proxy", "revoke gitlab", "close log"}},
+		{"run", []string{"rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.failAt, func(t *testing.T) {

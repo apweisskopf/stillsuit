@@ -110,6 +110,7 @@ const (
 	ReasonSessionMatch   Reason = "session-mismatch"
 	ReasonUserNotAllowed Reason = "user-not-allowed"
 	ReasonUserNotOnAll   Reason = "user-not-on-all-hosts"
+	ReasonNoHosts        Reason = "no-hosts"
 )
 
 // Decision is the result of Decide. The fields after Action are for the
@@ -300,6 +301,10 @@ func (c *Conn) Decide(msg []byte) Decision {
 	case msgRequestIdentities:
 		if len(msg) != 1 {
 			return Decision{Kind: kind, Reason: ReasonParse}
+		}
+		// With no allowed host the container learns no key.
+		if len(c.allow.hosts) == 0 {
+			return Decision{Kind: kind, Reason: ReasonNoHosts}
 		}
 		return Decision{Kind: kind, Action: Pass}
 	case msgSignRequest:

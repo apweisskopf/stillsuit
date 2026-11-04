@@ -113,25 +113,98 @@ func TestWrite(t *testing.T) {
 	}
 }
 
-func TestAWSProfileEnv(t *testing.T) {
+// The default rule: a profile named default always is the default, one
+// profile is the default, two or more mean none. AWS_PROFILE is never set.
+func TestDefaultProfile(t *testing.T) {
 	cases := map[string]struct {
-		profiles []string
-		want     string
+		profiles  []string
+		creds     string
+		conf      string
+		wantFirst string
 	}{
-		"one":       {[]string{"dev"}, "dev"},
-		"duplicate": {[]string{"dev", "dev"}, "dev"},
-		"several":   {[]string{"dev", "prod"}, ""},
+		"none": {nil, "", "", ""},
+		"one": {[]string{"dev"},
+			"[default]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n" +
+				"[dev]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n",
+			"[default]\nregion = eu-west-1\n\n[profile dev]\nregion = eu-west-1\n\n", "default"},
+		"one without region": {[]string{"noregion"},
+			"[default]\naws_access_key_id = AKIAnoregion\naws_secret_access_key = secretnoregion\naws_session_token = toknoregion\n\n" +
+				"[noregion]\naws_access_key_id = AKIAnoregion\naws_secret_access_key = secretnoregion\naws_session_token = toknoregion\n\n",
+			"[default]\n\n[profile noregion]\n\n", "default"},
+		"duplicate": {[]string{"dev", "dev"},
+			"[default]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n" +
+				"[dev]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n",
+			"[default]\nregion = eu-west-1\n\n[profile dev]\nregion = eu-west-1\n\n", "default"},
+		"two": {[]string{"dev", "prod"},
+			"[dev]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n" +
+				"[prod]\naws_access_key_id = AKIAprod\naws_secret_access_key = secretprod\naws_session_token = tokprod\n\n",
+			"[profile dev]\nregion = eu-west-1\n\n[profile prod]\nregion = eu-west-1\n\n", "dev"},
+		"named default with another": {[]string{"dev", "default"},
+			"[dev]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n" +
+				"[default]\naws_access_key_id = AKIAdefault\naws_secret_access_key = secretdefault\naws_session_token = tokdefault\n\n",
+			"[profile dev]\nregion = eu-west-1\n\n[default]\nregion = eu-west-1\n\n", "dev"},
+		"named default alone": {[]string{"default"},
+			"[default]\naws_access_key_id = AKIAdefault\naws_secret_access_key = secretdefault\naws_session_token = tokdefault\n\n",
+			"[default]\nregion = eu-west-1\n\n", "default"},
 	}
 	for name, tc := range cases {
-		s := setup(t)
-		c, err := Write(context.Background(), s, tc.profiles)
-		if err != nil {
-			t.Fatal(err)
+		t.Run(name, func(t *testing.T) {
+			s := setup(t)
+			c, err := Write(context.Background(), s, tc.profiles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.Env) != 0 {
+				t.Errorf("env %v", c.Env)
+			}
+			if len(c.Mounts) != 1 || c.Mounts[0].Host != filepath.Join(s.Dir, "aws") || !c.Mounts[0].ReadOnly {
+				t.Fatalf("mounts: %+v", c.Mounts)
+			}
+			creds := read(t, filepath.Join(s.Dir, "aws", "credentials"))
+			if creds != tc.creds {
+				t.Errorf("credentials:\n%s", creds)
+			}
+			if conf := read(t, filepath.Join(s.Dir, "aws", "config")); conf != tc.conf {
+				t.Errorf("config:\n%s", conf)
+			}
+			if tc.wantFirst != "" && !strings.HasPrefix(creds, "["+tc.wantFirst+"]\n") {
+				t.Errorf("credentials do not start with %s:\n%s", tc.wantFirst, creds)
+			}
+			if strings.Count(creds, "[default]") > 1 {
+				t.Errorf("two default sections:\n%s", creds)
+			}
+		})
+	}
+}
+
+// Render is pure. Default follows the same rule.
+func TestRender(t *testing.T) {
+	p := func(n string) Profile {
+		return Profile{Name: n, AccessKeyID: "A" + n, SecretAccessKey: "S" + n, SessionToken: "T" + n, Region: "r-" + n}
+	}
+	if c, f := Render(nil); len(c) != 0 || len(f) != 0 {
+		t.Errorf("no profiles: %q %q", c, f)
+	}
+	for _, tc := range []struct {
+		in   []Profile
+		want string
+	}{
+		{nil, ""},
+		{[]Profile{p("a")}, "a"},
+		{[]Profile{p("a"), p("a")}, "a"},
+		{[]Profile{p("a"), p("b")}, ""},
+		{[]Profile{p("a"), p("default"), p("b")}, "default"},
+	} {
+		if got := Default(tc.in); got != tc.want {
+			t.Errorf("Default(%v) = %q, want %q", tc.in, got, tc.want)
 		}
-		got, ok := c.Env["AWS_PROFILE"]
-		if got != tc.want || ok != (tc.want != "") {
-			t.Errorf("%s: AWS_PROFILE %q set %v, env %v", name, got, ok, c.Env)
-		}
+	}
+	creds, conf := Render([]Profile{p("a")})
+	if string(conf) != "[default]\nregion = r-a\n\n[profile a]\nregion = r-a\n\n" {
+		t.Errorf("config:\n%s", conf)
+	}
+	if !strings.HasPrefix(string(creds), "[default]\naws_access_key_id = Aa\naws_secret_access_key = Sa\naws_session_token = Ta\n\n[a]\n") {
+		t.Errorf("credentials:\n%s", creds)
 	}
 }
 
@@ -148,17 +221,6 @@ func TestWriteInPlace(t *testing.T) {
 	after, _ := os.Stat(p)
 	if !os.SameFile(before, after) {
 		t.Error("file was replaced, not written in place")
-	}
-}
-
-func TestNoProfiles(t *testing.T) {
-	s := setup(t)
-	c, err := Write(context.Background(), s, nil)
-	if err != nil || len(c.Mounts) != 0 {
-		t.Fatalf("%v %v", c, err)
-	}
-	if _, err := os.Stat(filepath.Join(s.Dir, "aws")); err == nil {
-		t.Error("aws dir created")
 	}
 }
 

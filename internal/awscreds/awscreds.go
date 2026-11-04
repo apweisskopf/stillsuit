@@ -31,14 +31,24 @@ type processCreds struct {
 	Expiration      string
 }
 
+// Profile is one exported profile, the input to Render.
+type Profile struct {
+	Name            string
+	AccessKeyID     string
+	SecretAccessKey string
+	SessionToken    string
+	// Expiration is the RFC 3339 expiry from the export.
+	Expiration string
+	// Region is the host region of the profile, or "".
+	Region string
+}
+
 // Write exports credentials for each profile into the session aws/ dir and
-// returns the read-only mount for ~/.aws. With exactly one profile it also
-// sets AWS_PROFILE. With no profiles it returns an empty Contribution.
+// returns the read-only mount for ~/.aws. It always writes both files and
+// returns the mount, also with no profiles. The files are then empty, so a
+// later change can reach the container.
 func Write(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, error) {
-	if len(profiles) == 0 {
-		return session.Contribution{}, nil
-	}
-	var creds, conf bytes.Buffer
+	var exported []Profile
 	seen := map[string]bool{}
 	for _, name := range profiles {
 		if err := validName(name); err != nil {
@@ -54,41 +64,95 @@ func Write(ctx context.Context, s *session.Session, profiles []string) (session.
 		}
 		s.Logf("aws: profile %s exported, expires %s", name, pc.Expiration)
 		fmt.Fprintf(stderr, "stillsuit: aws profile %s valid until %s\n", name, localExpiry(pc.Expiration))
-		fmt.Fprintf(&creds, "[%s]\naws_access_key_id = %s\naws_secret_access_key = %s\naws_session_token = %s\n\n",
-			name, pc.AccessKeyID, pc.SecretAccessKey, pc.SessionToken)
-
-		if name == "default" {
-			conf.WriteString("[default]\n")
-		} else {
-			fmt.Fprintf(&conf, "[profile %s]\n", name)
-		}
-		if r := region(ctx, name); r != "" {
-			fmt.Fprintf(&conf, "region = %s\n", r)
-		}
-		conf.WriteString("\n")
+		exported = append(exported, Profile{
+			Name:            name,
+			AccessKeyID:     pc.AccessKeyID,
+			SecretAccessKey: pc.SecretAccessKey,
+			SessionToken:    pc.SessionToken,
+			Expiration:      pc.Expiration,
+			Region:          region(ctx, name),
+		})
 	}
 
 	dir, err := s.Subdir("aws")
 	if err != nil {
 		return session.Contribution{}, err
 	}
-	if err := writeInPlace(filepath.Join(dir, "credentials"), creds.Bytes()); err != nil {
+	if err := WriteFiles(dir, exported); err != nil {
 		return session.Contribution{}, err
 	}
-	if err := writeInPlace(filepath.Join(dir, "config"), conf.Bytes()); err != nil {
-		return session.Contribution{}, err
-	}
-	c := session.Contribution{Mounts: []session.Mount{{
+	return session.Contribution{Mounts: []session.Mount{{
 		Host:      dir,
 		Container: filepath.Join(s.HomeDir, ".aws"),
 		ReadOnly:  true,
-	}}}
-	// With several profiles the agent must pick one, so a wrong default
-	// cannot act on another account.
-	if len(seen) == 1 {
-		c.Env = map[string]string{"AWS_PROFILE": profiles[0]}
+	}}}, nil
+}
+
+// WriteFiles renders the profiles and writes credentials and config in
+// dir, each in place.
+func WriteFiles(dir string, profiles []Profile) error {
+	creds, conf := Render(profiles)
+	if err := writeInPlace(filepath.Join(dir, "credentials"), creds); err != nil {
+		return err
 	}
-	return c, nil
+	return writeInPlace(filepath.Join(dir, "config"), conf)
+}
+
+// Default returns the name of the default profile, or "" for none. A
+// profile named default always is the default. Otherwise exactly one
+// profile is the default, and two or more mean no default, so the agent
+// must pick one and cannot act on an account by mistake.
+func Default(profiles []Profile) string {
+	names := map[string]bool{}
+	for _, p := range profiles {
+		names[p.Name] = true
+	}
+	if names["default"] {
+		return "default"
+	}
+	if len(names) == 1 {
+		return profiles[0].Name
+	}
+	return ""
+}
+
+// Render returns the credentials and config files for the profiles, in
+// the given order. A duplicate name is written once, the first one wins.
+// The default profile, see Default, also gets a [default] section with
+// its credentials and region, first in both files. A profile named
+// default is that section already. No profiles give two empty files.
+// Render does not check the values. The caller must.
+func Render(profiles []Profile) (creds, conf []byte) {
+	var cb, fb bytes.Buffer
+	section := func(header string, p Profile) {
+		fmt.Fprintf(&cb, "[%s]\naws_access_key_id = %s\naws_secret_access_key = %s\naws_session_token = %s\n\n",
+			header, p.AccessKeyID, p.SecretAccessKey, p.SessionToken)
+		if header == "default" {
+			fb.WriteString("[default]\n")
+		} else {
+			fmt.Fprintf(&fb, "[profile %s]\n", header)
+		}
+		if p.Region != "" {
+			fmt.Fprintf(&fb, "region = %s\n", p.Region)
+		}
+		fb.WriteString("\n")
+	}
+	var unique []Profile
+	seen := map[string]bool{}
+	for _, p := range profiles {
+		if !seen[p.Name] {
+			seen[p.Name] = true
+			unique = append(unique, p)
+		}
+	}
+	def := Default(unique)
+	if def != "" && def != "default" {
+		section("default", unique[0])
+	}
+	for _, p := range unique {
+		section(p.Name, p)
+	}
+	return cb.Bytes(), fb.Bytes()
 }
 
 // localExpiry formats an RFC 3339 expiry in local time, or returns it as is.

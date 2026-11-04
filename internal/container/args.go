@@ -21,9 +21,22 @@ const (
 	SSHStartScript = "/usr/local/bin/stillsuit-ssh-start"
 	// SSHAuthSock is the relay socket.
 	SSHAuthSock = "/tmp/stillsuit-ssh/agent.sock"
-	// ExitSSHRelay is the exit code of SSHStartScript when the relay
-	// socket does not show up.
+	// ExitSSHRelay is the exit code of SSHStartScript with SSHRequired
+	// when the relay socket does not show up.
 	ExitSSHRelay = 122
+)
+
+// SSHMode is the first argument of SSHStartScript. It says what a relay
+// that does not start does.
+type SSHMode string
+
+const (
+	// SSHRequired makes SSHStartScript exit ExitSSHRelay before the
+	// command runs.
+	SSHRequired SSHMode = "required"
+	// SSHOptional makes SSHStartScript print a warning and run the
+	// command.
+	SSHOptional SSHMode = "optional"
 )
 
 // Built is the result of BuildArgs.
@@ -130,8 +143,8 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 	}
 
 	args = append(args, spec.Image)
-	if spec.SSH {
-		args = append(args, SSHStartScript)
+	if spec.SSH != "" {
+		args = append(args, SSHStartScript, string(spec.SSH))
 	}
 	if len(spec.Command) > 0 {
 		args = append(args, spec.Command...)
@@ -219,11 +232,15 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 		env[k] = v
 	}
 	env["HOME"] = spec.HomeDir
-	if spec.SSH {
+	switch spec.SSH {
+	case "":
+	case SSHRequired, SSHOptional:
 		if env[session.EnvSSHAgent] == "" || env[session.EnvSSHAgentPassword] == "" {
 			return nil, fmt.Errorf("container: SSH is set but %s or %s is missing", session.EnvSSHAgent, session.EnvSSHAgentPassword)
 		}
 		env["SSH_AUTH_SOCK"] = SSHAuthSock
+	default:
+		return nil, fmt.Errorf("container: bad SSH mode %q", spec.SSH)
 	}
 
 	host := map[string]string{}

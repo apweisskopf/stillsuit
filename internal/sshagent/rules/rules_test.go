@@ -140,7 +140,9 @@ func want(t *testing.T, name string, d Decision, a Action, r Reason) {
 }
 
 func TestDecideMessages(t *testing.T) {
-	c := NewConn(NewAllowlist(), testNow)
+	al := NewAllowlist()
+	al.Add(Host{User: "deploy", Name: "h.example.com", Keys: [][]byte{newHost(t).blob()}})
+	c := NewConn(al, testNow)
 	for name, tc := range map[string]struct {
 		msg    []byte
 		action Action
@@ -407,6 +409,25 @@ func TestSign(t *testing.T) {
 	d = st.c.Decide(append(signMsg(key, userauthData(s, "deploy", algo, key)), 0))
 	if got, w := d.String(), "deny sign h.example.com key="+fingerprint(key)+" reason=parse"; got != w {
 		t.Errorf("got %q, want %q", got, w)
+	}
+}
+
+// An empty allowlist denies every request, also the list of keys.
+func TestEmptyAllowlist(t *testing.T) {
+	c := NewConn(NewAllowlist(), testNow)
+	h := newHost(t)
+	key := signer(t, "ed25519").PublicKey().Marshal()
+	d := c.Decide([]byte{msgRequestIdentities})
+	want(t, "list", d, Deny, ReasonNoHosts)
+	if d.String() != "deny list reason=no-hosts" {
+		t.Errorf("got %q", d.String())
+	}
+	want(t, "list left over", c.Decide([]byte{msgRequestIdentities, 0}), Deny, ReasonParse)
+	want(t, "bind", c.Decide(bindMsg(t, h, sid(1), false)), Deny, ReasonHostUnknown)
+	want(t, "sign", c.Decide(signMsg(key, userauthData(sid(1), "deploy", ssh.KeyAlgoED25519, key))), Deny, ReasonNoBind)
+	want(t, "add", c.Decide([]byte{msgAddIdentity}), Deny, ReasonMessage)
+	if len(c.binds) != 0 {
+		t.Error("binds changed")
 	}
 }
 

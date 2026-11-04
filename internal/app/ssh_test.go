@@ -86,8 +86,8 @@ func TestSSHStepsOrderAndCleanup(t *testing.T) {
 		t.Errorf("filter config: %+v", c)
 	}
 
-	if !r.spec.SSH {
-		t.Error("Spec.SSH is not set")
+	if r.spec.SSH != container.SSHRequired {
+		t.Errorf("Spec.SSH = %q, want required", r.spec.SSH)
 	}
 	env := r.spec.Contribution.Env
 	if env[session.EnvSSHAgent] != "host.containers.internal:4000" || env[session.EnvSSHAgentPassword] != "pw" ||
@@ -133,31 +133,46 @@ func TestFailingSSHStepCleansUpWhatWasSetUp(t *testing.T) {
 	}
 }
 
-func TestNoSSHWithoutHosts(t *testing.T) {
-	r := sshRecorder(t)
-	// Even with a preflight result, no host means no SSH step.
+// Without SSH hosts the SSH steps still run, with an empty allowlist and
+// an optional relay.
+func TestSSHWithoutHosts(t *testing.T) {
+	r := &recorder{ssh: sshSetup{agentSocket: "/host/agent.sock"}}
 	code, err, stderr := doSSHRun(t, r, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	for _, e := range []string{"sshdir", "ssh filter", "close ssh filter"} {
-		if contains(r.events, e) {
-			t.Errorf("event %q without SSH hosts: %v", e, r.events)
+		if !contains(r.events, e) {
+			t.Errorf("no event %q without SSH hosts: %v", e, r.events)
 		}
 	}
-	if r.spec.SSH {
-		t.Error("Spec.SSH is set without SSH hosts")
+	if len(r.sshDirHosts) != 0 || len(r.filterConfig.Hosts) != 0 {
+		t.Errorf("hosts: dir %v, filter %v", r.sshDirHosts, r.filterConfig.Hosts)
 	}
-	for k := range r.spec.Contribution.Env {
-		if strings.Contains(k, "SSH") {
-			t.Errorf("env %s without SSH hosts", k)
-		}
+	if r.filterConfig.AgentSocket != "/host/agent.sock" {
+		t.Errorf("agent socket %q", r.filterConfig.AgentSocket)
 	}
-	if hasMountAt(r.spec, sshagent.ContainerDir) {
-		t.Error("ssh dir mount without SSH hosts")
+	if r.spec.SSH != container.SSHOptional {
+		t.Errorf("Spec.SSH = %q, want optional", r.spec.SSH)
+	}
+	env := r.spec.Contribution.Env
+	if env[session.EnvSSHAgent] == "" || env[session.EnvSSHAgentPassword] == "" {
+		t.Errorf("merged env: %v", env)
+	}
+	if !hasMountAt(r.spec, sshagent.ContainerDir) {
+		t.Error("no ssh dir mount without SSH hosts")
 	}
 	if strings.Contains(stderr, "SSH") {
 		t.Errorf("stderr: %q", stderr)
+	}
+
+	// No agent socket at all is fine without SSH hosts.
+	r = &recorder{}
+	if code, err, _ := doSSHRun(t, r, nil); err != nil || code != 0 {
+		t.Fatalf("no socket: code=%d err=%v", code, err)
+	}
+	if r.filterConfig.AgentSocket != "" || !contains(r.events, "ssh filter") {
+		t.Errorf("no socket: config %+v, events %v", r.filterConfig, r.events)
 	}
 }
 
@@ -175,7 +190,8 @@ func TestSSHRelayExitMessage(t *testing.T) {
 		t.Errorf("events: %v", r.events)
 	}
 
-	// Without SSH hosts, 122 is just claude's code.
+	// Without SSH hosts the relay is optional, so 122 is just claude's
+	// code.
 	r = &recorder{code: container.ExitSSHRelay}
 	code, err, _ = doSSHRun(t, r, nil)
 	if code != 122 || err != nil {
@@ -299,6 +315,22 @@ func TestPreflightSSH(t *testing.T) {
 			if c.dir != home || !want[strings.Join(c.args, " ")] {
 				t.Errorf("ssh -G call in %s with %q", c.dir, c.args)
 			}
+		}
+	})
+
+	t.Run("no hosts", func(t *testing.T) {
+		// The socket is read once, but not checked. A dead or missing
+		// agent does not stop a session without SSH hosts.
+		e := base(t.TempDir())
+		e.checkAgent = func(string) (int, error) { panic("agent asked without SSH hosts") }
+		e.sshG = func(context.Context, string, ...string) (string, string, error) { panic("ssh -G without SSH hosts") }
+		got, _, err := preflight(t.Context(), e, Options{Home: t.TempDir()}, nil)
+		if err != nil || got.agentSocket != "/host/agent.sock" || len(got.hostKeys) != 0 || len(got.warnings) != 0 {
+			t.Errorf("setup %+v, err %v", got, err)
+		}
+		e.getenv = func(string) string { return "" }
+		if got, _, err := preflight(t.Context(), e, Options{Home: t.TempDir()}, nil); err != nil || got.agentSocket != "" {
+			t.Errorf("unset: setup %+v, err %v", got, err)
 		}
 	})
 

@@ -222,15 +222,21 @@ git ls-remote ` + fakegithub.RepoURL + ` HEAD 2>&1
 echo "lsremote_exit=$?"
 gh api user >/dev/null 2>&1
 echo "gh_exit=$?"
-[ -e "$HOME/.ssh" ] || [ -e /etc/stillsuit/ssh ] || [ -e /etc/ssh/ssh_config.d/stillsuit.conf ] && echo ssh_dir_exists
-[ -n "$SSH_AUTH_SOCK" ] && echo ssh_auth_sock_set
-env | grep -q '^STILLSUIT_SSH' && echo ssh_agent_env_set
+[ -e "$HOME/.ssh" ] && echo home_ssh_exists
+[ -f /etc/stillsuit/ssh/known_hosts ] && [ ! -s /etc/stillsuit/ssh/known_hosts ] && echo ssh_known_hosts_empty
+[ -f /etc/ssh/ssh_config.d/stillsuit.conf ] && echo ssh_config_ok
+[ "$SSH_AUTH_SOCK" = ` + container.SSHAuthSock + ` ] && [ -S "$SSH_AUTH_SOCK" ] && echo ssh_relay_ok
+[ -n "$STILLSUIT_SSH_AGENT" ] && [ -n "$STILLSUIT_SSH_AGENT_PASSWORD" ] && echo ssh_agent_env_set
+ssh-add -l >/dev/null 2>&1; echo "ssh_add_exit=$?"
+[ -f "$HOME/.aws/credentials" ] && [ ! -s "$HOME/.aws/credentials" ] && [ -f "$HOME/.aws/config" ] && [ ! -s "$HOME/.aws/config" ] && echo aws_files_empty
+touch "$HOME/.aws/x" 2>/dev/null && echo aws_writable
+[ -n "$AWS_PROFILE" ] && echo aws_profile_set
 [ -e ` + gitlab.ContainerDir + ` ] && echo gitlab_dir_exists
 git config --list | grep -iE '^credential\.|followredirects|` + gitlab.ContainerDir + `' | sed 's/^/gitlab_git_config /'
 git config --get-regexp '^url\.' | grep -iv '^url\.https://github\.com/\.insteadof ' | sed 's/^/gitlab_git_config /'
 true
 `
-		out, _, _ := h.run(t, fake, rules.Config{}, script)
+		out, logData, _ := h.run(t, fake, rules.Config{}, script)
 
 		for _, want := range []string{"denied by GitHub proxy", "no github section in the config"} {
 			if !strings.Contains(out, want) {
@@ -247,11 +253,23 @@ true
 				t.Errorf("output has %q without a gitlab section", bad)
 			}
 		}
-		// Without SSH hosts there is nothing of SSH in the container.
-		for _, bad := range []string{"ssh_dir_exists", "ssh_auth_sock_set", "ssh_agent_env_set"} {
-			if strings.Contains(out, bad) {
-				t.Errorf("output has %q without SSH hosts", bad)
+		// Without SSH hosts the SSH env, mounts and relay are there, with
+		// an empty allowlist. The filter denies even the list of keys.
+		for _, want := range []string{"ssh_known_hosts_empty", "ssh_config_ok", "ssh_relay_ok", "ssh_agent_env_set", "aws_files_empty"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q without SSH hosts and AWS profiles", want)
 			}
+		}
+		for _, bad := range []string{"home_ssh_exists", "ssh_add_exit=0", "aws_writable", "aws_profile_set"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("output has %q", bad)
+			}
+		}
+		if !strings.Contains(logData, "sshagent: deny list reason=no-hosts") {
+			t.Error("log lacks the denied list request")
+		}
+		if strings.Contains(out+h.stderr, "SSH relay did not start") {
+			t.Error("relay warning in a working session")
 		}
 		if reqs := fake.Requests(); len(reqs) != 0 {
 			t.Errorf("the fake GitHub got %d requests", len(reqs))
@@ -450,10 +468,10 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		c.Close()
 		t.Error("proxy port still open")
 	}
-	// The SSH agent filter runs only with SSH hosts and is gone after
-	// the run.
-	if (filterAddr != "") != (len(h.sshHosts) > 0) {
-		t.Errorf("filter address %q with %d SSH hosts", filterAddr, len(h.sshHosts))
+	// The SSH agent filter runs in every session and is gone after the
+	// run.
+	if filterAddr == "" {
+		t.Error("no SSH agent filter address")
 	}
 	if _, port, ok := strings.Cut(filterAddr, ":"); ok {
 		if c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), time.Second); err == nil {

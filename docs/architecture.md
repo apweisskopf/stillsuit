@@ -18,7 +18,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the project dir, the added dirs and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
-| SSH relay | Turns the TCP port of the agent filter into the unix socket in `SSH_AUTH_SOCK`. Only with SSH hosts. See [image.md](spec/image.md#the-ssh-relay). | container |
+| SSH relay | Turns the TCP port of the agent filter into the unix socket in `SSH_AUTH_SOCK`. Runs in every session, also with no SSH host. See [image.md](spec/image.md#the-ssh-relay). | container |
 | Claude Code, git, gh, aws | The agent and its tools. They see only the mounts, the env and the proxy. | container |
 
 ## Main flows
@@ -102,10 +102,10 @@ start                                       stop (also after a failed start)
 5. GitHub token, GitLab cleanup and mint,
    Claude token
 6. load CA, ensure image
-7. AWS credentials
+7. AWS files, empty with no profile
 8. Claude dir
 9. start the GitHub proxy
-10. SSH dir, start the SSH agent filter
+10. SSH dir, start the SSH agent filter, also with no SSH host
 11. merge the contributions, check nested mounts on NFS
 12. run the container and wait
 ```
@@ -183,9 +183,9 @@ host (trusted)                          container (untrusted)
 GitHub token (memory only)              project dir (rw)
 GitLab host token (memory only)         GitLab session token (ro mount)
 CA private key                          proxy URL and password (env)
-SSO session, gh login data              AWS role credentials (ro mount)
-SSH private keys (host ssh-agent)       agent filter address and password (env)
-host ssh config and known_hosts files   ssh config, known_hosts with keys and CA keys of allowed hosts and all @revoked keys (ro mounts)
+SSO session, gh login data              AWS dir with role credentials (ro mount, every session, empty files with no profile)
+SSH private keys (host ssh-agent)       agent filter address and password (env, every session)
+host ssh config and known_hosts files   ssh config, known_hosts with keys and CA keys of allowed hosts and all @revoked keys (ro mounts, every session, empty known_hosts with no SSH host)
 host Claude config, other projects      Claude token (env)
 GitHub proxy and its rules              stillsuit CA cert (public)
 SSH agent filter and its allowlist

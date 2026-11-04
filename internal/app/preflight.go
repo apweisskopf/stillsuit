@@ -63,10 +63,11 @@ func hostEnv() env {
 	}
 }
 
-// sshSetup is what the preflight found for the SSH steps. It is empty
-// without SSH hosts.
+// sshSetup is what the preflight found for the SSH steps. Without SSH
+// hosts it holds only the agent socket.
 type sshSetup struct {
-	// agentSocket is SSH_AUTH_SOCK on the host, read once.
+	// agentSocket is SSH_AUTH_SOCK on the host, read once, also without
+	// SSH hosts. It can be empty without SSH hosts.
 	agentSocket string
 	// hostKeys are the allowed hosts with their keys, in config order.
 	hostKeys []sshagent.HostKeys
@@ -81,11 +82,12 @@ func realPreflight(ctx context.Context, o Options, writable []string) (sshSetup,
 }
 
 // preflight checks the host before any side effect or slow step. It
-// returns one line per problem. With SSH hosts it also returns the host
-// agent socket and the host keys for the SSH steps. With a gitlab section
-// it also returns the GitLab host token, read from glab. This is the only
-// glab call at start. writable are the dirs the container can write,
-// resolved. No known_hosts file may lie inside them.
+// returns one line per problem. It returns the host agent socket, read
+// once. With SSH hosts it checks the agent and returns the host keys
+// for the SSH steps. With a gitlab section it also returns the GitLab
+// host token, read from glab. This is the only glab call at start.
+// writable are the dirs the container can write, resolved. No
+// known_hosts file may lie inside them.
 func preflight(ctx context.Context, e env, o Options, writable []string) (sshSetup, string, error) {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
@@ -123,9 +125,8 @@ func preflight(ctx context.Context, e env, o Options, writable []string) (sshSet
 		}
 		gitlabToken = tok
 	}
-	var ssh sshSetup
+	ssh := sshSetup{agentSocket: e.getenv("SSH_AUTH_SOCK")}
 	if len(o.SSHHosts) > 0 {
-		ssh.agentSocket = e.getenv("SSH_AUTH_SOCK")
 		if ssh.agentSocket == "" {
 			add("SSH hosts are set but SSH_AUTH_SOCK is unset or empty, start an ssh-agent on the host")
 		} else if n, err := e.checkAgent(ssh.agentSocket); err != nil {

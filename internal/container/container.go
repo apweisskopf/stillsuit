@@ -51,10 +51,12 @@ type Spec struct {
 	// Contribution.ClaudeArgs are left out.
 	// It is for tests. Leave it empty in normal use.
 	Command []string
-	// SSH runs the command through SSHStartScript and sets SSH_AUTH_SOCK
-	// to SSHAuthSock. Set it when SSH hosts are set. The contribution must
-	// then carry the env of the SSH agent filter.
-	SSH bool
+	// SSH runs the command through SSHStartScript with SSH as its first
+	// argument and sets SSH_AUTH_SOCK to SSHAuthSock. internal/app sets it
+	// in every session: SSHRequired with SSH hosts at start, SSHOptional
+	// without. The contribution must then carry the env of the SSH agent
+	// filter. The zero value runs no relay.
+	SSH SSHMode
 	// SessionID goes into the LabelSession label. The orphan sweep uses it
 	// to find containers left behind by a dead session. Empty means no label.
 	SessionID string
