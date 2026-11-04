@@ -9,10 +9,22 @@ import (
 
 // GitLab is the gitlab section: one host and its ordered access rules.
 type GitLab struct {
-	// Host is a DNS name in lower case.
+	// Host is the host name only, a DNS name in lower case. It never holds the
+	// context root, that is in Root.
 	Host string
+	// Root is the context root without a leading or trailing "/". It keeps
+	// its case. It is empty when GitLab is served at the top of the host.
+	Root string
 	// Rules are in file order. The first match wins. The list can be empty.
 	Rules []GitLabRule
+}
+
+// Loaded returns the host as loaded from the config: "host" or "host/root".
+func (g GitLab) Loaded() string {
+	if g.Root == "" {
+		return g.Host
+	}
+	return g.Host + "/" + g.Root
 }
 
 // GitLabRule is one entry of the gitlab rules.
@@ -46,10 +58,19 @@ func parseGitLab(raw json.RawMessage) (*GitLab, error) {
 	if r.Rules == nil {
 		return nil, errors.New("gitlab: missing rules")
 	}
-	if err := checkGitLabHost(*r.Host); err != nil {
+	if strings.Contains(*r.Host, "://") {
+		return nil, fmt.Errorf("gitlab: host %q has a scheme, want a host name with an optional context root", *r.Host)
+	}
+	host, root, hasRoot := strings.Cut(strings.TrimSuffix(*r.Host, "/"), "/")
+	if err := checkGitLabHost(host); err != nil {
 		return nil, fmt.Errorf("gitlab: %w", err)
 	}
-	host := strings.ToLower(*r.Host)
+	if hasRoot {
+		if err := checkGitLabRoot(root); err != nil {
+			return nil, fmt.Errorf("gitlab: %w", err)
+		}
+	}
+	host = strings.ToLower(host)
 	if string(r.Rules) == "null" {
 		return nil, errors.New("gitlab: rules must be a list of rules, not null")
 	}
@@ -65,11 +86,11 @@ func parseGitLab(raw json.RawMessage) (*GitLab, error) {
 		}
 		rules = append(rules, rule)
 	}
-	return &GitLab{Host: host, Rules: rules}, nil
+	return &GitLab{Host: host, Root: root, Rules: rules}, nil
 }
 
-// checkGitLabHost takes the host as written. It accepts a DNS name only, and
-// never a name that would reach GitHub.
+// checkGitLabHost takes the host name as written, without the context root.
+// It accepts a DNS name only, and never a name that would reach GitHub.
 func checkGitLabHost(h string) error {
 	if err := checkSSHHostName(h); err != nil {
 		return err
@@ -85,6 +106,29 @@ func checkGitLabHost(h string) error {
 	}
 	if strings.EqualFold(h, "github.com") || hasSuffixFold(h, ".github.com") {
 		return fmt.Errorf("host %q is GitHub, the gitlab section is for a GitLab host", h)
+	}
+	return nil
+}
+
+// checkGitLabRoot takes the context root after the host and one trailing "/"
+// are cut off. It has one or more segments split by "/". A segment is not
+// empty, is not "." or ".." and has letters, digits, "-", "_" and ".".
+func checkGitLabRoot(root string) error {
+	for _, s := range strings.Split(root, "/") {
+		if s == "" {
+			return fmt.Errorf("context root %q has an empty segment", root)
+		}
+		if s == "." || s == ".." {
+			return fmt.Errorf("context root %q has the segment %q", root, s)
+		}
+		for _, ch := range s {
+			switch {
+			case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9':
+			case ch == '-' || ch == '_' || ch == '.':
+			default:
+				return fmt.Errorf("context root %q has the character %q, only letters, digits, -, _ and . are allowed", root, ch)
+			}
+		}
 	}
 	return nil
 }
