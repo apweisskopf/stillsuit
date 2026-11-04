@@ -93,6 +93,7 @@ The spec pins every GitLab call and the credential helper to port 443. Unit test
 Unit:
 
 - config: the `gitlab` section rules, the host lowercased, `match` with `*`, `**` and case, first match wins
+- config: the context root in `host`, split from the host name, a trailing `/` dropped, the root keeping its case, a host with a scheme refused, a root with an empty segment, `.` or `..` or a character like `?`, `#`, `%`, a space or `:` refused
 - a fake `glab` on `PATH`: the token on stdout, an empty answer, a non-zero exit, a hang past the timeout, a token with a space. The fake records its env and working dir, so the test checks that `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` are removed and the call runs in the home dir. `glab` runs once at start.
 - a fake GitLab as a TLS server with a test CA given through `proxy_ca_file`. It serves the project list, the mint, the token lookup by name and the revoke, and records every request. Cases:
   - paging over several pages with `id_after`, a last page of exactly 100 then an empty page, a page with an id not above `id_after`
@@ -103,7 +104,9 @@ Unit:
   - the mint body: field for field, ids sorted, the pinned permission lists in table order, an empty set left out, nothing minted when no project matches
   - the `user` entry with only `read_user` and no `project_ids` key, `read_user` in no project entry, no project id in two entries, never a token with the `user` entry alone
   - every request carries `Authorization: Bearer` with the fake host token and no other credential
+- a context root: the fake GitLab with root `git`, which serves only under `/git`. The list, the mint, the lookup and the revoke are all REST calls under `<base>`, a call outside it fails. The same holds behind an upstream proxy and on the error path. The dial, SNI and the proxy lookup use the host name only. A 404 or redirect on the first project page gives the context root hint, with or without a root. A later page does not. `glab` gets the host name only and the login hint names the host with the root. The re-read after a 401 at exit works under the root.
 - token records: the pending record before the mint, the `id` after it, atomic writes, an unreadable record kept with a warning, expiry on the day of `expires_at`, a record already deleted by a parallel start, a pending record revoked by exact name only, a pending record with no match kept
+- the token record holds the host with the root, and the cleanup revokes by exact host match only, so a record of the same host with another root is kept
 - cleanup with the session liveness of the sweep: a live session skipped, a dead one revoked, a dir with no lock file younger and older than 1 minute, no file locks
 - revoke at exit gets 401: `glab` runs once more and the revoke is retried once with the new token. A second 401, or a failing `glab`, keeps the record. Any other answer runs no `glab`.
 - Ctrl-C during the mint: the start aborts and the stop step looks up the pending name
@@ -116,6 +119,7 @@ Unit:
 Integration:
 
 - the credential helper against a fake git server: a TLS server in a test container with `git http-backend`, set up as above, that checks Basic auth `oauth2:<token>`. In the container, `git ls-remote` and a push work with the `GIT_CONFIG_*` entries. A repo config with its own `credential.helper` gets no `get` and no `store` for the host. A second fake host, a plain HTTP URL and another port get no credential. A redirect to another host is not followed.
+- the same run twice, once without a context root and once with root `git`. With the root, the fake serves the repo at the top and under `/git`. The helper and the `git@` rewrite apply only under `/git/`. A path that only starts with the root, another case of the root and the top of the host get no credential.
 - `/etc/stillsuit/gitlab` is read-only and holds only `token`.
 
 ### e2e-check

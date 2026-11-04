@@ -26,7 +26,7 @@ func revokeRecord(ctx context.Context, c *client, r record) ([]int64, error) {
 	q.Set("search", r.Name)
 	q.Set("state", "active")
 	q.Set("per_page", "100")
-	path := apiPrefix + "/personal_access_tokens"
+	path := c.api("/personal_access_tokens")
 	b, err := c.call(ctx, http.MethodGet, path, q, nil, http.StatusOK)
 	if err != nil {
 		return nil, err
@@ -56,7 +56,7 @@ func revokeRecord(ctx context.Context, c *client, r record) ([]int64, error) {
 // that is already revoked or expired. A 404 means the token no longer
 // exists. Both count as revoked.
 func revokeID(ctx context.Context, c *client, id int64) error {
-	path := apiPrefix + "/personal_access_tokens/" + strconv.FormatInt(id, 10)
+	path := c.api("/personal_access_tokens/" + strconv.FormatInt(id, 10))
 	_, err := c.call(ctx, http.MethodDelete, path, nil, nil, http.StatusNoContent, http.StatusNotFound)
 	return err
 }

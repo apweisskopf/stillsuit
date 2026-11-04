@@ -3,8 +3,8 @@
 // under GIT_PROJECT_ROOT through git http-backend. It listens on 443 and
 // 8443 with TLS and on 80 without. A request needs Basic auth with user
 // oauth2 and the password TOKEN, else it gets a 401 that asks for it.
-// A path under /moved/ gets a redirect to REDIRECT_TO plus the rest of
-// the path.
+// A path with a /moved/ segment, for example /moved/... or /git/moved/...,
+// gets a redirect to REDIRECT_TO plus the rest of the path after it.
 //
 // It prints one line per request to stdout:
 //
@@ -64,8 +64,8 @@ func main() {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
-			if rest, ok := strings.CutPrefix(r.URL.Path, "/moved/"); ok {
-				to := os.Getenv("REDIRECT_TO") + rest
+			if i := strings.Index(r.URL.Path, "/moved/"); i >= 0 {
+				to := os.Getenv("REDIRECT_TO") + r.URL.Path[i+len("/moved/"):]
 				if r.URL.RawQuery != "" {
 					to += "?" + r.URL.RawQuery
 				}

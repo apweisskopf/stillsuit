@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"stillsuit/internal/config"
 	"stillsuit/internal/session"
 )
 
@@ -22,18 +23,21 @@ const (
 const credentialHelper = `!f() { if [ "$1" = get ]; then printf 'username=oauth2\npassword=%s\n' "$(cat ` + ContainerToken + `)"; fi; }; f`
 
 // WriteToken writes token to <session>/gitlab/token and returns the
-// read-only mount of that dir at ContainerDir, the git config for host and
-// session.EnvGitLabHost set to host. The caller runs it only after a mint,
-// so without a token there is no file, no env var and no git config.
-// host is the configured GitLab host in lowercase. The file is mode 0600
-// in a dir with mode 0700. It is written once, in place, and holds only
-// the token.
+// read-only mount of that dir at ContainerDir, the git config for the
+// GitLab of g, session.EnvGitLabHost set to the host name and, with a
+// context root, session.EnvGitLabRoot set to the root. The caller runs it
+// only after a mint, so without a token there is no file, no env var and
+// no git config. The file is mode 0600 in a dir with mode 0700. It is
+// written once, in place, and holds only the token.
 //
-// The git config scopes the credential helper to https://<host> on port
-// 443. The empty helper first resets the helpers from the system, global
-// and repo config for that URL. git follows no redirects for the host, and
-// SSH remotes of the host without a port go to HTTPS.
-func WriteToken(s *session.Session, host, token string) (session.Contribution, error) {
+// The git config scopes the credential helper to <base> on port 443,
+// https://<host>/<root> or https://<host> without a root. git matches the
+// path of the key by whole segments. The empty helper first resets the
+// helpers from the system, global and repo config for that URL. git
+// follows no redirects under <base>, and SSH remotes of the host without
+// a port go to <base>.
+func WriteToken(s *session.Session, g config.GitLab, token string) (session.Contribution, error) {
+	host := g.Host
 	if host == "" {
 		return session.Contribution{}, errors.New("gitlab: empty host")
 	}
@@ -51,9 +55,14 @@ func WriteToken(s *session.Session, host, token string) (session.Contribution, e
 		return session.Contribution{}, err
 	}
 	base := "https://" + host
+	env := map[string]string{session.EnvGitLabHost: host}
+	if g.Root != "" {
+		base += "/" + g.Root
+		env[session.EnvGitLabRoot] = g.Root
+	}
 	return session.Contribution{
 		Mounts: []session.Mount{{Host: dir, Container: ContainerDir, ReadOnly: true}},
-		Env:    map[string]string{session.EnvGitLabHost: host},
+		Env:    env,
 		GitConfig: []session.GitConfigEntry{
 			{Key: "credential." + base + ".helper", Value: ""},
 			{Key: "credential." + base + ".helper", Value: credentialHelper},

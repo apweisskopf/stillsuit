@@ -19,7 +19,10 @@ var orphaned = session.Orphaned
 //
 //   - an expired record is deleted without a call, whatever the session
 //     state and the host
-//   - a record for another host is skipped, there is no host token for it
+//   - a record for another host is skipped, there is no host token for it.
+//     The record host must equal the configured host as loaded, context
+//     root included, so a revoke never goes to another base URL than its
+//     mint
 //   - a record of a live session is skipped
 //   - a record of a dead session is revoked, and deleted on success
 //   - a temp file of a record write older than 1 minute is deleted
@@ -56,7 +59,7 @@ func cleanup(ctx context.Context, cfg Config, c *client) {
 			fmt.Fprintf(cfg.Log, "gitlab: cleanup name=%s id=%s expired %s, record deleted\n", r.Name, r.idText(), r.ExpiresAt)
 			continue
 		}
-		if r.Host != cfg.GitLab.Host || !orphaned(cfg.Home, id) {
+		if r.Host != cfg.GitLab.Loaded() || !orphaned(cfg.Home, id) {
 			continue
 		}
 		ids, err := revokeRecord(ctx, c, r)

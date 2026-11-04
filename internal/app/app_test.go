@@ -172,11 +172,11 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			}
 			return fakeGitLabToken{r}, r.step("gitlab mint")
 		},
-		writeGitLabToken: func(s *session.Session, host, token string) (session.Contribution, error) {
+		writeGitLabToken: func(s *session.Session, g config.GitLab, token string) (session.Contribution, error) {
 			if err := r.step("gitlab write"); err != nil {
 				return session.Contribution{}, err
 			}
-			return gitlab.WriteToken(s, host, token)
+			return gitlab.WriteToken(s, g, token)
 		},
 		revokeContext: revokeContext,
 		startProxy: func(context.Context, ghproxy.Config) (proxy, error) {
@@ -560,6 +560,41 @@ func TestRunGitLabOrderAndCleanup(t *testing.T) {
 	if got := r.spec.Contribution.Env[session.EnvGitLabHost]; got != "gitlab.example.test" {
 		t.Errorf("%s = %q", session.EnvGitLabHost, got)
 	}
+	if got, ok := r.spec.Contribution.Env[session.EnvGitLabRoot]; ok {
+		t.Errorf("%s = %q without a context root", session.EnvGitLabRoot, got)
+	}
+}
+
+// With a context root the container gets the root in its env and in the
+// git config keys. The host env var stays the host name.
+func TestRunGitLabContextRoot(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	o := gitlabOptions(r, t, io.Discard)
+	o.GitLab.Root = "git"
+	if _, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), o); err != nil {
+		t.Fatal(err)
+	}
+	env := r.spec.Contribution.Env
+	if env[session.EnvGitLabHost] != "gitlab.example.test" || env[session.EnvGitLabRoot] != "git" {
+		t.Errorf("env %s=%q %s=%q", session.EnvGitLabHost, env[session.EnvGitLabHost], session.EnvGitLabRoot, env[session.EnvGitLabRoot])
+	}
+	var keys []string
+	for _, e := range r.spec.Contribution.GitConfig {
+		if strings.Contains(e.Key, "gitlab.example.test") {
+			keys = append(keys, e.Key)
+		}
+	}
+	want := []string{
+		"credential.https://gitlab.example.test/git.helper",
+		"credential.https://gitlab.example.test/git.helper",
+		"http.https://gitlab.example.test/git/.followRedirects",
+		"url.https://gitlab.example.test/git/.insteadOf",
+		"url.https://gitlab.example.test/git/.insteadOf",
+	}
+	if !reflect.DeepEqual(keys, want) {
+		t.Errorf("git config keys:\n got %q\nwant %q", keys, want)
+	}
 }
 
 func TestRunGitLabGetsProxyCAFile(t *testing.T) {
@@ -603,6 +638,9 @@ func TestRunWithoutGitLab(t *testing.T) {
 	if _, ok := r.spec.Contribution.Env[session.EnvGitLabHost]; ok {
 		t.Errorf("%s without a gitlab section", session.EnvGitLabHost)
 	}
+	if _, ok := r.spec.Contribution.Env[session.EnvGitLabRoot]; ok {
+		t.Errorf("%s without a gitlab section", session.EnvGitLabRoot)
+	}
 }
 
 func TestRunGitLabNoMint(t *testing.T) {
@@ -624,6 +662,9 @@ func TestRunGitLabNoMint(t *testing.T) {
 	}
 	if _, ok := r.spec.Contribution.Env[session.EnvGitLabHost]; ok {
 		t.Errorf("%s without a token", session.EnvGitLabHost)
+	}
+	if _, ok := r.spec.Contribution.Env[session.EnvGitLabRoot]; ok {
+		t.Errorf("%s without a token", session.EnvGitLabRoot)
 	}
 }
 
