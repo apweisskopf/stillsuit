@@ -125,9 +125,11 @@ The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md
 }
 ```
 
-- `host` is a DNS name with the same rules as an SSH host name. No scheme, no port, no path, no IP address. GitLab is reached over HTTPS on port 443.
-- `host` is compared without case and lowercased when the config is loaded.
-- `host` must not be `github.com`, `api.github.com`, `uploads.github.com` or a subdomain of `github.com`.
+- `host` is a host name with an optional context root after it, for example `gitlab.example.com` or `gitlab.example.com/git`. The form mirrors the `api_host` setting of `glab`. Use a context root when GitLab is served under a path, so its API is at `https://gitlab.example.com/git/api/v4`.
+- The host name is a DNS name with the same rules as an SSH host name. No scheme, no port, no IP address. GitLab is reached over HTTPS on port 443.
+- The context root is everything after the first `/`. It has one or more segments split by `/`. A segment is not empty, uses only letters, digits, `.`, `_` and `-`, and is not `.` or `..`. One trailing `/` is stripped first, then these rules apply. `host/` loads as `host`. `host/git//` is an error. Anything else is a config error, for example `?`, `#`, `%` or `//`.
+- The host name is compared without case and lowercased when the config is loaded. The context root keeps its case.
+- The host name must not be `github.com`, `api.github.com`, `uploads.github.com` or a subdomain of `github.com`.
 - `rules` is a list. Each rule has `match` and `permissions` (`read` or `write`) and no other key.
 - `match` is `**` alone or has at least two segments split by `/`. A segment is not empty and uses letters, digits, `-`, `_`, `.` and `*`. A `**` segment is allowed, but `**` must be a whole segment. `***` is an error.
 - An empty `rules` list is valid. No project gets access.

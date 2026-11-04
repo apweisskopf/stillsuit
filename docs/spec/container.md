@@ -180,7 +180,8 @@ Not handled:
 | `STILLSUIT_GITHUB_PROXY` | the GitHub proxy URL with the session password |
 | `AWS_PROFILE` | only with exactly one AWS profile, see [credentials.md](credentials.md) |
 | `SSH_AUTH_SOCK` | `/tmp/stillsuit-ssh/agent.sock`, only with SSH hosts, see [ssh.md](ssh.md) |
-| `STILLSUIT_GITLAB_HOST` | the GitLab host in lowercase, only when a GitLab token was minted. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
+| `STILLSUIT_GITLAB_HOST` | the GitLab host name in lowercase, without the context root, only when a GitLab token was minted. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
+| `STILLSUIT_GITLAB_ROOT` | the GitLab context root without leading or trailing `/`, only when a GitLab token was minted and the config has a context root. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
 | `STILLSUIT_SSH_AGENT` | `host.containers.internal:<port>` of the SSH agent filter, only with SSH hosts |
 | `STILLSUIT_SSH_AGENT_PASSWORD` | the filter password, only with SSH hosts |
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` | git config, see below |
@@ -202,7 +203,7 @@ Rules:
   - `http.https://github.com/.proxy` = the GitHub proxy URL
   - `url.https://github.com/.insteadOf` = `git@github.com:`
   - `url.https://github.com/.insteadOf` = `ssh://git@github.com/`
-  - only when a GitLab token was minted, for the GitLab host: the credential helper, `followRedirects` and the two `insteadOf` rules, see [gitlab.md](gitlab.md#in-the-container)
+  - only when a GitLab token was minted, for the GitLab host and its context root: the credential helper, `followRedirects` and the two `insteadOf` rules, see [gitlab.md](gitlab.md#in-the-container)
 - The `insteadOf` rules send SSH GitHub remotes through the GitHub proxy, and SSH GitLab remotes to HTTPS with the session token.
 
 ## Network
