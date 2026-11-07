@@ -17,15 +17,16 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. See [credentials.md](spec/credentials.md). | host |
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the project dir, the added dirs and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
+| Control channel | Serves `control.sock` in the session dir. The stillsuit commands on the host use it to change a running session. Checks the uid of each peer and answers one request at a time. Writes the session record `session.json`. See [control.md](spec/control.md). | host |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
-| SSH relay | Turns the TCP port of the agent filter into the unix socket in `SSH_AUTH_SOCK`. Only with SSH hosts. See [image.md](spec/image.md#the-ssh-relay). | container |
+| SSH relay | Turns the TCP port of the agent filter into the unix socket in `SSH_AUTH_SOCK`. Runs in every session, also with no SSH host. See [image.md](spec/image.md#the-ssh-relay). | container |
 | Claude Code, git, gh, aws | The agent and its tools. They see only the mounts, the env and the proxy. | container |
 
 ## Main flows
 
 ### A git or gh request
 
-The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules come from the `github` section of the config. Without it, every GitHub request is denied.
+The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules start as the `github` section of the config and change with `stillsuit add github` and `remove github`. Each request is checked against the rules as they are when it arrives. Without a section and an added rule, every GitHub request is denied.
 
 ```
 container                      GitHub proxy (host)                 GitHub
@@ -66,7 +67,7 @@ See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
 ### An SSH login
 
-The private key stays in the host agent. The filter knows the target by its host key, or by the CA key that signed its host certificate. Both come at start from the known_hosts files that `ssh -G` resolves on the host for each allowed entry.
+The private key stays in the host agent. The filter knows the target by its host key, or by the CA key that signed its host certificate. Both come from the known_hosts files that `ssh -G` resolves on the host for each allowed entry, at start or at `add ssh`. The filter checks each request against the list as it is when the request arrives.
 
 ```
 container                       agent filter (host)              host ssh-agent
@@ -94,23 +95,60 @@ The cheap checks come first, so a missing login fails before the slow image buil
 ```
 start                                       stop (also after a failed start)
 -----                                       ----
-1. checks: not root, project dir            1. remove the container
-2. open the log                             2. stop the GitHub proxy and the SSH agent filter
-3. preflight (GitLab host token from glab), 3. revoke the GitLab session token
-   sweep dead sessions                      4. delete the session dir
-4. create the session dir                   5. close the log
-5. GitHub token, GitLab cleanup and mint,
-   Claude token
+1. checks: not root, project dir            1. create `stopping`, finish or undo a running
+2. open the log                                change, close the control channel
+3. preflight (GitLab host token from glab), 2. remove the container
+   sweep dead sessions                      3. stop the GitHub proxy and the SSH agent filter
+4. create the session dir,                  4. revoke the GitLab session token
+   write `session.json`                     5. delete the session dir, `stopping` last
+5. GitHub token, GitLab cleanup and mint,      before the lock is released
+   Claude token                             6. close the log
 6. load CA, ensure image
-7. AWS credentials
+7. AWS files, empty with no profile
 8. Claude dir
 9. start the GitHub proxy
-10. SSH dir, start the SSH agent filter
-11. merge the contributions, check nested mounts on NFS
-12. run the container and wait
+10. SSH dir, start the SSH agent filter, also with no SSH host
+11. start the control channel
+12. merge the contributions, check nested mounts on NFS
+13. run the container and wait
 ```
 
-Each start step that sets something up registers its undo step. A failure undoes only what ran before it.
+Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists.
+
+### A command on a running session
+
+A stillsuit command such as `stillsuit add` runs on the host in another terminal. It finds the session by its dir and `session.json`, and talks to the session over the control channel.
+
+Before the transport, `cmd/stillsuit` does the work that needs no session:
+
+1. `run` sends a reserved word in the first argument to the command code. Everything else starts a session.
+2. `parseCommand` turns the words into a `Command`. A bad line is exit 2 with the usage, `-h` prints the usage. No config is read.
+3. The command refuses to run as root.
+4. It picks the session from `control.Sessions`: `-s`, the only running one, or a menu.
+5. `add` and `remove` ask for the kind and the values, or take them from the line. The `kindCmd` of the kind checks the values and builds the payload.
+6. After the answer, the `kindCmd` prints the result. `list` and `ps` print on stdout, everything else on stderr.
+
+`exec` is the one command that runs a process. It sends one request with the first word and gets the container name back. It then runs `podman exec` itself on the terminal, so the shell is not part of the request and the exit code is the one of podman.
+
+```
+command (host)                          session (host)
+--------------                          --------------
+find the session dir with session.json
+check owner and mode of the dir
+check the socket path length
+check owner and mode of control.sock
+connect to control.sock --------------> check the peer uid
+  nothing listens: lock probe and
+  `stopping`
+send one request (version, op, kind) -> check the version
+                                        wait for the turn, one request at a time
+                                        apply or undo the change as a whole
+<------------------------------------- one answer
+```
+
+- One connection carries one request and one answer, each one line of JSON.
+- The command waits at most 30 seconds, its wait for the turn included.
+- A record with no listener is a session that is starting, or ending when `stopping` exists. A free lock means the session is not running.
 
 ### CA trust
 
@@ -183,12 +221,13 @@ host (trusted)                          container (untrusted)
 GitHub token (memory only)              project dir (rw)
 GitLab host token (memory only)         GitLab session token (ro mount)
 CA private key                          proxy URL and password (env)
-SSO session, gh login data              AWS role credentials (ro mount)
-SSH private keys (host ssh-agent)       agent filter address and password (env)
-host ssh config and known_hosts files   ssh config, known_hosts with keys and CA keys of allowed hosts and all @revoked keys (ro mounts)
+SSO session, gh login data              AWS dir with role credentials (ro mount, every session, empty files with no profile)
+SSH private keys (host ssh-agent)       agent filter address and password (env, every session)
+host ssh config and known_hosts files   ssh config, known_hosts with keys and CA keys of allowed hosts and all @revoked keys (ro mounts, every session, empty known_hosts with no SSH host)
 host Claude config, other projects      Claude token (env)
 GitHub proxy and its rules              stillsuit CA cert (public)
 SSH agent filter and its allowlist
+control channel, session.json
 session log                             shared Claude config (ro mounts)
                                         transcripts of this project (rw)
 ```
@@ -198,6 +237,14 @@ session log                             shared Claude config (ro mounts)
 - Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
 - Stays on the host: the GitHub token, the GitLab host token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
 
+The control channel has its own boundary, the file system:
+
+- The container runs under the developer's uid on the host. A uid check cannot tell it from the host.
+- The socket and `session.json` are in the session dir, which is never mounted. A unix socket can only be reached through a path, so the container cannot reach it. Never a TCP port, the container reaches the host loopback.
+- The state dir and the session dir are 0700, the socket is 0600. The command checks the owner and the mode before it connects.
+- The session checks the uid of each peer with the kernel, a second layer against other users.
+- Accepted risk: every process of the developer's user on the host can use the channel, also code the agent planted in the project dir. Such code can do more harm directly.
+
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 
 ## Code structure
@@ -206,21 +253,22 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 
 | Package | Component |
 | --- | --- |
-| `cmd/stillsuit` | entry point and argument parsing |
+| `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove` and `exec`. A `kindCmd` per kind holds the values and the output of that kind |
 | `internal/app` | start and stop order, preflight, project and added dir guard, finding the known_hosts files with `ssh -G` |
 | `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) |
 | `internal/session` | session dir, lock, log, sweep, shared types |
+| `internal/control` | control channel: server, client transport, session record, kind registry |
 | `internal/ghproxy` | GitHub proxy |
 | `internal/ghproxy/rules` | request rules, no I/O |
 | `internal/ghproxy/fakegithub` | fake GitHub for tests |
-| `internal/sshagent` | SSH agent filter, host agent connection, known_hosts lookup |
+| `internal/sshagent` | SSH agent filter, host agent connection, known_hosts lookup, the `ssh` kind of the control channel |
 | `internal/sshagent/rules` | bind and sign checks, no I/O |
 | `internal/ca` | stillsuit CA |
 | `internal/image` | image build and embedded files |
 | `internal/claudedir` | Claude dir prep |
 | `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
 | `internal/claudetoken` | Claude token |
-| `internal/awscreds` | AWS credential writer |
+| `internal/awscreds` | AWS credential writer and the `aws` kind of the control channel |
 | `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint, revoke, the `gitlab/` dir and the git config |
 | `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
 | `internal/container` | container run |
@@ -232,14 +280,17 @@ Import rules:
 - `internal/session` imports no other stillsuit package. This keeps it free of import cycles.
 - Packages that add to the container return a `session.Contribution`.
 - `internal/app` owns the start and stop order. `cmd/stillsuit` only calls it.
-- `internal/ghproxy` may import `internal/ca` and `internal/proxyenv`.
-- `internal/ghproxy` imports `internal/config` for the rule list and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
+- `internal/ghproxy` may import `internal/ca`, `internal/proxyenv` and `internal/control`. It implements the `github` kind of the control channel.
+- `internal/ghproxy` imports `internal/config` for the rule list and its checks, and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation it returns "needs lookup" with the node id and type. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the tests import `internal/config` for the test helper `HostProxyCA`.
 - `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy`. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
-- `internal/sshagent` imports `internal/config` for the `ssh_hosts` list. `internal/sshagent/rules` imports no other stillsuit package.
+- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types.
+- `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.
+- `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
+- `internal/sshagent` imports `internal/config` for the `ssh_hosts` list and `internal/control` for the `ssh` kind. `internal/app` injects the checks of `add ssh`, which reuse the preflight checks. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.
 - `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.
 - `session.EnvGitLabHost` and `session.EnvGitLabRoot` are the contract between `internal/gitlab` and the `glab` wrapper in the image.

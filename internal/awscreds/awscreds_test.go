@@ -27,6 +27,7 @@ case "$1 $2" in
   static) echo '{"Version":1,"AccessKeyId":"AKIAstatic","SecretAccessKey":"FAKESECRETstatic"}'; exit 0;;
   noexp) echo '{"Version":1,"AccessKeyId":"AKIAnoexp","SecretAccessKey":"FAKESECRETnoexp","SessionToken":"FAKETOKENnoexp"}'; exit 0;;
   garbage) echo 'not json FAKESECRETgarbage'; exit 0;;
+  evil) printf '%s\n' '{"Version":1,"AccessKeyId":"AKIAevil","SecretAccessKey":"FAKESECRET\n[x]","SessionToken":"FAKETOKENevil","Expiration":"2030-01-01T00:00:00Z"}'; exit 0;;
   sso-admin) echo "ExpiredToken: the token for profile sso-admin is expired" >&2; exit 255;;
   esac
   if [ "$profile" = "bad" ]; then echo "The config profile (bad) could not be found" >&2; exit 255; fi
@@ -75,7 +76,7 @@ func read(t *testing.T, p string) string {
 
 func TestWrite(t *testing.T) {
 	s := setup(t)
-	c, err := Write(context.Background(), s, []string{"default", "dev", "noregion"})
+	c, _, err := Write(context.Background(), s, []string{"default", "dev", "noregion"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,36 +114,109 @@ func TestWrite(t *testing.T) {
 	}
 }
 
-func TestAWSProfileEnv(t *testing.T) {
+// The default rule: a profile named default always is the default, one
+// profile is the default, two or more mean none. AWS_PROFILE is never set.
+func TestDefaultProfile(t *testing.T) {
 	cases := map[string]struct {
-		profiles []string
-		want     string
+		profiles  []string
+		creds     string
+		conf      string
+		wantFirst string
 	}{
-		"one":       {[]string{"dev"}, "dev"},
-		"duplicate": {[]string{"dev", "dev"}, "dev"},
-		"several":   {[]string{"dev", "prod"}, ""},
+		"none": {nil, "", "", ""},
+		"one": {[]string{"dev"},
+			"[default]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n" +
+				"[dev]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n",
+			"[default]\nregion = eu-west-1\n\n[profile dev]\nregion = eu-west-1\n\n", "default"},
+		"one without region": {[]string{"noregion"},
+			"[default]\naws_access_key_id = AKIAnoregion\naws_secret_access_key = secretnoregion\naws_session_token = toknoregion\n\n" +
+				"[noregion]\naws_access_key_id = AKIAnoregion\naws_secret_access_key = secretnoregion\naws_session_token = toknoregion\n\n",
+			"[default]\n\n[profile noregion]\n\n", "default"},
+		"duplicate": {[]string{"dev", "dev"},
+			"[default]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n" +
+				"[dev]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n",
+			"[default]\nregion = eu-west-1\n\n[profile dev]\nregion = eu-west-1\n\n", "default"},
+		"two": {[]string{"dev", "prod"},
+			"[dev]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n" +
+				"[prod]\naws_access_key_id = AKIAprod\naws_secret_access_key = secretprod\naws_session_token = tokprod\n\n",
+			"[profile dev]\nregion = eu-west-1\n\n[profile prod]\nregion = eu-west-1\n\n", "dev"},
+		"named default with another": {[]string{"dev", "default"},
+			"[dev]\naws_access_key_id = AKIAdev\naws_secret_access_key = secretdev\naws_session_token = tokdev\n\n" +
+				"[default]\naws_access_key_id = AKIAdefault\naws_secret_access_key = secretdefault\naws_session_token = tokdefault\n\n",
+			"[profile dev]\nregion = eu-west-1\n\n[default]\nregion = eu-west-1\n\n", "dev"},
+		"named default alone": {[]string{"default"},
+			"[default]\naws_access_key_id = AKIAdefault\naws_secret_access_key = secretdefault\naws_session_token = tokdefault\n\n",
+			"[default]\nregion = eu-west-1\n\n", "default"},
 	}
 	for name, tc := range cases {
-		s := setup(t)
-		c, err := Write(context.Background(), s, tc.profiles)
-		if err != nil {
-			t.Fatal(err)
+		t.Run(name, func(t *testing.T) {
+			s := setup(t)
+			c, _, err := Write(context.Background(), s, tc.profiles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.Env) != 0 {
+				t.Errorf("env %v", c.Env)
+			}
+			if len(c.Mounts) != 1 || c.Mounts[0].Host != filepath.Join(s.Dir, "aws") || !c.Mounts[0].ReadOnly {
+				t.Fatalf("mounts: %+v", c.Mounts)
+			}
+			creds := read(t, filepath.Join(s.Dir, "aws", "credentials"))
+			if creds != tc.creds {
+				t.Errorf("credentials:\n%s", creds)
+			}
+			if conf := read(t, filepath.Join(s.Dir, "aws", "config")); conf != tc.conf {
+				t.Errorf("config:\n%s", conf)
+			}
+			if tc.wantFirst != "" && !strings.HasPrefix(creds, "["+tc.wantFirst+"]\n") {
+				t.Errorf("credentials do not start with %s:\n%s", tc.wantFirst, creds)
+			}
+			if strings.Count(creds, "[default]") > 1 {
+				t.Errorf("two default sections:\n%s", creds)
+			}
+		})
+	}
+}
+
+// Render is pure. Default follows the same rule.
+func TestRender(t *testing.T) {
+	p := func(n string) Profile {
+		return Profile{Name: n, AccessKeyID: "A" + n, SecretAccessKey: "S" + n, SessionToken: "T" + n, Region: "r-" + n}
+	}
+	if c, f := Render(nil); len(c) != 0 || len(f) != 0 {
+		t.Errorf("no profiles: %q %q", c, f)
+	}
+	for _, tc := range []struct {
+		in   []Profile
+		want string
+	}{
+		{nil, ""},
+		{[]Profile{p("a")}, "a"},
+		{[]Profile{p("a"), p("a")}, "a"},
+		{[]Profile{p("a"), p("b")}, ""},
+		{[]Profile{p("a"), p("default"), p("b")}, "default"},
+	} {
+		if got := Default(tc.in); got != tc.want {
+			t.Errorf("Default(%v) = %q, want %q", tc.in, got, tc.want)
 		}
-		got, ok := c.Env["AWS_PROFILE"]
-		if got != tc.want || ok != (tc.want != "") {
-			t.Errorf("%s: AWS_PROFILE %q set %v, env %v", name, got, ok, c.Env)
-		}
+	}
+	creds, conf := Render([]Profile{p("a")})
+	if string(conf) != "[default]\nregion = r-a\n\n[profile a]\nregion = r-a\n\n" {
+		t.Errorf("config:\n%s", conf)
+	}
+	if !strings.HasPrefix(string(creds), "[default]\naws_access_key_id = Aa\naws_secret_access_key = Sa\naws_session_token = Ta\n\n[a]\n") {
+		t.Errorf("credentials:\n%s", creds)
 	}
 }
 
 func TestWriteInPlace(t *testing.T) {
 	s := setup(t)
-	if _, err := Write(context.Background(), s, []string{"dev"}); err != nil {
+	if _, _, err := Write(context.Background(), s, []string{"dev"}); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(s.Dir, "aws", "credentials")
 	before, _ := os.Stat(p)
-	if _, err := Write(context.Background(), s, []string{"dev"}); err != nil {
+	if _, _, err := Write(context.Background(), s, []string{"dev"}); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.Stat(p)
@@ -151,21 +225,10 @@ func TestWriteInPlace(t *testing.T) {
 	}
 }
 
-func TestNoProfiles(t *testing.T) {
-	s := setup(t)
-	c, err := Write(context.Background(), s, nil)
-	if err != nil || len(c.Mounts) != 0 {
-		t.Fatalf("%v %v", c, err)
-	}
-	if _, err := os.Stat(filepath.Join(s.Dir, "aws")); err == nil {
-		t.Error("aws dir created")
-	}
-}
-
 func TestSSORetry(t *testing.T) {
 	s := setup(t)
 	t.Setenv("FAKE_EXPIRED", "1")
-	if _, err := Write(context.Background(), s, []string{"dev"}); err != nil {
+	if _, _, err := Write(context.Background(), s, []string{"dev"}); err != nil {
 		t.Fatal(err)
 	}
 	logins := read(t, filepath.Join(os.Getenv("FAKE_DIR"), "logins"))
@@ -182,7 +245,7 @@ func TestSSOLoginDoesNotHelp(t *testing.T) {
 	s := setup(t)
 	t.Setenv("FAKE_EXPIRED", "1")
 	t.Setenv("FAKE_LOGIN_USELESS", "1")
-	_, err := Write(context.Background(), s, []string{"dev"})
+	_, _, err := Write(context.Background(), s, []string{"dev"})
 	if err == nil {
 		t.Fatal("want error")
 	}
@@ -199,9 +262,9 @@ func TestSSOLoginDoesNotHelp(t *testing.T) {
 }
 
 func TestRefusesLongLived(t *testing.T) {
-	for _, name := range []string{"static", "noexp", "garbage"} {
+	for _, name := range []string{"static", "noexp", "garbage", "evil"} {
 		s := setup(t)
-		_, err := Write(context.Background(), s, []string{name})
+		_, _, err := Write(context.Background(), s, []string{name})
 		if err == nil {
 			t.Errorf("%s: want error", name)
 			continue
@@ -222,6 +285,21 @@ func TestRefusesLongLived(t *testing.T) {
 	}
 }
 
+// Without Login, an expired SSO session fails and no login runs.
+func TestExportNoLogin(t *testing.T) {
+	setup(t)
+	t.Setenv("FAKE_EXPIRED", "1")
+	var b bytes.Buffer
+	x := Exporter{Aws: awsCmd, Stdin: strings.NewReader(""), Stdout: &b, Stderr: &b}
+	_, err := x.Export(context.Background(), "dev")
+	if err == nil || !strings.Contains(err.Error(), "aws sso login --profile dev") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("FAKE_DIR"), "logins")); err == nil {
+		t.Error("login ran without a terminal")
+	}
+}
+
 func TestStderrLines(t *testing.T) {
 	s := setup(t)
 	var b bytes.Buffer
@@ -229,7 +307,7 @@ func TestStderrLines(t *testing.T) {
 	stderr = &b
 	t.Cleanup(func() { stderr = old })
 	t.Setenv("FAKE_EXPIRED", "1")
-	if _, err := Write(context.Background(), s, []string{"dev"}); err != nil {
+	if _, _, err := Write(context.Background(), s, []string{"dev"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"profile dev expired, running aws sso login", "profile dev valid until 20"} {
@@ -241,7 +319,7 @@ func TestStderrLines(t *testing.T) {
 
 func TestProfileNameDoesNotTriggerLogin(t *testing.T) {
 	s := setup(t)
-	if _, err := Write(context.Background(), s, []string{"sso-admin"}); err == nil {
+	if _, _, err := Write(context.Background(), s, []string{"sso-admin"}); err == nil {
 		t.Fatal("want error")
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("FAKE_DIR"), "logins")); err == nil {
@@ -251,7 +329,7 @@ func TestProfileNameDoesNotTriggerLogin(t *testing.T) {
 
 func TestOtherErrorNoLogin(t *testing.T) {
 	s := setup(t)
-	if _, err := Write(context.Background(), s, []string{"bad"}); err == nil {
+	if _, _, err := Write(context.Background(), s, []string{"bad"}); err == nil {
 		t.Fatal("want error")
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("FAKE_DIR"), "logins")); err == nil {
@@ -282,8 +360,8 @@ func TestSSOExpired(t *testing.T) {
 
 func TestInvalidName(t *testing.T) {
 	s := setup(t)
-	for _, name := range []string{"a]\n[x", "", " a", "a ", "--debug", "-x"} {
-		if _, err := Write(context.Background(), s, []string{name}); err == nil {
+	for _, name := range []string{"a]\n[x", "", " a", "a ", "--debug", "-x", "a\x01", "a\u2028"} {
+		if _, _, err := Write(context.Background(), s, []string{name}); err == nil {
 			t.Errorf("name %q accepted", name)
 		}
 	}

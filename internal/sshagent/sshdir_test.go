@@ -103,3 +103,29 @@ func TestWriteDir(t *testing.T) {
 		t.Errorf("ssh dir has %d entries, want 2", len(entries))
 	}
 }
+
+func TestWriteDirEmpty(t *testing.T) {
+	s, err := session.New(t.TempDir(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := WriteDir(s, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(s.Dir, "ssh")
+	kh, err := os.ReadFile(filepath.Join(dir, "known_hosts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kh) != 0 {
+		t.Errorf("known_hosts:\n%s", kh)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(conf), "Host *\n    StrictHostKeyChecking yes\n") {
+		t.Errorf("config:\n%s", conf)
+	}
+}

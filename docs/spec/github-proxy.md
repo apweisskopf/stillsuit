@@ -2,7 +2,7 @@
 
 The proxy runs inside `stillsuit` on the host. It holds the GitHub token and adds it to allowed requests. The token never enters the container. The proxy stops when `stillsuit` exits.
 
-Which repos the agent can reach, and whether it can write, comes from the `github` section of the config file, see [Access rules](#access-rules). Without that section, all GitHub access is denied.
+Which repos the agent can reach, and whether it can write, comes from the `github` section of the config file, see [Access rules](#access-rules). Without that section, all GitHub access is denied. The developer can change the rules of a running session, see [Changes during a session](#changes-during-a-session).
 
 The agent uses normal `git` and `gh`. Their GitHub traffic goes through the proxy. Everything else keeps its normal path. A request that skips the proxy reaches GitHub without a token. It fails or stays anonymous. Nothing leaks, so egress needs no lockdown. The one exception is an `ssh_hosts` entry for GitHub, which lets ssh use the developer's own key, see [ssh.md](ssh.md#allowlist).
 
@@ -63,6 +63,18 @@ Permission sets:
 | `write` | everything in `read`, plus the writes in [Write rules](#write-rules) |
 
 Rules and permission sets are two separate concepts on purpose. A rule says which repos. A permission set says what is allowed. This is the extension point for later: custom permission sets and finer rules can be added without changing the shape of the config. See [../roadmap.md](../roadmap.md).
+
+### Changes during a session
+
+`stillsuit add github`, `remove github` and `list github` change and show the rules of a running session, see [control.md](control.md#github).
+
+- The proxy checks each request against the rules as they are when the request arrives. This holds for every request on an open connection too.
+- A request that was allowed runs to its end. A change never closes a connection.
+- The first rule added to a session without a `github` section starts the list. Denials then say `no github rule matches`.
+- Rule numbers in deny messages and in `cfg=<n>` log lines refer to the list at the time of the request. The log shows the whole list after each change.
+- The node lookup cache stays. It holds repo names, not decisions.
+- Nothing is written back to the config file.
+- A remove does not take back what already happened: clones, fetches, pushes and anything the agent read. This is an accepted risk, see [control.md](control.md#remove-github).
 
 ### How a request is tied to a repo
 
@@ -247,7 +259,7 @@ stillsuit: denied by GitHub proxy: POST /graphql createIssue needs permission wr
 stillsuit: denied by GitHub proxy: POST /o/r.git/git-receive-pack is never allowed: deletes refs/heads/x
 ```
 
-- Rules are counted from 1 in the order of the config list. The text shows the number and the `match` value.
+- Rules are counted from 1 in the order of the session list. It starts as the config list and changes with `stillsuit add github` and `remove github`. The text shows the number and the `match` value.
 - The last form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
 - The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule matched with too little.
 - A request with no repo, such as `GET /user`, leaves the repo out: `GET /user, no github section in the config` or `GET /user, no github rule matches`.

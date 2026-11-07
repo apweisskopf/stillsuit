@@ -14,7 +14,7 @@
 
 GitHub has no way to narrow your own token. Nothing GitHub enforces meets all the requirements in [overview.md](overview.md). The only universal option is a proxy on the host that holds the token and enforces an allowlist. See [github-proxy.md](github-proxy.md).
 
-The host token is the same for every repo. The `github` section of the config decides which repos the proxy lets it reach, and whether with `read` or `write`, see [github-proxy.md](github-proxy.md#access-rules) and [cli.md](cli.md). The proxy only narrows what the token can do. It cannot grant more. Without a `github` section, the token is read at start but never sent.
+The host token is the same for every repo. The `github` section of the config decides which repos the proxy lets it reach, and whether with `read` or `write`. `stillsuit add github` and `remove github` change the rules of a running session, see [control.md](control.md#github). See [github-proxy.md](github-proxy.md#access-rules) and [cli.md](cli.md). The proxy only narrows what the token can do. It cannot grant more. Without a `github` section, the token is read at start but never sent.
 
 The container side:
 
@@ -41,9 +41,11 @@ Writer rules:
 - For each profile, run `aws configure export-credentials --profile <name> --format process`. This works with existing SSO profiles.
 - If the export fails because the SSO session is missing or expired, print a line, run `aws sso login --profile <name>` on the terminal and retry once. If the login does not help, the error carries the export stderr. The match uses fixed SSO phrases and ignores the profile name, so an unrelated error does not start a login.
 - Refuse a profile whose export has no session token or no expiration, for example static IAM user keys. Nothing long-lived goes into the container. The error names the profile and never shows the export output.
-- Refuse profile names with `[`, `]`, a newline, edge spaces or a leading `-`. A duplicate is written once.
+- Refuse profile names with `[`, `]`, a line break or another control character, edge spaces or a leading `-`. A duplicate is written once.
+- Refuse an export whose values have a line break, another control character or `[`, or an expiration that is not an RFC 3339 time. No value can add a line or a section to the files.
 - The developer picks a narrow profile. stillsuit does not check how much access it gives.
 - One stderr line per profile shows the local expiry time.
+- The same rules apply to `stillsuit add aws` in a running session. There the command runs the export in its own terminal and passes the result to the session, see [control.md](control.md#aws).
 
 Files:
 
@@ -52,17 +54,20 @@ Files:
 - `credentials` holds the access key id, the secret key and the session token
 - `config` holds only `region`, read from the host profile with `aws configure get region`. A profile without a host region gets an empty section.
 - No SSO settings, no `~/.aws/sso/cache`, no config of other credential tools. The container never sees the SSO session, so it cannot get credentials for other accounts or permission sets.
-- The files are written once at session start, in place (never by atomic rename).
-- The dir is mounted read-only as `~/.aws`.
-- With exactly one profile, stillsuit sets `AWS_PROFILE` to it. A duplicate counts once.
-- With several profiles, stillsuit sets no `AWS_PROFILE`. The agent picks one with `--profile` or `AWS_PROFILE`, so it never acts on an account by default.
-- With no profiles chosen, nothing is written or mounted.
+- The files are written at session start and again on every `add aws` and `remove aws`, always in place (never by atomic rename).
+- The dir is mounted read-only as `~/.aws` in every session. With no profile, both files are empty. This lets a later `add aws` reach the container. An empty read-only dir gives the agent nothing.
+- Default profile: exactly one profile means it is the default, two or more mean no default. A host profile named `default` always acts as the default.
+- The default is written as a `[default]` section with the credentials and region of that profile. A host profile named `default` is that section already and gets no second one. A duplicate counts once.
+- With no default, the agent picks a profile with `--profile` or `AWS_PROFILE`, so it never acts on an account by default. stillsuit sets no `AWS_PROFILE`.
+- The rule follows every add and remove. A remove from two profiles to one creates a default, so the agent reaches that account without `--profile`. This is an accepted risk, see [overview.md](overview.md#accepted-risks).
+- The default is a file section and not `AWS_PROFILE`, because the env of a running container cannot change. `AWS_PROFILE` would keep pointing at the start profile after an add or a remove.
 
 Known quirks:
 
-- There is no refresh. To get fresh credentials, quit and run `stillsuit --resume`.
+- There is no automatic refresh. To get fresh credentials, run `stillsuit add aws <name>` again for the profile, see [control.md](control.md#aws).
 - Long-running SDK processes keep credentials in memory until restart. The AWS CLI reads the file on every call.
-- The agent can read and copy the credentials. They expire with the permission set session duration, 1 to 12 hours, and cannot be revoked early.
+- The agent can read and copy the credentials. They expire with the permission set session duration, 1 to 12 hours, and cannot be revoked early. `remove aws` takes the profile out of the files, not out of a copy.
+- A reader can see a half-written file during a rewrite. A retry works.
 - Mount test with podman: a directory mount shows in-place writes at once. An atomic rename leaves a gap or breaks a single-file mount. Hence the directory mount and the in-place write.
 
 ## SSH
@@ -71,7 +76,7 @@ The keys stay in the host ssh-agent. The container gets a filtered agent that si
 
 - No key is created, copied or added.
 - The agent can list the public keys and their comments. It cannot read a private key.
-- Use ends with the session. What a login does on the remote host can last longer, see [overview.md](overview.md#accepted-risks).
+- Use ends with the session, or earlier with `stillsuit remove ssh`. What a login does on the remote host can last longer, see [overview.md](overview.md#accepted-risks).
 
 ## Claude Code token
 

@@ -1,6 +1,6 @@
 # Session
 
-A session is one container run. Its scope is fixed at start. When `claude` exits, everything stillsuit set up is removed.
+A session is one container run. Its scope comes from the config and the flags at start. While it runs, the developer can change its AWS profiles, GitHub rules and SSH hosts from the host, see [control.md](control.md). Changes end with the session. When `claude` exits, everything stillsuit set up is removed.
 
 ## Start
 
@@ -11,34 +11,37 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 3. Open the session log.
 4. Preflight, see [cli.md](cli.md). Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
 5. Remove containers and session dirs left by crashed runs (sweep, below).
-6. Create the session dir. Check that the project, added dir and home paths can be mounted.
+6. Create the session dir and write the session record `session.json`, see [control.md](control.md#session-record). Check that the project, added dir and home paths can be mounted.
 7. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
 8. Load or create the CA, then make sure the image exists, see [image.md](image.md).
-9. Write the AWS credentials for each profile.
+9. Write the AWS files, empty with no profile, and the credentials for each profile.
 10. Prepare the Claude dir, see [container.md](container.md).
 11. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
-12. With SSH hosts, write the session `ssh/` dir and start the SSH agent filter, see [ssh.md](ssh.md).
-13. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error. On Linux and NFS, check that each nested mount can reach its target, see [container.md](container.md#nfs).
-14. Start the container and wait for it.
+12. Write the session `ssh/` dir and start the SSH agent filter, also with no SSH host, see [ssh.md](ssh.md).
+13. Start the control channel, see [control.md](control.md#control-channel).
+14. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error. On Linux and NFS, check that each nested mount can reach its target, see [container.md](container.md#nfs).
+15. Start the container and wait for it.
 
 ## Stop
 
 Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
-1. Remove the container (`podman rm -f --ignore`). It is registered before the container starts, so a container that podman left behind after an error is removed too.
-2. Stop the GitHub proxy and the SSH agent filter. Each closes its listener and all open connections.
-3. Revoke the GitLab session token, if a token record was written, also a pending one. A failed revoke keeps the token record for the next start, see [gitlab.md](gitlab.md#revoke-at-exit).
-4. Delete the session dir. The lock is released before the lock file is deleted, see [Session dir](#session-dir):
-   1. Delete everything in the dir except `.lock`, while the lock is held.
-   2. Release the lock.
-   3. Delete `.lock` and the dir. A file or dir that is already gone counts as deleted.
-5. Close the log file. The log is kept.
+1. Mark the session as ending: always create the empty file `stopping`. Then close the listener of the control channel if there is one, see [control.md](control.md#control-channel). A change that is still running is finished or undone first. Later requests fail.
+2. Remove the container (`podman rm -f --ignore`). It is registered before the container starts, so a container that podman left behind after an error is removed too. This also ends every `exec` process.
+3. Stop the GitHub proxy and the SSH agent filter. Each closes its listener and all open connections.
+4. Revoke the GitLab session token, if a token record was written, also a pending one. A failed revoke keeps the token record for the next start, see [gitlab.md](gitlab.md#revoke-at-exit).
+5. Delete the session dir. The lock is released before the lock file is deleted, see [Session dir](#session-dir):
+   1. Delete everything in the dir except `.lock` and `stopping`, while the lock is held.
+   2. Delete `stopping`, still while the lock is held. It goes last, so a command that finds the lock held sees an ending session, not a starting one.
+   3. Release the lock.
+   4. Delete `.lock` and the dir. A file or dir that is already gone counts as deleted.
+6. Close the log file. The log is kept.
 
 A failing step undoes only what was set up before it. A failing cleanup step does not stop the others. Its error is printed.
 
-Guarantee: after exit there is no container, no listening proxy or agent filter, no active GitLab session token unless its revoke failed, and no session dir. This is checked by hand, see [../testing.md](../testing.md).
+Guarantee: after exit there is no container, no listening proxy, agent filter or control channel, no change made during the session, no active GitLab session token unless its revoke failed, and no session dir. This is checked by hand, see [../testing.md](../testing.md).
 
-One exception on NFS: another stillsuit start can have `.lock` open in the short gap between steps 4.2 and 4.3. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
+One exception on NFS: another stillsuit process can have `.lock` open in the short gap between steps 5.3 and 5.4. This can be a session start or the lock probe of any command, such as `ps` or `add`. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
 
 ## Signals
 
@@ -53,7 +56,8 @@ One exception on NFS: another stillsuit start can have `.lock` open in the short
 
 - `~/.local/state/stillsuit/sessions/<random>`, mode 0700. The `<random>` part is the session id. It names the container label and the GitLab token. The state dir is mode 0700 too. The `claude/` dir inside is mode 0711, see [container.md](container.md#nfs).
 - It is under the home dir, not the system temp dir, because podman machine on macOS does not share the temp dir.
-- It holds the generated files: AWS credentials, the GitLab `gitlab/` dir, the `ssh/` dir, `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
+- It holds the generated files: the `aws/` dir, the GitLab `gitlab/` dir, the `ssh/` dir, `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
+- It also holds `session.json` and the control socket `control.sock`, see [control.md](control.md). Neither is mounted. The session dir itself is never mounted, only the entries listed in [container.md](container.md#mounts).
 - Deleted at exit.
 - A lock (`flock` on `.lock` in the dir) is held for the whole session. A dead process frees it, which marks the session as dead.
 - After a new session takes the lock, it checks that `.lock` is still the file it locked: the file at that path has the same inode, and the locked file has a link count above 0. Otherwise a sweep or a stop deleted `.lock` in between. The new session then gives up that dir and creates a new one.
@@ -61,7 +65,7 @@ One exception on NFS: another stillsuit start can have `.lock` open in the short
 
 Releasing the lock first is safe:
 
-- When the session releases it, the container is gone and the proxy and the agent filter are stopped. Nothing in the dir is still in use.
+- When the session releases it, the container is gone and the control channel, the proxy and the agent filter are stopped. Nothing in the dir is still in use.
 - A sweep that finds the lock free in this gap deletes the same dir. Both want it gone, and neither fails on a file that is already gone.
 - A new session that locks `.lock` in this gap fails the check above and moves to a new dir. It never runs on a deleted lock file.
 
@@ -72,7 +76,7 @@ If deleting some files fails, or another process still has `.lock` open on NFS, 
 At every start, before the new session exists:
 
 1. Remove containers that carry the label `stillsuit.session=<id>` where the session of that id is dead.
-2. Remove session dirs that are dead, in the same order as the stop step: everything except `.lock` while the sweep holds the lock, then release the lock, then delete `.lock` and the dir.
+2. Remove session dirs that are dead, in the same order as the stop step: everything except `.lock` while the sweep holds the lock, with `stopping` last, then release the lock, then delete `.lock` and the dir.
 
 A session is dead when its dir is gone, its lock is free, or the dir has no lock file and is older than 1 minute. A live session in another project is never touched, because its lock is held. Sweep errors are only logged. On systems without file locks the sweep does nothing.
 
@@ -83,6 +87,6 @@ If a run crashes (for example `kill -9`), the next run removes the leftover dir 
 - `~/.local/state/stillsuit/logs/<time>-<random>.log`, mode 0600, in a dir with mode 0700. One file per run.
 - It is outside the session dir, so it survives the cleanup.
 - On an error stillsuit prints the log path.
-- It holds the session steps, the GitLab token id, name and projects (see [gitlab.md](gitlab.md#logging)), the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the Claude dir notes, and the container start and exit.
+- It holds the session steps, the GitLab token id, name and projects (see [gitlab.md](gitlab.md#logging)), the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the changes made through the control channel (see [control.md](control.md#logging)), the Claude dir notes, and the container start and exit.
 - It never holds a token, the proxy password, the agent filter password, SSH sign data or AWS secrets.
 - Logs are not rotated.

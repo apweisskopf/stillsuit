@@ -705,8 +705,11 @@ func TestCertEqualBind(t *testing.T) {
 	want(t, "equal cert", c.Decide(bindBlob(t, h, readCert(t, "ed25519").Marshal(), sid(1), true)), Success, "")
 	// The plain key alone is no host key here.
 	want(t, "equal plain", c.Decide(bindMsg(t, h, sid(1), true)), Deny, ReasonHostUnknown)
-	if len(c.binds) != 1 || len(c.binds[0].caHosts) != 1 || c.binds[0].caHosts[0].name != "build.example.com" {
+	if len(c.binds) != 1 {
 		t.Fatalf("binds changed: %+v", c.binds)
+	}
+	if _, ch, _, _ := al.hostsOf(&c.binds[0]); len(ch) != 1 || ch[0].name != "build.example.com" {
+		t.Fatalf("CA hosts changed: %+v", ch)
 	}
 
 	// An equal login bind keeps one CA host, so deploy may log in.

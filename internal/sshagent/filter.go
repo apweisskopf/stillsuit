@@ -36,13 +36,16 @@ const (
 // Config is the input to Start.
 type Config struct {
 	// Hosts are the allowed entries with their host keys, in config
-	// order. LoadKnownHosts returns them.
+	// order. LoadKnownHosts returns them. Empty means the filter denies
+	// every request, also the list of keys.
 	Hosts []HostKeys
 	// Revoked are the keys of the @revoked lines. LoadKnownHosts
 	// returns them.
 	Revoked []ssh.PublicKey
 	// AgentSocket is the path of the host agent, SSH_AUTH_SOCK on the
 	// host. It is read once, a new path does not reach a running filter.
+	// It can be empty only when Hosts is empty. The filter then never
+	// contacts a host agent, and Update refuses hosts.
 	AgentSocket string
 	// Log gets one line per request. Never the password, sign data,
 	// signatures or session ids.
@@ -58,8 +61,9 @@ type Config struct {
 
 // Filter is a running SSH agent filter.
 type Filter struct {
-	cfg      Config
-	allow    *rules.Allowlist
+	cfg Config
+	// allow is the current allowlist. Update swaps it.
+	allow    *rules.Live
 	log      *lineLog
 	ln       net.Listener
 	password string
@@ -78,11 +82,8 @@ type Filter struct {
 // It logs one host line per allowed host. The filter stops when ctx is
 // done or Close is called.
 func Start(ctx context.Context, cfg Config) (*Filter, error) {
-	if len(cfg.Hosts) == 0 {
-		return nil, errors.New("sshagent: no SSH hosts")
-	}
-	if cfg.AgentSocket == "" {
-		return nil, errors.New("sshagent: no host agent socket")
+	if len(cfg.Hosts) > 0 && cfg.AgentSocket == "" {
+		return nil, errors.New("sshagent: SSH hosts but no host agent socket")
 	}
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
@@ -105,8 +106,8 @@ func Start(ctx context.Context, cfg Config) (*Filter, error) {
 		conns:    map[net.Conn]struct{}{},
 		done:     make(chan struct{}),
 	}
-	var hostLines []string
-	f.allow, hostLines = allowlist(cfg.Hosts, cfg.Revoked)
+	a, hostLines := allowlist(cfg.Hosts, cfg.Revoked)
+	f.allow = rules.NewLive(a)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -127,28 +128,50 @@ func Start(ctx context.Context, cfg Config) (*Filter, error) {
 	return f, nil
 }
 
-// allowlist builds the allowlist in config order with the revoked keys,
+// Update makes a new allowlist current: hosts in list order with their
+// keys, and every revoked key the session has seen. Requests that arrive
+// after it are decided on the new list, also on open connections. The
+// caller keeps the revoked keys growing, the filter does not merge them.
+// Without a host agent socket, hosts are refused.
+func (f *Filter) Update(hosts []HostKeys, revoked []ssh.PublicKey) error {
+	if len(hosts) > 0 && f.cfg.AgentSocket == "" {
+		return errors.New("sshagent: SSH hosts but no host agent socket")
+	}
+	a, _ := allowlist(hosts, revoked)
+	f.allow.Store(a)
+	return nil
+}
+
+// allowlist builds the allowlist in list order with the revoked keys,
 // and the host lines for the log, one per allowed host.
 func allowlist(hosts []HostKeys, revoked []ssh.PublicKey) (*rules.Allowlist, []string) {
 	a := rules.NewAllowlist()
 	a.Revoke(blobs(revoked))
-	var lines []string
-	seen := map[string]bool{}
 	for _, hk := range hosts {
-		name := KnownHostsName(hk.Host)
 		a.Add(rules.Host{
 			User:   hk.Host.User,
-			Name:   name,
+			Name:   KnownHostsName(hk.Host),
 			Host:   hk.Host.Host,
 			Keys:   blobs(hk.Keys),
 			CAKeys: blobs(hk.CAKeys),
 		})
+	}
+	return a, hostLines(hosts)
+}
+
+// hostLines returns the host lines for the log, one per name form in
+// list order, with the keys and CA keys found for it.
+func hostLines(hosts []HostKeys) []string {
+	var lines []string
+	seen := map[string]bool{}
+	for _, hk := range hosts {
+		name := KnownHostsName(hk.Host)
 		if l := rules.LowerASCII(name); !seen[l] {
 			seen[l] = true
 			lines = append(lines, fmt.Sprintf("host %s keys=%d cas=%d", name, len(hk.Keys), len(hk.CAKeys)))
 		}
 	}
-	return a, lines
+	return lines
 }
 
 // blobs returns the wire form of each key.
@@ -265,17 +288,7 @@ func (f *Filter) serve(c net.Conn) {
 		}
 		return
 	}
-	a, err := net.Dial("unix", f.cfg.AgentSocket)
-	if err != nil {
-		f.log.printf("agent-error connect: %v", err)
-		return
-	}
-	if !f.track(a) {
-		a.Close()
-		return
-	}
-	defer f.untrack(a)
-	f.relay(c, a)
+	f.relay(c)
 }
 
 // auth reads the password line within the deadline and compares it in
@@ -296,9 +309,13 @@ func (f *Filter) auth(c net.Conn) bool {
 }
 
 // relay reads requests from the client c until it closes, decides on each
-// and answers it, with the help of the host agent a for allowed ones.
-func (f *Filter) relay(c, a net.Conn) {
-	rc := rules.NewConn(f.allow, f.cfg.now)
+// and answers it, with the help of the host agent for allowed ones. The
+// host agent is dialed on the first allowed request. Without a host agent
+// socket every allowed request fails. That cannot happen while the
+// allowlist is empty.
+func (f *Filter) relay(c net.Conn) {
+	var a net.Conn
+	rc := rules.NewLiveConn(f.allow, f.cfg.now)
 	for {
 		msg, err := readMsg(c)
 		if err != nil {
@@ -312,6 +329,24 @@ func (f *Filter) relay(c, a net.Conn) {
 		var reply []byte
 		switch d.Action {
 		case rules.Pass, rules.PassBind:
+			if f.cfg.AgentSocket == "" {
+				f.log.printf("agent-error no host agent")
+				reply = []byte{rules.MsgFailure}
+				break
+			}
+			if a == nil {
+				a, err = net.Dial("unix", f.cfg.AgentSocket)
+				if err != nil {
+					a = nil
+					f.log.printf("agent-error connect: %v", err)
+					return
+				}
+				if !f.track(a) {
+					a.Close()
+					return
+				}
+				defer f.untrack(a)
+			}
 			reply, err = ask(a, msg)
 			if err != nil {
 				if !f.isClosed() {

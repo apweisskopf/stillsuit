@@ -2,16 +2,18 @@
 // and stop order.
 //
 // Start: project dir and added dir guard, log, preflight with the GitLab
-// host token, container sweep, dir sweep, session, GitHub token, GitLab
-// cleanup, mint and token file, Claude token, CA, image, AWS credentials,
-// Claude dir, GitHub proxy, SSH dir and SSH agent filter, NFS check,
-// container. The cheap checks come first, so a missing login fails before
-// the slow image build.
-// Stop, in reverse and also after a failed start: container, SSH agent
+// host token, container sweep, dir sweep, session and session record,
+// GitHub token, GitLab cleanup, mint and token file, Claude token, CA,
+// image, AWS credentials, Claude dir, GitHub proxy, SSH dir and SSH agent
+// filter, control channel, NFS check, container. The cheap checks come
+// first, so a missing login fails before the slow image build.
+// Stop, also after a failed start: first mark the session as ending and
+// close the control channel, then in reverse: container, SSH agent
 // filter, proxy, GitLab revoke, session dir, log file.
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -25,6 +27,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,6 +39,7 @@ import (
 	"stillsuit/internal/claudetoken"
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
+	"stillsuit/internal/control"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/gitlab"
@@ -60,7 +64,8 @@ type Options struct {
 	// AWSProfiles get credentials in the session.
 	AWSProfiles []string
 	// SSHHosts are the allowed SSH logins, without duplicates. Without
-	// them there is no SSH dir, no agent filter and no relay.
+	// them the SSH dir, the agent filter and the relay still start, with
+	// an empty allowlist, and a relay failure is not fatal.
 	SSHHosts []config.SSHHost
 	// ProxyCAFile is passed to the GitHub proxy as ExtraCAFile and to the
 	// image build.
@@ -77,6 +82,9 @@ type Options struct {
 	RebuildAll bool
 	// ClaudeArgs go to claude unchanged.
 	ClaudeArgs []string
+	// Version is the stillsuit version. It goes into the session record
+	// and the control channel.
+	Version string
 	// Release is called when the container has exited. The caller uses it
 	// to stop its signal handling, so a second signal ends the process
 	// while the cleanup runs.
@@ -93,12 +101,20 @@ type Options struct {
 // proxy is the part of ghproxy.Proxy that app uses.
 type proxy interface {
 	Contribution() session.Contribution
+	// Kind is the github kind of the control channel.
+	Kind() control.Kind
 	Close() error
 }
 
 // sshFilter is the part of sshagent.Filter that app uses.
 type sshFilter interface {
 	Contribution() session.Contribution
+	Update(hosts []sshagent.HostKeys, revoked []ssh.PublicKey) error
+	Close() error
+}
+
+// controlServer is the part of control.Server that app uses.
+type controlServer interface {
 	Close() error
 }
 
@@ -117,8 +133,9 @@ type steps struct {
 	sweepContainers func(home string) ([]string, error)
 	sweep           func(home string) ([]string, error)
 	newSession      func(project, home string, log io.Writer) (*session.Session, error)
+	writeRecord     func(dir string, r control.Record) error
 	claudeToken     func(ctx context.Context, configDir string) (session.Contribution, error)
-	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, error)
+	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, *awscreds.Live, error)
 	claudeDir       func(ctx context.Context, s *session.Session, claudeArgs []string) (session.Contribution, error)
 	loadCA          func(dir string) (*ca.CA, error)
 	ensureImage     func(ctx context.Context, o image.Options) (string, error)
@@ -132,11 +149,20 @@ type steps struct {
 	startProxy     func(ctx context.Context, c ghproxy.Config) (proxy, error)
 	sshDir         func(s *session.Session, hosts []sshagent.HostKeys, revoked []ssh.PublicKey) (session.Contribution, error)
 	startSSHFilter func(ctx context.Context, c sshagent.Config) (sshFilter, error)
+	// sshCheck returns the checks of add ssh, see sshAddCheck.
+	sshCheck func(home, socket string, writable []string) sshagent.Checker
+	// startControl returns an error that wraps control.ErrPathTooLong
+	// when the session dir is too deep for a unix socket.
+	startControl func(c control.Config) (controlServer, error)
+	markStopping func(dir string) error
 	// isNFS is nil where the NFS check does not apply, see checkNFS.
 	isNFS           func(path string) (bool, error)
 	newName         func() string
 	runContainer    func(ctx context.Context, spec container.Spec) (int, error)
 	removeContainer func(name string) error
+	// containerRunning reports whether the container runs. A container
+	// that does not exist does not run.
+	containerRunning func(ctx context.Context, name string) (bool, error)
 }
 
 func realSteps() steps {
@@ -147,6 +173,7 @@ func realSteps() steps {
 		sweepContainers: sweepContainers,
 		sweep:           session.Sweep,
 		newSession:      session.New,
+		writeRecord:     control.WriteRecord,
 		claudeToken:     claudetoken.Get,
 		awsCreds:        awscreds.Write,
 		claudeDir:       claudedir.Prepare,
@@ -170,10 +197,23 @@ func realSteps() steps {
 		startSSHFilter: func(ctx context.Context, c sshagent.Config) (sshFilter, error) {
 			return sshagent.Start(ctx, c)
 		},
-		isNFS:           linuxOnly(nfs.Is),
-		newName:         container.NewName,
-		runContainer:    container.Run,
-		removeContainer: removeContainer,
+		sshCheck: func(home, socket string, writable []string) sshagent.Checker {
+			return sshAddCheck(hostEnv(), home, socket, writable)
+		},
+		startControl: func(c control.Config) (controlServer, error) {
+			s, err := control.Start(c)
+			// A nil *control.Server must stay a nil interface.
+			if s == nil {
+				return nil, err
+			}
+			return s, err
+		},
+		markStopping:     control.MarkStopping,
+		isNFS:            linuxOnly(nfs.Is),
+		newName:          container.NewName,
+		runContainer:     container.Run,
+		removeContainer:  removeContainer,
+		containerRunning: containerRunning,
 	}
 }
 
@@ -382,11 +422,33 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("create session: %w", err))
 	}
 	cl.add("remove session dir", s.Close)
+	// Stop step 1 runs before every other undo step, also after a failed
+	// start: mark the session as ending, then close the control channel.
+	// A change that still runs is finished or undone first.
+	var ctl controlServer
+	cl.addFirst("stop control channel", func() error {
+		err := st.markStopping(s.Dir)
+		if ctl != nil {
+			err = errors.Join(err, ctl.Close())
+		}
+		return err
+	})
 	s.Logf("session start dir=%s project=%s", s.Dir, s.ProjectPath)
 	paths := []string{s.ProjectPath, home}
+	addedPaths := []string{}
 	for _, d := range added {
 		s.Logf("added dir %s mount=%t claude=%t", d.Path, d.Mount, d.ClaudeArg)
 		paths = append(paths, d.Path)
+		addedPaths = append(addedPaths, d.Path)
+	}
+	if err := st.writeRecord(s.Dir, control.Record{
+		ID:        filepath.Base(s.Dir),
+		Project:   s.ProjectPath,
+		AddedDirs: addedPaths,
+		Started:   time.Now(),
+		Version:   o.Version,
+	}); err != nil {
+		return fail(fmt.Errorf("session record: %w", err))
 	}
 	for _, p := range paths {
 		if err := container.CheckPath(p); err != nil {
@@ -454,7 +516,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("image: %w", err))
 	}
 
-	awsC, err := st.awsCreds(startCtx, s, o.AWSProfiles)
+	awsC, awsKind, err := st.awsCreds(startCtx, s, o.AWSProfiles)
 	if err != nil {
 		return fail(fmt.Errorf("aws credentials: %w", err))
 	}
@@ -476,25 +538,83 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	}
 	cl.add("stop proxy", px.Close)
 
-	// Nothing SSH-related without SSH hosts: no dir, no filter, no env.
-	var sshDirC, filterC session.Contribution
-	useSSH := len(o.SSHHosts) > 0
-	if useSSH {
-		if sshDirC, err = st.sshDir(s, ssh.hostKeys, ssh.revoked); err != nil {
-			return fail(fmt.Errorf("ssh dir: %w", err))
+	// Every session gets the SSH dir, the filter and the relay, also with
+	// no SSH host, so the allowlist can change later. An empty allowlist
+	// denies every request. The relay is required only with SSH hosts at
+	// start.
+	sshMode := container.SSHOptional
+	if len(o.SSHHosts) > 0 {
+		sshMode = container.SSHRequired
+	}
+	sshDirC, err := st.sshDir(s, ssh.hostKeys, ssh.revoked)
+	if err != nil {
+		return fail(fmt.Errorf("ssh dir: %w", err))
+	}
+	// The filter outlives startCtx. It stops through Close.
+	f, err := st.startSSHFilter(context.Background(), sshagent.Config{
+		Hosts:       ssh.hostKeys,
+		Revoked:     ssh.revoked,
+		AgentSocket: ssh.agentSocket,
+		Log:         s.Log,
+	})
+	if err != nil {
+		return fail(fmt.Errorf("ssh agent filter: %w", err))
+	}
+	cl.add("stop ssh agent filter", f.Close)
+	filterC := f.Contribution()
+
+	// The kinds a command can change. add ssh runs the start checks with
+	// the agent socket and the writable dirs of the start.
+	kinds := control.NewRegistry()
+	if awsKind != nil {
+		if err := kinds.Register(control.KindAWS, awsKind); err != nil {
+			return fail(fmt.Errorf("control channel: %w", err))
 		}
-		// The filter outlives startCtx. It stops through Close.
-		f, err := st.startSSHFilter(context.Background(), sshagent.Config{
-			Hosts:       ssh.hostKeys,
-			Revoked:     ssh.revoked,
-			AgentSocket: ssh.agentSocket,
-			Log:         s.Log,
-		})
-		if err != nil {
-			return fail(fmt.Errorf("ssh agent filter: %w", err))
-		}
-		cl.add("stop ssh agent filter", f.Close)
-		filterC = f.Contribution()
+	}
+	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
+	if err := kinds.Register(control.KindSSH, sshagent.NewKind(sshagent.KindConfig{
+		Hosts:      ssh.hostKeys,
+		Revoked:    ssh.revoked,
+		Update:     f.Update,
+		KnownHosts: sshagent.KnownHostsFile(s.Dir),
+		Check:      st.sshCheck(home, ssh.agentSocket, writable),
+		Log:        s.Log,
+	})); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
+
+	// Changes made before the container runs apply to it from the start.
+	// exec gets the container name only while the container runs. podman
+	// creates it some time after the run starts, so exec asks podman.
+	var execName atomic.Pointer[string]
+	ctl, err = st.startControl(control.Config{
+		Dir:     s.Dir,
+		Version: o.Version,
+		Kinds:   kinds,
+		Exec: func(ctx context.Context, _ string) (string, error) {
+			n := execName.Load()
+			if n == nil {
+				return "", errors.New("the container does not run")
+			}
+			running, err := st.containerRunning(ctx, *n)
+			if err != nil {
+				return "", fmt.Errorf("the container state is unknown: %w", err)
+			}
+			if !running {
+				return "", errors.New("the container does not run")
+			}
+			return *n, nil
+		},
+		Log: s.Log,
+	})
+	if errors.Is(err, control.ErrPathTooLong) {
+		w := fmt.Sprintf("no control channel for this session: %v", err)
+		fmt.Fprintf(o.Stderr, "stillsuit: warning: %s\n", w)
+		fmt.Fprintf(log, "warning: %s\n", w)
+	} else if err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
 	}
 
 	merged, err := session.Merge(tokenC, gitlabC, awsC, dirC, px.Contribution(), sshDirC, filterC)
@@ -526,6 +646,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// after an error is removed too.
 	cl.add("remove container", func() error { return st.removeContainer(name) })
 	s.Logf("container start name=%s image=%s", name, tag)
+	execName.Store(&name)
 	code, err = st.runContainer(ctx, container.Spec{
 		Image:        tag,
 		Workdir:      s.ProjectPath,
@@ -535,20 +656,22 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		SessionID:    filepath.Base(s.Dir),
 		ClaudeArgs:   o.ClaudeArgs,
 		Command:      o.command,
-		SSH:          useSSH,
+		SSH:          sshMode,
 		Contribution: merged,
 		Stdin:        o.Stdin,
 		Stdout:       o.Stdout,
 		Stderr:       o.Stderr,
 	})
+	execName.Store(nil)
 	release()
 	s.Logf("container exit code=%d err=%v", code, err)
 	if err != nil && code == 0 {
 		code = 1
 	}
 	// A claude exit with the same code gets the same message. claude is
-	// not known to use it.
-	if err == nil && useSSH && code == container.ExitSSHRelay {
+	// not known to use it. With an optional relay the script never exits
+	// with it.
+	if err == nil && sshMode == container.SSHRequired && code == container.ExitSSHRelay {
 		err = fmt.Errorf("the SSH relay in the container did not start (exit %d), see its output above", code)
 	}
 	// A signal that ended the run gives its code, not what podman returned.
@@ -559,10 +682,19 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	return code, err
 }
 
-// cleanup is a stack of undo functions.
+// cleanup is a stack of undo functions, with one optional function that
+// runs before all of them.
 type cleanup struct {
 	names []string
 	fns   []func() error
+	// firstName and first run before the stack.
+	firstName string
+	first     func() error
+}
+
+// addFirst sets the function that runs before the stack.
+func (c *cleanup) addFirst(name string, fn func() error) {
+	c.firstName, c.first = name, fn
 }
 
 func (c *cleanup) add(name string, fn func() error) {
@@ -570,10 +702,16 @@ func (c *cleanup) add(name string, fn func() error) {
 	c.fns = append(c.fns, fn)
 }
 
-// run calls the functions in reverse order. A failing function does not
-// stop the others. It returns the errors joined.
+// run calls the first function, then the stack in reverse order. A
+// failing function does not stop the others. It returns the errors joined.
 func (c *cleanup) run() error {
 	var errs []error
+	if c.first != nil {
+		if err := c.first(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", c.firstName, err))
+		}
+		c.first = nil
+	}
 	for i := len(c.fns) - 1; i >= 0; i-- {
 		if err := c.fns[i](); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", c.names[i], err))
@@ -610,6 +748,29 @@ func openLog(home string) (io.WriteCloser, string, error) {
 		return nil, "", err
 	}
 	return f, path, nil
+}
+
+// containerRunning asks podman whether the container runs. A cancelled
+// ctx ends the check with an error that wraps ctx.Err().
+func containerRunning(ctx context.Context, name string) (bool, error) {
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(tctx, "podman", "container", "inspect", "--format", "{{.State.Running}}", name)
+	cmd.Stderr = &stderr
+	// A child that keeps the pipes open does not hold up the kill.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, fmt.Errorf("podman container inspect %s: %w", name, ctx.Err())
+		}
+		if strings.Contains(strings.ToLower(stderr.String()), "no such container") {
+			return false, nil
+		}
+		return false, fmt.Errorf("podman container inspect %s: %v: %s", name, err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(out)) == "true", nil
 }
 
 // removeContainer runs `podman rm -f` and ignores a container that does

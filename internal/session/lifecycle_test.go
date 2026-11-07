@@ -127,3 +127,37 @@ func TestOrphaned(t *testing.T) {
 		}
 	}
 }
+
+func TestRunning(t *testing.T) {
+	if !locksSupported {
+		t.Skip("no file locks")
+	}
+	home := t.TempDir()
+	live, err := New(t.TempDir(), home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	if !Running(live.Dir) {
+		t.Error("live session reported as not running")
+	}
+	// The probe lets go of a free lock, so it does not keep a live session
+	// from the lock or count itself as the holder.
+	if !Running(live.Dir) {
+		t.Error("second probe of a live session failed")
+	}
+	dead := filepath.Join(SessionsDir(home), "dead")
+	os.MkdirAll(dead, 0o700)
+	os.WriteFile(filepath.Join(dead, lockName), nil, 0o600)
+	if Running(dead) || Running(dead) {
+		t.Error("unlocked dir reported as running")
+	}
+	if Running(filepath.Join(SessionsDir(home), "gone")) {
+		t.Error("missing dir reported as running")
+	}
+	young := filepath.Join(SessionsDir(home), "young")
+	os.MkdirAll(young, 0o700)
+	if !Running(young) {
+		t.Error("young dir without lock reported as not running")
+	}
+}

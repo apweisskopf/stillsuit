@@ -928,11 +928,65 @@ func TestCertAuthorityStar(t *testing.T) {
 }
 
 func TestStartErrors(t *testing.T) {
-	if _, err := Start(t.Context(), Config{AgentSocket: "/x"}); err == nil {
-		t.Error("no hosts: no error")
-	}
 	hosts := []HostKeys{{Host: entry(t, "deploy@build.example.com"), Keys: []ssh.PublicKey{newHostSigner(t).PublicKey()}}}
 	if _, err := Start(t.Context(), Config{Hosts: hosts}); err == nil {
-		t.Error("no socket: no error")
+		t.Error("hosts without a socket: no error")
+	}
+}
+
+// With no SSH host the filter starts, also without a host agent socket.
+// It denies every request, also the list of keys. A host agent that is
+// set gets no request.
+func TestEmptyAllowlist(t *testing.T) {
+	for _, withAgent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("agent=%v", withAgent), func(t *testing.T) {
+			ra, sock, userKey := fakeAgent(t)
+			if !withAgent {
+				sock = ""
+			}
+			f, log := startFilter(t, Config{AgentSocket: sock})
+			if env := f.Contribution().Env; env[session.EnvSSHAgent] == "" || env[session.EnvSSHAgentPassword] == "" {
+				t.Errorf("contribution: %v", env)
+			}
+			c := agent.NewClient(dial(t, f)).(agent.ExtendedAgent)
+			if keys, err := c.List(); err == nil {
+				t.Errorf("list was allowed: %v", keys)
+			}
+			host := newHostSigner(t)
+			sid := bytes.Repeat([]byte{3}, 32)
+			if _, err := c.Extension("session-bind@openssh.com", bindContents(t, host, sid, false)); err == nil {
+				t.Error("bind was accepted")
+			}
+			if _, err := c.SignWithFlags(userKey, userauth(sid, "deploy", userKey), 0); err == nil {
+				t.Error("sign was allowed")
+			}
+			if got := ra.got(); len(got) != 0 {
+				t.Errorf("host agent calls %q", got)
+			}
+			waitLog(t, log, "reason=no-bind")
+			wantLog := strings.Join([]string{
+				"sshagent: deny list reason=no-hosts",
+				"sshagent: deny bind key=" + ssh.FingerprintSHA256(host.PublicKey()) + " reason=host-unknown",
+				"sshagent: deny sign key=" + ssh.FingerprintSHA256(userKey) + " reason=no-bind",
+			}, "\n") + "\n"
+			if got := log.String(); got != wantLog {
+				t.Errorf("log:\n%s\nwant:\n%s", got, wantLog)
+			}
+		})
+	}
+}
+
+// With no SSH host and a host agent socket that is dead, the filter does
+// not dial it. Requests are denied as without a host agent.
+func TestEmptyAllowlistNoDial(t *testing.T) {
+	sock := filepath.Join(sockDir(t), "dead.sock")
+	f, log := startFilter(t, Config{AgentSocket: sock})
+	c := agent.NewClient(dial(t, f))
+	if keys, err := c.List(); err == nil {
+		t.Errorf("list was allowed: %v", keys)
+	}
+	waitLog(t, log, "sshagent: deny list reason=no-hosts")
+	if got := log.String(); strings.Contains(got, "agent-error") {
+		t.Errorf("log:\n%s", got)
 	}
 }

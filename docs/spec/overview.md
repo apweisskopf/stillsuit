@@ -11,6 +11,7 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 - AWS: role credentials for chosen profiles
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
 - Claude Code: works with a regular Anthropic subscription
+- Session control: change AWS profiles, GitHub rules and SSH hosts of a running session from the host, and open a shell in its container, see [control.md](control.md)
 - Works with and without an upstream proxy
 - macOS and Linux hosts, podman only (no docker)
 
@@ -28,7 +29,7 @@ One Go binary on the host does everything. It starts the container and serves it
 
 The host needs podman, gh, the `claude` CLI, for AWS profiles AWS CLI v2 and, with a `gitlab` section, glab.
 
-Details are in [cli.md](cli.md), [github-proxy.md](github-proxy.md), [gitlab.md](gitlab.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
+Details are in [cli.md](cli.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [gitlab.md](gitlab.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
 
 ## Threat model
 
@@ -56,7 +57,7 @@ Rule: nothing long-lived goes into the container, except the Claude token. Short
 
 | Requirement | GitHub | GitLab | AWS | SSH | Claude |
 | --- | --- | --- | --- | --- | --- |
-| Narrow | partly. Git and REST are limited to the repos in the config. GraphQL queries and account-level reads are not tied to a repo. | yes, git only, the projects in the config as of session start | as narrow as the chosen profile | the `user@host` pairs in the config, as far as the remote account allows | inference only |
+| Narrow | partly. Git and REST are limited to the repos in the session rules. GraphQL queries and account-level reads are not tied to a repo. | yes, git only, the projects in the config as of session start | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
 | Short-lived | yes, no credential in the container | revoked at exit, at most 48 hours after a crash or a failed revoke | until the credentials expire (1 to 12 hours) | yes, no key in the container. Changes made on the remote host can last. | no, the token lives 1 year |
 | Not extractable | yes | no, readable and copyable | no, readable and copyable | yes | no, readable and copyable |
 | Universal | yes | needs GitLab 19.2 or later | yes | yes, needs only the host agent and `known_hosts` | yes |
@@ -89,6 +90,9 @@ These are project decisions. Do not raise them again without new facts.
 | Tunnels through an upstream proxy skip the loopback check, because the upstream proxy resolves the name. | Loopback IP literals and `localhost` never go through the upstream proxy. |
 | Tunnel clients that half-close a connection may hang until the idle timeout. | Tunnel clients are TLS clients that do not half-close. |
 | An added repo with its own `user.name` or `user.email` on the host commits with the identity of the project dir. | The identity is passed as env vars, which apply in every dir. One identity per session keeps it simple. |
+| A remove during a session does not take back what already happened. Copied AWS credentials stay valid until they expire. Clones, pushes and reads stay done. Open ssh connections stay open, and connection sharing can reuse them. | Remove narrows what comes next. Pick narrow profiles and rules from the start. See [control.md](control.md). |
+| Every process of the developer's user on the host can use the control channel of a session, also code the agent planted in the project dir. | The file system is the boundary. With `--userns=keep-id` the container runs under the developer's uid, but the socket is outside every mount, so the container cannot reach it. Code that runs on the host as the developer can do more harm directly. |
+| A remove from two AWS profiles to one makes the last one the default. The agent then reaches that account without `--profile`. | One profile is always the default, see [credentials.md](credentials.md#aws). The developer chose the profile for the session. |
 | Races between two first runs. | The CA file is created with `O_EXCL`, so one start wins. |
 | Root on an SSH forwarding hop can use the forwarded agent while the connection is open. | It only gets signatures for allowed `user@host` pairs. Every hop in the chain is checked, see [ssh.md](ssh.md#agent-forwarding-and-jump-hosts). |
 | An allowed SSH login can make changes that outlive the session, for example a new key in the remote `authorized_keys`. | The remote account is the limit, like the server is for GitHub `write`. Allow only accounts where that is acceptable. |
@@ -141,4 +145,7 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Run without `--userns=keep-id` | Nested mounts on NFS would work, but files in the project would not belong to the developer. |
 | Move the session dir to `$XDG_RUNTIME_DIR` | It needs a fallback when it is unset. podman machine on macOS shares only the home dir. Mode 0711 on the dirs stillsuit creates solves the problem with less change. |
 | Make the session `claude/` dir 0711 only on NFS | One mode on every host is simpler and gets tested everywhere. The session dir and the state dir stay 0700. |
+| A `stillsuit resume` command | Resume is a claude argument and stays passthrough: `stillsuit --resume` or `stillsuit -- --resume`. |
+| Keeping or recycling containers between sessions | Every session starts from the image and ends with no container. |
+| A control channel on a TCP port, writing session changes back to the config, a profile in the project dir, a full-screen interface | See [control.md](control.md#rejected-ideas). |
 | Fix the mode of the developer's dirs automatically | stillsuit never changes the mode of a dir it did not create. It prints the `chmod` command instead. |

@@ -18,6 +18,7 @@ import (
 	"stillsuit/internal/claudedir"
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
+	"stillsuit/internal/control"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
 )
@@ -68,9 +69,9 @@ func TestSSHStepsOrderAndCleanup(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	want := []string{
-		"open log", "preflight", "container sweep", "sweep", "session",
-		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter",
-		"run", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
+		"open log", "preflight", "container sweep", "sweep", "session", "record",
+		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control",
+		"run", "stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
@@ -86,8 +87,8 @@ func TestSSHStepsOrderAndCleanup(t *testing.T) {
 		t.Errorf("filter config: %+v", c)
 	}
 
-	if !r.spec.SSH {
-		t.Error("Spec.SSH is not set")
+	if r.spec.SSH != container.SSHRequired {
+		t.Errorf("Spec.SSH = %q, want required", r.spec.SSH)
 	}
 	env := r.spec.Contribution.Env
 	if env[session.EnvSSHAgent] != "host.containers.internal:4000" || env[session.EnvSSHAgentPassword] != "pw" ||
@@ -104,9 +105,9 @@ func TestFailingSSHStepCleansUpWhatWasSetUp(t *testing.T) {
 		failAt  string
 		cleanup []string
 	}{
-		{"sshdir", []string{"close proxy", "close log"}},
-		{"ssh filter", []string{"close proxy", "close log"}},
-		{"run", []string{"rm stillsuit-test", "close ssh filter", "close proxy", "close log"}},
+		{"sshdir", []string{"stopping", "close proxy", "close log"}},
+		{"ssh filter", []string{"stopping", "close proxy", "close log"}},
+		{"run", []string{"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.failAt, func(t *testing.T) {
@@ -133,31 +134,46 @@ func TestFailingSSHStepCleansUpWhatWasSetUp(t *testing.T) {
 	}
 }
 
-func TestNoSSHWithoutHosts(t *testing.T) {
-	r := sshRecorder(t)
-	// Even with a preflight result, no host means no SSH step.
+// Without SSH hosts the SSH steps still run, with an empty allowlist and
+// an optional relay.
+func TestSSHWithoutHosts(t *testing.T) {
+	r := &recorder{ssh: sshSetup{agentSocket: "/host/agent.sock"}}
 	code, err, stderr := doSSHRun(t, r, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	for _, e := range []string{"sshdir", "ssh filter", "close ssh filter"} {
-		if contains(r.events, e) {
-			t.Errorf("event %q without SSH hosts: %v", e, r.events)
+		if !contains(r.events, e) {
+			t.Errorf("no event %q without SSH hosts: %v", e, r.events)
 		}
 	}
-	if r.spec.SSH {
-		t.Error("Spec.SSH is set without SSH hosts")
+	if len(r.sshDirHosts) != 0 || len(r.filterConfig.Hosts) != 0 {
+		t.Errorf("hosts: dir %v, filter %v", r.sshDirHosts, r.filterConfig.Hosts)
 	}
-	for k := range r.spec.Contribution.Env {
-		if strings.Contains(k, "SSH") {
-			t.Errorf("env %s without SSH hosts", k)
-		}
+	if r.filterConfig.AgentSocket != "/host/agent.sock" {
+		t.Errorf("agent socket %q", r.filterConfig.AgentSocket)
 	}
-	if hasMountAt(r.spec, sshagent.ContainerDir) {
-		t.Error("ssh dir mount without SSH hosts")
+	if r.spec.SSH != container.SSHOptional {
+		t.Errorf("Spec.SSH = %q, want optional", r.spec.SSH)
+	}
+	env := r.spec.Contribution.Env
+	if env[session.EnvSSHAgent] == "" || env[session.EnvSSHAgentPassword] == "" {
+		t.Errorf("merged env: %v", env)
+	}
+	if !hasMountAt(r.spec, sshagent.ContainerDir) {
+		t.Error("no ssh dir mount without SSH hosts")
 	}
 	if strings.Contains(stderr, "SSH") {
 		t.Errorf("stderr: %q", stderr)
+	}
+
+	// No agent socket at all is fine without SSH hosts.
+	r = &recorder{}
+	if code, err, _ := doSSHRun(t, r, nil); err != nil || code != 0 {
+		t.Fatalf("no socket: code=%d err=%v", code, err)
+	}
+	if r.filterConfig.AgentSocket != "" || !contains(r.events, "ssh filter") {
+		t.Errorf("no socket: config %+v, events %v", r.filterConfig, r.events)
 	}
 }
 
@@ -175,7 +191,8 @@ func TestSSHRelayExitMessage(t *testing.T) {
 		t.Errorf("events: %v", r.events)
 	}
 
-	// Without SSH hosts, 122 is just claude's code.
+	// Without SSH hosts the relay is optional, so 122 is just claude's
+	// code.
 	r = &recorder{code: container.ExitSSHRelay}
 	code, err, _ = doSSHRun(t, r, nil)
 	if code != 122 || err != nil {
@@ -259,11 +276,11 @@ func TestPreflightSSH(t *testing.T) {
 	line := func(name string) string { return name + " " + string(ssh.MarshalAuthorizedKey(key)) }
 	// loadedFor records the hosts the loader got and calls the real one.
 	loadedFor := func(e *env, got *[]config.SSHHost) {
-		e.loadHostKeys = func(entries []sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+		e.loadHostKeys = func(entries []sshagent.HostFiles, known []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			for _, en := range entries {
 				*got = append(*got, en.Host)
 			}
-			return sshagent.LoadKnownHosts(entries)
+			return sshagent.LoadKnownHosts(entries, known)
 		}
 	}
 
@@ -299,6 +316,22 @@ func TestPreflightSSH(t *testing.T) {
 			if c.dir != home || !want[strings.Join(c.args, " ")] {
 				t.Errorf("ssh -G call in %s with %q", c.dir, c.args)
 			}
+		}
+	})
+
+	t.Run("no hosts", func(t *testing.T) {
+		// The socket is read once, but not checked. A dead or missing
+		// agent does not stop a session without SSH hosts.
+		e := base(t.TempDir())
+		e.checkAgent = func(string) (int, error) { panic("agent asked without SSH hosts") }
+		e.sshG = func(context.Context, string, ...string) (string, string, error) { panic("ssh -G without SSH hosts") }
+		got, _, err := preflight(t.Context(), e, Options{Home: t.TempDir()}, nil)
+		if err != nil || got.agentSocket != "/host/agent.sock" || len(got.hostKeys) != 0 || len(got.warnings) != 0 {
+			t.Errorf("setup %+v, err %v", got, err)
+		}
+		e.getenv = func(string) string { return "" }
+		if got, _, err := preflight(t.Context(), e, Options{Home: t.TempDir()}, nil); err != nil || got.agentSocket != "" {
+			t.Errorf("unset: setup %+v, err %v", got, err)
 		}
 	})
 
@@ -414,7 +447,7 @@ func TestPreflightSSH(t *testing.T) {
 			return "/bin/" + n, nil
 		}
 		e.sshG = func(context.Context, string, ...string) (string, string, error) { panic("ssh -G without ssh") }
-		e.loadHostKeys = func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+		e.loadHostKeys = func([]sshagent.HostFiles, []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys without files")
 		}
 		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil)
@@ -475,7 +508,7 @@ func TestPreflightSSH(t *testing.T) {
 		project := t.TempDir()
 		added := filepath.Join(home, "etc")
 		e := base(home)
-		e.loadHostKeys = func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+		e.loadHostKeys = func([]sshagent.HostFiles, []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys with a writable path")
 		}
 		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, []string{project, added})
@@ -505,7 +538,7 @@ func TestPreflightSSH(t *testing.T) {
 		e.sshG = func(_ context.Context, _ string, args ...string) (string, string, error) {
 			return "user " + args[2] + "\nuserknownhostsfile " + kh + "\nglobalknownhostsfile none\n", "", nil
 		}
-		e.loadHostKeys = func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+		e.loadHostKeys = func([]sshagent.HostFiles, []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys with a writable path")
 		}
 		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, []string{project, claudeProj})
@@ -522,6 +555,121 @@ func TestPreflightSSH(t *testing.T) {
 			}
 		}
 	})
+
+	// add ssh runs the same checks with the agent socket of the start.
+	reason := func(t *testing.T, err error) string {
+		t.Helper()
+		var ce *sshagent.CheckError
+		if !errors.As(err, &ce) {
+			t.Fatalf("err = %v, want a CheckError", err)
+		}
+		return ce.Reason
+	}
+
+	t.Run("add: same checks", func(t *testing.T) {
+		home := t.TempDir()
+		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
+		e := base(home)
+		var socket string
+		e.checkAgent = func(s string) (int, error) { socket = s; return 0, nil }
+		got, err := sshAddCheck(e, home, "/start/agent.sock", nil)(t.Context(), hosts[1:], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if socket != "/start/agent.sock" {
+			t.Errorf("socket %q", socket)
+		}
+		if len(got.Hosts) != 1 || got.Hosts[0].Host != hosts[1] || len(got.Hosts[0].Keys) != 1 {
+			t.Errorf("hosts: %+v", got.Hosts)
+		}
+		if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "holds no keys") {
+			t.Errorf("warnings: %v", got.Warnings)
+		}
+		if len(fake.calls) != 1 || fake.calls[0].dir != home {
+			t.Errorf("ssh -G calls: %v", fake.calls)
+		}
+	})
+
+	t.Run("add: agent unset at start", func(t *testing.T) {
+		home := t.TempDir()
+		e := base(home)
+		e.checkAgent = func(string) (int, error) { panic("agent asked without a socket") }
+		e.sshG = func(context.Context, string, ...string) (string, string, error) { panic("ssh -G without a socket") }
+		_, err := sshAddCheck(e, home, "", nil)(t.Context(), hosts, nil)
+		if reason(t, err) != "no-agent" || !strings.Contains(err.Error(), "SSH_AUTH_SOCK was unset or empty when the session started") {
+			t.Errorf("err = %v", err)
+		}
+	})
+
+	t.Run("add: agent does not answer", func(t *testing.T) {
+		home := t.TempDir()
+		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
+		e := base(home)
+		e.checkAgent = func(string) (int, error) { return 0, errors.New("ssh-agent at /start/agent.sock does not answer") }
+		_, err := sshAddCheck(e, home, "/start/agent.sock", nil)(t.Context(), hosts, nil)
+		if reason(t, err) != "agent" || err.Error() != "ssh-agent at /start/agent.sock does not answer" {
+			t.Errorf("err = %v", err)
+		}
+	})
+
+	t.Run("add: path inside a writable dir", func(t *testing.T) {
+		home := t.TempDir()
+		writeKnownHosts(t, home, line("build.example.com"))
+		_, err := sshAddCheck(base(home), home, "/start/agent.sock", []string{filepath.Join(home, ".ssh")})(t.Context(), hosts[:1], nil)
+		if reason(t, err) != "known-hosts" || !strings.Contains(err.Error(), "which the container can write") {
+			t.Errorf("err = %v", err)
+		}
+	})
+
+	t.Run("add: a key revoked before is no usable key", func(t *testing.T) {
+		home := t.TempDir()
+		writeKnownHosts(t, home, line("build.example.com"))
+		_, err := sshAddCheck(base(home), home, "/start/agent.sock", nil)(t.Context(), hosts[:1], []ssh.PublicKey{key})
+		if reason(t, err) != "no-usable-key" || !strings.HasPrefix(err.Error(), "ssh host deploy@build.example.com: no usable host key or CA key in ") {
+			t.Errorf("err = %v", err)
+		}
+	})
+
+	t.Run("add: cancelled", func(t *testing.T) {
+		home := t.TempDir()
+		writeKnownHosts(t, home, line("build.example.com"))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := sshAddCheck(base(home), home, "/start/agent.sock", nil)(ctx, hosts[:1], nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v", err)
+		}
+	})
+}
+
+// The session registers the ssh kind with the start entries, the agent
+// socket and the writable dirs of the start.
+func TestSSHKindRegistered(t *testing.T) {
+	r := sshRecorder(t)
+	var items []byte
+	var listErr error
+	st := r.steps(t, newCA(t))
+	st.runContainer = func(context.Context, container.Spec) (int, error) {
+		k, ok := r.controlConfig.Kinds.Get(control.KindSSH)
+		if !ok {
+			return 1, errors.New("no ssh kind")
+		}
+		items, listErr = k.List()
+		return 0, nil
+	}
+	r.home = t.TempDir()
+	code, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(), SSHHosts: testSSHHosts[:1],
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if listErr != nil || string(items) != `[{"entry":"`+testSSHHosts[0].String()+`","source":"config","keys":1,"cas":0}]` {
+		t.Errorf("items %s, err %v", items, listErr)
+	}
+	if r.sshCheckSocket != "/host/agent.sock" || !reflect.DeepEqual(r.sshCheckWritable, r.writable) || len(r.writable) == 0 {
+		t.Errorf("check got socket %q, writable %v, want %v", r.sshCheckSocket, r.sshCheckWritable, r.writable)
+	}
 }
 
 func hasMountAt(spec container.Spec, path string) bool {

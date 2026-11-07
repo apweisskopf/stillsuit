@@ -24,7 +24,7 @@ func TestRealProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	c, err := Write(context.Background(), s, []string{name})
+	c, _, err := Write(context.Background(), s, []string{name})
 	if err != nil {
 		t.Fatal(err)
 	}

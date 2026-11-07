@@ -232,13 +232,19 @@ func TestPreflight(t *testing.T) {
 		lookPath: func(string) (string, error) { return "/bin/x", nil },
 		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
 		stat:     func(string) (os.FileInfo, error) { return nil, nil },
-		// Without SSH hosts none of these may be used.
-		getenv:     func(string) string { panic("getenv without SSH hosts") },
+		// SSH_AUTH_SOCK is read in every session. Without SSH hosts
+		// nothing else of SSH may be used.
+		getenv: func(k string) string {
+			if k != "SSH_AUTH_SOCK" {
+				panic("getenv " + k)
+			}
+			return ""
+		},
 		checkAgent: func(string) (int, error) { panic("checkAgent without SSH hosts") },
 		sshG: func(context.Context, string, ...string) (string, string, error) {
 			panic("ssh -G without SSH hosts")
 		},
-		loadHostKeys: func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+		loadHostKeys: func([]sshagent.HostFiles, []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys without SSH hosts")
 		},
 		// Without a gitlab section glab is never called.
@@ -412,6 +418,7 @@ func TestPreflightGitLab(t *testing.T) {
 		lookPath: func(string) (string, error) { return "/bin/x", nil },
 		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
 		stat:     func(string) (os.FileInfo, error) { return nil, nil },
+		getenv:   func(string) string { return "" },
 	}
 	home := t.TempDir()
 	o := Options{Home: home, GitLab: &config.GitLab{Host: "gitlab.example.test"}}

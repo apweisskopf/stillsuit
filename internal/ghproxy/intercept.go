@@ -125,7 +125,9 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 		req.Body = b
 	}
 
-	d, pushPrefix := p.decide(r, &req)
+	// One state of the rules for the whole request. A change during the
+	// request does not touch it.
+	d, pushPrefix := p.decide(r, &req, p.rules.load().cfg)
 	if !d.Allow {
 		reason := d.Reason
 		if reason == "" {
@@ -150,14 +152,14 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 	p.forward[host].ServeHTTP(w, r)
 }
 
-// decide runs rules.Decide and gets what it asks for: the repo behind a
+// decide runs rules.Decide with rc and gets what it asks for: the repo behind a
 // node for a GraphQL mutation, or the commands of a git push. It
 // returns the final decision and, for a push, the bytes it read from
 // the body. Anything still pending after that is denied.
-func (p *Proxy) decide(r *http.Request, req *rules.Request) (rules.Decision, []byte) {
+func (p *Proxy) decide(r *http.Request, req *rules.Request, rc rules.Config) (rules.Decision, []byte) {
 	var pushPrefix []byte
 	for {
-		d := rules.Decide(*req, p.cfg.Rules)
+		d := rules.Decide(*req, rc)
 		switch {
 		case d.Pending == rules.Done:
 			return d, pushPrefix

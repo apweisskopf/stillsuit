@@ -481,7 +481,7 @@ func TestBuildArgsRefusesTwoMountsAtOnePath(t *testing.T) {
 
 func sshSpec() Spec {
 	s := baseSpec()
-	s.SSH = true
+	s.SSH = SSHRequired
 	s.Contribution.Env[session.EnvSSHAgent] = "host.containers.internal:4000"
 	s.Contribution.Env[session.EnvSSHAgentPassword] = "pw"
 	return s
@@ -494,8 +494,8 @@ func TestSSHStartScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tail := b.Args[len(b.Args)-8:]
-	want := []string{"stillsuit:abc", "/usr/local/bin/stillsuit-ssh-start", "claude", "--model", "opus", "-p", "hello world", "--flag=x"}
+	tail := b.Args[len(b.Args)-9:]
+	want := []string{"stillsuit:abc", "/usr/local/bin/stillsuit-ssh-start", "required", "claude", "--model", "opus", "-p", "hello world", "--flag=x"}
 	if !reflect.DeepEqual(tail, want) {
 		t.Errorf("command %q, want %q", tail, want)
 	}
@@ -518,10 +518,25 @@ func TestSSHStartScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tail = b.Args[len(b.Args)-5:]
-	want = []string{"stillsuit:abc", "/usr/local/bin/stillsuit-ssh-start", "sh", "-c", "id"}
+	tail = b.Args[len(b.Args)-6:]
+	want = []string{"stillsuit:abc", "/usr/local/bin/stillsuit-ssh-start", "required", "sh", "-c", "id"}
 	if !reflect.DeepEqual(tail, want) {
 		t.Errorf("command %q, want %q", tail, want)
+	}
+
+	// Without SSH hosts at start the relay is optional. The env is the same.
+	s.SSH = SSHOptional
+	b, err = BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail = b.Args[len(b.Args)-6:]
+	want = []string{"stillsuit:abc", "/usr/local/bin/stillsuit-ssh-start", "optional", "sh", "-c", "id"}
+	if !reflect.DeepEqual(tail, want) {
+		t.Errorf("command %q, want %q", tail, want)
+	}
+	if b.Env["SSH_AUTH_SOCK"] != "/tmp/stillsuit-ssh/agent.sock" || b.Env[session.EnvSSHAgent] == "" {
+		t.Errorf("env: %v", b.Env)
 	}
 }
 
@@ -552,5 +567,10 @@ func TestSSHErrors(t *testing.T) {
 		if _, err := BuildArgs(s, nil, false); err == nil {
 			t.Errorf("SSH without %s: no error", k)
 		}
+	}
+	s = sshSpec()
+	s.SSH = "maybe"
+	if _, err := BuildArgs(s, nil, false); err == nil {
+		t.Error("bad SSH mode: no error")
 	}
 }

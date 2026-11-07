@@ -9,6 +9,16 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - Remove old `stillsuit:*` image tags after a rebuild.
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.
+- Run `mise install` at session start when the project has a `mise.toml`. Today a session does not run it, so tools pinned in the project are missing. For example the Claude Code LSP plugin needs gopls, and LSP fails with "gopls not found" until the agent runs `mise install`. The next LSP call then works, with no restart, so running it in the session is a workable manual fix. Open points:
+  - every start is slower and downloads the tools again, because tools are lost at exit
+  - the project file decides what gets installed, and the agent can write it
+  - mise asks to trust a project config, so decide how stillsuit handles that
+## Planned
+
+Session control comes in three features. The first is done, see [spec/control.md](spec/control.md).
+
+- Feature 2: GitLab rules and directories in a running session, with the reserved kinds `gitlab` and `dir`, for example `stillsuit add dir PATH`. Dirs are added and removed in the running container, without a restart.
+- Feature 3: guided setup on first start, with the reserved command word `init`.
 
 ## Later
 
@@ -36,10 +46,6 @@ GitLab:
   - check what `Work Item: Create` allows, in particular whether it would let the agent create issues, before adding it to the write set
   - or tell the agent to comment through the discussions endpoint and document that
 
-AWS:
-
-- inject credentials into a running session, which also covers refresh. Write the files in place, never by atomic rename.
-
 Claude dir:
 
 - split `CLAUDE.md` into sections for the host and for the sandbox
@@ -54,7 +60,7 @@ Containment:
 
 Other:
 
-- more mounts: add dirs to a running session. `--add-dir` covers sibling repos and trees of repos at startup.
+- per-project profiles: a saved set of AWS profiles, GitHub rules, SSH hosts and dirs for a project, picked at start. A profile never lives in the project dir, because the agent can write there.
 - read-only added dirs, for example `--add-dir PATH:ro`, for reference material the agent must not change. A read-only added dir that contains the project dir needs the nested project mount, and so the `go+x` rule on NFS, see [spec/container.md](spec/container.md#nfs).
 - issue trackers and wikis, through a proxy or an MCP server
 - GitHub roadmap check: anything announced for downscoped tokens, a fine-grained PAT API or agent tokens

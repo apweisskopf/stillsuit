@@ -402,6 +402,10 @@ func TestSSHRelayPaths(t *testing.T) {
 	if !strings.Contains(start, "exit "+strconv.Itoa(container.ExitSSHRelay)+"\n") {
 		t.Errorf("start script does not exit %d", container.ExitSSHRelay)
 	}
+	if !strings.Contains(start, "\n"+string(container.SSHRequired)+" | "+string(container.SSHOptional)+") ;;\n") ||
+		!strings.Contains(start, `if [ "$mode" = `+string(container.SSHOptional)+" ]; then\n") {
+		t.Errorf("start script does not know the modes %s and %s", container.SSHRequired, container.SSHOptional)
+	}
 	if !strings.HasSuffix(start, "\nexec \"$@\"\n") {
 		t.Error("start script does not end with exec \"$@\"")
 	}

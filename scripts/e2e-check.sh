@@ -50,10 +50,24 @@ else
     ok "~/.aws holds no SSO data"
 fi
 
+# AWS files. Every session mounts them, empty with no profile. stillsuit
+# sets no AWS_PROFILE, the default profile is a [default] section.
+if [ -f "$HOME/.aws/credentials" ] && [ -f "$HOME/.aws/config" ]; then
+    ok "~/.aws/credentials and ~/.aws/config exist"
+else
+    bad "~/.aws/credentials or ~/.aws/config is missing"
+fi
+if [ -n "${AWS_PROFILE:-}" ]; then
+    bad "AWS_PROFILE is set" "AWS_PROFILE=$AWS_PROFILE"
+else
+    ok "AWS_PROFILE is not set"
+fi
+
 # AWS profiles
 if [ -z "$profiles" ]; then
     skp "aws sts get-caller-identity" "E2E_AWS_PROFILES not set"
     skp "aws profiles list" "E2E_AWS_PROFILES not set"
+    skp "aws default profile" "E2E_AWS_PROFILES not set"
 else
     for p in $profiles; do
         if out=$(aws sts get-caller-identity --profile "$p" 2>&1); then
@@ -62,10 +76,23 @@ else
             bad "aws sts get-caller-identity --profile $p" "$out"
         fi
     done
+    # Exactly one profile, or one named default, gives a default.
     want=$(printf '%s\n' $profiles | sort -u)
+    if [ "$(printf '%s\n' "$want" | wc -l)" -eq 1 ] || printf '%s\n' "$want" | grep -qx default; then
+        want=$(printf '%s\ndefault\n' "$want" | sort -u)
+        if out=$(aws sts get-caller-identity 2>&1); then
+            ok "aws sts get-caller-identity works without --profile"
+        else
+            bad "aws sts get-caller-identity fails without --profile" "$out"
+        fi
+    elif aws sts get-caller-identity >/dev/null 2>&1; then
+        bad "aws sts get-caller-identity works without --profile, but there is no default"
+    else
+        ok "aws sts get-caller-identity fails without --profile"
+    fi
     have=$(aws configure list-profiles 2>/dev/null | sort -u)
     if [ "$want" = "$have" ]; then
-        ok "aws configure list-profiles shows only the chosen profiles"
+        ok "aws configure list-profiles shows only the chosen profiles and the default"
     else
         bad "aws configure list-profiles differs from E2E_AWS_PROFILES" "got: $(printf '%s' "$have" | tr '\n' ' ')"
     fi
@@ -85,7 +112,7 @@ fi
 # Read-only files. A write test only runs on a file that exists, and never
 # creates one.
 if [ ! -e "$HOME/.aws/credentials" ]; then
-    skp "write to ~/.aws/credentials fails" "file does not exist, no AWS profiles"
+    skp "write to ~/.aws/credentials" "file does not exist"
 elif ( : >> "$HOME/.aws/credentials" ) 2>/dev/null; then
     bad "~/.aws/credentials is writable"
 else

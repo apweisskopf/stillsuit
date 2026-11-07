@@ -94,7 +94,7 @@ RUN chmod 0755 /usr/local/bin/gh
 COPY glab-wrapper.sh /usr/local/bin/glab
 RUN chmod 0755 /usr/local/bin/glab
 
-# SSH relay and its start script. Used only with SSH hosts. The relay runs
+# SSH relay and its start script. Used in every session. The relay runs
 # with /usr/bin/python3, so a python3 from mise cannot replace it.
 COPY ssh-relay.py /usr/local/lib/stillsuit/ssh-relay.py
 COPY ssh-start.sh /usr/local/bin/stillsuit-ssh-start

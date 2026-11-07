@@ -88,6 +88,41 @@ func TestRemoveDirOrder(t *testing.T) {
 	}
 }
 
+// TestRemoveDirStoppingLast checks that the stopping file goes after the
+// rest of the content and before the lock is released. A command that
+// finds the lock held then sees the session as ending, not as starting.
+func TestRemoveDirStoppingLast(t *testing.T) {
+	s, err := New(t.TempDir(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{StoppingName, "a", "session.json", "z"} {
+		if err := os.WriteFile(filepath.Join(s.Dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orig := removeEntry
+	t.Cleanup(func() { removeEntry = orig })
+	var order []string
+	removeEntry = func(p string) error {
+		order = append(order, filepath.Base(p))
+		return orig(p)
+	}
+	checked := expectLockedBeforeUnlock(t)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !*checked {
+		t.Error("lock not checked before unlock")
+	}
+	if len(order) != 4 || order[3] != StoppingName {
+		t.Errorf("order %v, want %s last", order, StoppingName)
+	}
+	if _, err := os.Stat(s.Dir); !os.IsNotExist(err) {
+		t.Error("dir still exists")
+	}
+}
+
 func TestRemoveDirGoneCountsAsDeleted(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "gone")
 	if err := removeDir(dir, nil); err != nil {

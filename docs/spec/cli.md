@@ -2,9 +2,12 @@
 
 ```
 stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
+stillsuit COMMAND ...
 ```
 
 stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts more dirs next to it, see [Added dirs](#added-dirs).
+
+The second form changes a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps` and `init`, as the first argument. `--` as the first argument always starts a session. See [control.md](control.md#commands).
 
 ## Flags
 
@@ -14,12 +17,13 @@ stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts m
 | `--aws-profile NAME` | Give the session credentials for this AWS profile. Repeatable. `--aws-profile=NAME` works too. Flags replace `aws_profiles` from the config file. |
 | `--ssh-host USER@HOST` | Allow SSH logins as this user on this host, through the host ssh-agent. Takes `USER@HOST` or `USER@HOST:PORT`. Repeatable. The `=` form works too. Flags replace `ssh_hosts` from the config file. See [ssh.md](ssh.md). |
 | `--config PATH` | Read the config from this file instead of `~/.config/stillsuit/config.json`. `--config=PATH` works too. See [Config file](#config-file). |
-| `--rebuild` | Rebuild the image to get the newest gh, Claude Code and mise. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
+| `--rebuild` | Rebuild the image to get the newest gh, glab, Claude Code and mise. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
 | `--rebuild-all` | Rebuild every layer of the image, also the Debian packages and the AWS CLI. If both flags are given, `--rebuild-all` wins. |
-| `-h`, `--help` | Print a short usage text and the stillsuit version, then exit 0. Release builds show the tag as version, other builds show `dev`. |
+| `-h`, `--help` | Print a short usage text with the commands and the stillsuit version, then exit 0. Release builds show the tag as version, other builds show `dev`. |
 
 Rules:
 
+- A reserved word as the first argument is a command, see [control.md](control.md#commands). Everywhere else it is a claude argument.
 - Every other argument goes to `claude` unchanged and in order.
 - If the host Claude `settings.json` sets `model`, stillsuit puts `--model <model>` in front of the claude args. A `--model X` or `--model=X` before a bare `--` wins, then stillsuit adds nothing. If `env.ANTHROPIC_MODEL` in that file is a non-empty string, stillsuit adds nothing either. See [container.md](container.md#model).
 - stillsuit flags are found anywhere before a bare `--`. After `--`, nothing is parsed.
@@ -65,7 +69,7 @@ What claude gets:
 - Only the project dir is trusted in `~/.claude.json`. Transcripts and history stay keyed on the project dir alone. See [container.md](container.md#claudejson).
 - The git identity is read from the project dir and applies in added dirs too, see [container.md](container.md#git).
 
-Dirs cannot be added to a running session.
+Dirs cannot be added to a running session yet. The `dir` command word is reserved for that, see [../roadmap.md](../roadmap.md).
 
 ## Config file
 
@@ -161,10 +165,12 @@ An empty list, or no key, means no SSH access. The meaning of an entry is in [ss
 ## Environment
 
 - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (and the lowercase names) are respected, see [container.md](container.md) and [github-proxy.md](github-proxy.md).
-- `SSH_AUTH_SOCK` names the host ssh-agent. It is used only when SSH hosts are set, see [ssh.md](ssh.md#host-agent).
+- `SSH_AUTH_SOCK` names the host ssh-agent. The session reads it once at start. The preflight checks it only when SSH hosts are set. A later `add ssh` uses the value from the start, see [ssh.md](ssh.md#host-agent).
 - No other variable changes stillsuit.
 
 ## Exit codes
+
+These are the codes of a session start. Commands have their own, see [control.md](control.md#exit-codes).
 
 | Code | Case |
 | --- | --- |
@@ -174,7 +180,7 @@ An empty list, or no key, means no SSH access. The meaning of an entry is in [ss
 | 2 | bad arguments, `--bare`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
-| 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only with SSH hosts. A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |
+| 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only when the session has SSH hosts at start. With an empty allowlist a relay failure is a warning, see [control.md](control.md#setup-at-start). A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |
 | 125, 126, 127 | podman itself failed. stillsuit returns the code with an error message |
 
 On every error after the session log is open, stillsuit prints its path.
