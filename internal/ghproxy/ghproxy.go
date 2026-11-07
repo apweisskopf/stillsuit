@@ -391,15 +391,7 @@ func clean(s string) string {
 	if len(s) > 200 {
 		s = s[:200]
 	}
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			b.WriteByte('?')
-		} else {
-			b.WriteByte(s[i])
-		}
-	}
-	return b.String()
+	return rules.ToPrintable(s)
 }
 
 // trackingListener remembers accepted connections so Close can close them,

@@ -236,32 +236,38 @@ func (c *Client) List(ctx context.Context, dir, kind string) ([]KindList, error)
 // Counts returns the counts for ps. The version comes from session.json
 // first. A session of another version gets no request.
 func (c *Client) Counts(ctx context.Context, dir string) (map[string]*int, error) {
+	r, err := c.CountsAll(ctx, dir)
+	return r.Counts, err
+}
+
+// CountsAll is Counts with the default grants, see Defaulter.
+func (c *Client) CountsAll(ctx context.Context, dir string) (CountsResult, error) {
 	// The record is read only from a dir that passed the checks.
 	if err := checkDir(dir, c.ownUID()); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, ErrNotRunning
+			return CountsResult{}, ErrNotRunning
 		}
-		return nil, err
+		return CountsResult{}, err
 	}
 	rec, err := ReadRecord(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, ErrNotRunning
+			return CountsResult{}, ErrNotRunning
 		}
-		return nil, err
+		return CountsResult{}, err
 	}
 	if rec.Version != c.Version {
-		return nil, fmt.Errorf("%w (%s)", ErrOtherVersion, rec.Version)
+		return CountsResult{}, fmt.Errorf("%w (%s)", ErrOtherVersion, rec.Version)
 	}
 	b, err := c.Do(ctx, dir, Request{Op: OpCounts})
 	if err != nil {
-		return nil, err
+		return CountsResult{}, err
 	}
 	var r CountsResult
 	if err := json.Unmarshal(b, &r); err != nil {
-		return nil, fmt.Errorf("bad answer from the session: %v", err)
+		return CountsResult{}, fmt.Errorf("bad answer from the session: %v", err)
 	}
-	return r.Counts, nil
+	return r, nil
 }
 
 // Exec asks for the container name. command is the first word of the

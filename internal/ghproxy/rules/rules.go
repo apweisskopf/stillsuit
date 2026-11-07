@@ -234,7 +234,7 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 		by = "rule " + strconv.Itoa(n) + " (" + sanitize(rule.Match) + ")"
 	} else if def, hasDef = cfg.findDefault(t.repo); hasDef {
 		grant = def.Permission
-		by = "the default for remote " + toPrintable(def.Remote)
+		by = "the default for remote " + ToPrintable(def.Remote)
 	} else {
 		text := t.what + ", no github rule matches " + t.repo
 		if !cfg.HasSection {
@@ -319,12 +319,12 @@ func sanitize(s string) string {
 	if len(s) > 200 {
 		s = s[:200]
 	}
-	return toPrintable(s)
+	return ToPrintable(s)
 }
 
-// toPrintable replaces every byte outside printable ASCII with "?". It
+// ToPrintable replaces every byte outside printable ASCII with "?". It
 // does not cut, so an escaped remote name stays whole.
-func toPrintable(s string) string {
+func ToPrintable(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] > 0x7e {

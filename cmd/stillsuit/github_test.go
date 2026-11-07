@@ -56,6 +56,8 @@ func (k *githubSessionKind) List() (json.RawMessage, error) {
 
 func (k *githubSessionKind) Count() (int, bool) { return len(k.list.Rules), k.list.Section }
 
+func (k *githubSessionKind) DefaultCount() int { return len(k.list.Defaults) }
+
 // startGitHubSession starts a session whose only kind is k.
 func (h *harness) startGitHubSession(k *githubSessionKind) {
 	h.t.Helper()
@@ -227,7 +229,7 @@ func TestGitHubRemove(t *testing.T) {
 	if code := h.run("", "remove", "github", "myorg/app", "myorg/*"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "Removed github myorg/app write source=added\nNo github rule is left, all GitHub access is denied except a default grant for the current repo, if there is one\n") {
+	if !strings.Contains(h.errb.String(), "Removed github myorg/app write source=added\nNo github rule is left, all GitHub access is denied\n") {
 		t.Errorf("stderr %q", h.errb.String())
 	}
 	if code := h.run("", "remove", "github", "bad"); code != 2 {
@@ -258,5 +260,68 @@ func TestGitHubDoneStarted(t *testing.T) {
 	githubCmd{}.Done(&b, control.OpAdd, json.RawMessage(`{"number":1,"rule":{"match":"o/r","permissions":"read"}}`))
 	if strings.Contains(b.String(), "started") {
 		t.Errorf("not started: %q", b.String())
+	}
+}
+
+// Default grants show after the rules with no number, in list and in ps.
+func TestGitHubListAndPSDefaults(t *testing.T) {
+	h := newHarness(t)
+	k := &githubSessionKind{}
+	h.startGitHubSession(k)
+	def := ghproxy.ListDefault{Repo: "me/app", Permissions: "write", Remote: "origin"}
+	up := ghproxy.ListDefault{Repo: "up/app", Permissions: "read", Remote: `"a\x20b"`}
+	cases := []struct {
+		name, list, ps string
+		items          ghproxy.ListItems
+	}{
+		{"default only", "github\n  -  me/app  write  default for remote origin\n", "0+1",
+			ghproxy.ListItems{Defaults: []ghproxy.ListDefault{def}}},
+		{"rules and default", "github\n  1  myorg/app  write  added\n  2  myorg/*    read   config\n  -  me/app     write  default for remote origin\n", "2+1",
+			ghproxy.ListItems{Section: true, Rules: twoRules.Rules, Defaults: []ghproxy.ListDefault{def}}},
+		{"rule lowers default", "github\n  1  me/app  read   added\n  -  me/app  write  default for remote origin\n", "1+1",
+			ghproxy.ListItems{Section: true, Rules: []ghproxy.ListRule{{Match: "me/app", Permissions: "read", Source: "added"}}, Defaults: []ghproxy.ListDefault{def}}},
+		{"two defaults, escaped remote", "github\n  -  me/app  write  default for remote origin\n  -  up/app  read   default for remote \"a\\x20b\"\n", "0+2",
+			ghproxy.ListItems{Defaults: []ghproxy.ListDefault{def, up}}},
+		{"every level no", "github\n  no github section\n", "-", ghproxy.ListItems{}},
+		{"section, no default", "github\n  none\n", "0", ghproxy.ListItems{Section: true}},
+	}
+	for _, tc := range cases {
+		k.list = tc.items
+		h.out.Reset()
+		if code := h.run("", "list", "github"); code != 0 || h.out.String() != tc.list {
+			t.Errorf("%s: list %d %q, want %q", tc.name, code, h.out.String(), tc.list)
+		}
+		h.out.Reset()
+		if code := h.run("", "ps"); code != 0 {
+			t.Fatalf("%s: ps %d %s", tc.name, code, h.errb.String())
+		}
+		lines := strings.Split(strings.TrimRight(h.out.String(), "\n"), "\n")
+		f := strings.Fields(lines[len(lines)-1])
+		if len(f) < 3 || f[len(f)-3] != "-" || f[len(f)-2] != tc.ps {
+			t.Errorf("%s: ps %q, want GITHUB %s", tc.name, lines[len(lines)-1], tc.ps)
+		}
+	}
+}
+
+func TestGitHubDoneRemoveDefaults(t *testing.T) {
+	var b strings.Builder
+	githubCmd{}.Done(&b, control.OpRemove, json.RawMessage(`{"removed":[],"left":0,"defaults":1}`))
+	if want := "No github rule is left, all GitHub access is denied except the default grant for the current repo\n"; b.String() != want {
+		t.Errorf("with default: %q", b.String())
+	}
+	b.Reset()
+	githubCmd{}.Done(&b, control.OpRemove, json.RawMessage(`{"removed":[],"left":0,"defaults":2}`))
+	if want := "No github rule is left, all GitHub access is denied except the default grants for the current repo\n"; b.String() != want {
+		t.Errorf("with two defaults: %q", b.String())
+	}
+	b.Reset()
+	githubCmd{}.Done(&b, control.OpRemove, json.RawMessage(`{"removed":[],"left":0}`))
+	if want := "No github rule is left, all GitHub access is denied\n"; b.String() != want {
+		t.Errorf("without default: %q", b.String())
+	}
+	b.Reset()
+	githubCmd{}.Done(&b, control.OpRemove, json.RawMessage(`{"removed":[],"left":1,"defaults":1}`))
+	if b.String() != "" {
+		t.Errorf("rules left: %q", b.String())
 	}
 }

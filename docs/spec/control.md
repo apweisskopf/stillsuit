@@ -140,7 +140,7 @@ ID          STARTED           PROJECT          AWS  GITHUB  SSH
 | STARTED | the local start time, to the minute |
 | PROJECT | the project dir, with the home dir written as `~` |
 | AWS | the number of AWS profiles, `-` for none |
-| GITHUB | the number of GitHub rules, `-` when the session has no `github` section and no rule was added. Default grants for the current repo are not shown yet, see [GitHub](#github). |
+| GITHUB | the number of GitHub rules, `-` when the session has no `github` section, no rule was added and no default grant is active. With default grants for the current repo the count is `N+D`: `N` rules and `D` default grants, so `0+1` is one default grant and no rule. See [GitHub](#github). |
 | SSH | the number of SSH hosts, `-` for none |
 
 - `ps` asks all sessions in parallel. Each gets 2 seconds. A session that does not answer in time shows `no answer` in place of the three counts.
@@ -184,7 +184,7 @@ ssh
 ```
 
 - Each kind shows the lines described in [list aws](#list-aws), [list github](#list-github) and [list ssh](#list-ssh).
-- A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`. Default grants for the current repo are not shown yet, see [GitHub](#github).
+- A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, unless a default grant is active, see [list github](#list-github).
 - The output is for people. The layout may change.
 
 ## Control channel
@@ -298,7 +298,7 @@ Accepted risk: a remove from two profiles to one creates a default. The agent th
 
 `add github MATCH PERMISSIONS` adds one rule. `remove github MATCH...` removes rules. `list github` shows the rules in order.
 
-The default grants for the current repo are not rules, see [current-repo.md](current-repo.md). They are fixed at start and stay for the whole session. `ps` and `list github` do not show them yet.
+The default grants for the current repo are not rules, see [current-repo.md](current-repo.md). They are fixed at start and stay for the whole session. `ps` and `list github` show the active ones. A default of level `no` grants nothing and is not shown.
 
 ### add github
 
@@ -313,7 +313,7 @@ The default grants for the current repo are not rules, see [current-repo.md](cur
 
 - Removes the rules whose match equals MATCH, compared without case.
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
-- Rules from the config can be removed too. Removing the last rule leaves an empty list. That denies all GitHub access, except what the default grant allows.
+- Rules from the config can be removed too. Removing the last rule leaves an empty list. That denies all GitHub access, except what a default grant allows. The command prints `No github rule is left, all GitHub access is denied`, followed by `except the default grant for the current repo` when one default grant is active, or `except the default grants for the current repo` when several are.
 - A remove never removes the default grant. To start without it, set its level to `no` in the config, see [current-repo.md](current-repo.md).
 
 What remove does not take back, an accepted risk:
@@ -324,6 +324,17 @@ What remove does not take back, an accepted risk:
 ### list github
 
 One line per rule, numbered from 1: the match, the permission set and `config` or `added`. The numbers are the ones that deny messages and the log use.
+
+After the rules, one line per active default grant for the current repo. It has no number, a `-` stands in its place. The source column reads `default for remote <name>`, as in the deny text. The repo and the remote name are escaped like in the deny text.
+
+```
+github
+  1  myorg/app  write  added
+  -  me/app     write  default for remote origin
+```
+
+- A rule that matches the repo of a default grant does not hide the line. The line shows the level the default would have without the rule.
+- A session with a default grant and no `github` section shows the default lines, not `no github section`.
 
 ### How the proxy sees it
 

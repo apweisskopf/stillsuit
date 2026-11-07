@@ -184,7 +184,7 @@ When the current dir is the top level of a git repo, the session gets access to 
 - A rule that matches the repo wins over the default. That includes rules added with `stillsuit add github`. Removing rules never removes the default.
 - On GitHub a default grant also opens GraphQL queries and search, which can read every repo your token can read. Set both GitHub levels to `no` for a session without GitHub access.
 - The first start in a dir pins its remotes in `~/.config/stillsuit/pins.json`. A later start fails if a remote changed. Delete the entry of the dir to accept the change.
-- `stillsuit ps` and `list github` do not show default grants yet.
+- `stillsuit ps` shows the GitHub count as `N+D`, `D` the number of default grants. `list github` shows each default as a line with `-` instead of a number.
 
 Details: [docs/spec/current-repo.md](docs/spec/current-repo.md).
 
