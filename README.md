@@ -1,19 +1,34 @@
 # stillsuit
 
-Runs Claude Code in a container. The agent works with GitHub and AWS without holding your real credentials.
+Runs Claude Code in a container. The agent works with GitHub, GitLab, AWS and SSH without holding your long-lived credentials. The one exception is a dedicated Claude token.
 
-- GitHub: the token stays on the host. A proxy adds it to requests that your config allows, read or write, per repo.
+- GitHub: the token stays on the host. A proxy adds it to requests that your config allows, read or write, per repo. Account-level reads and GraphQL queries are not limited by repo, see [GitHub](#github).
+- GitLab: the agent gets a short-lived token that GitLab limits to the projects you list.
 - AWS: the agent gets short-lived role credentials for the profiles you choose.
-- Your Claude settings, hooks and plugins cannot be changed from inside the container.
+- SSH: the agent logs in to the hosts you list, with the keys of your ssh-agent. The keys never enter the container.
+- Session control: add or remove AWS profiles, GitHub rules and SSH hosts while a session runs. Open a shell in its container.
+- Your Claude settings, hooks and plugins in `~/.claude` cannot be changed from inside the container.
+
+## What it protects and what not
+
+- The GitHub token, SSH keys, SSO session and `gh` and `glab` logins stay on the host.
+- Anything the container holds can be copied: AWS role credentials, the GitLab session token and the Claude token.
+- Network access is open. This includes services on the host loopback and, on cloud VMs, the metadata service. Anything the container can read can leave.
+- The project dir and every `--add-dir` are writable. The agent can plant code that runs on the host later, for example in `.git/config`, `.git/hooks`, `.claude/settings.json`, `.mcp.json` or a `Makefile`. Review the diff before you run git, claude or make on the host.
+- An allowed SSH login can change things on the remote host for good.
+- Claude Code runs in auto mode. That is a second layer, not a security control.
+
+The full threat model is in [docs/spec/overview.md](docs/spec/overview.md#threat-model).
 
 ## Install
 
 Needs:
 
-- podman, rootless. On Linux it needs pasta.
+- podman, rootless. On Linux it needs pasta. Docker is not supported, nor are SELinux hosts.
 - gh, logged in with `gh auth login`
 - the `claude` CLI
 - AWS CLI v2, only for AWS profiles
+- glab, logged in to your GitLab host, only for GitLab. The token needs the `api` scope and GitLab must be 19.2 or later.
 
 [mise](https://mise.jdx.dev) installs Go and builds the binary:
 
@@ -32,9 +47,9 @@ Run `stillsuit` in a project dir. On the first run it does three things:
 - It runs `claude setup-token`. Approve in the browser, then paste the token. It is stored in `~/.config/stillsuit/claude-token`, mode 0600.
 - It builds the container image. This takes a few minutes. Later runs reuse the image.
 
-On macOS, start `podman machine` first. The machine must share your home dir, which is the default.
+On macOS, start `podman machine` first. The machine must share your home dir, which is the default. Keep your projects under the home dir.
 
-## Usage
+## Start a session
 
 ```
 stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
@@ -53,9 +68,49 @@ stillsuit --rebuild                    # rebuild the image, for a newer Claude C
 stillsuit --rebuild-all                # rebuild every layer, also the Debian packages
 ```
 
-Every other argument goes to `claude` unchanged. A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
+- The words `add`, `list`, `remove`, `exec`, `ps` and `init` as the first argument are commands, see the next section. To send one to claude as a prompt, start with `--`, for example `stillsuit -- ps`.
+- Every other argument goes to `claude` unchanged.
+- A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
+- `--bare` is refused. It ignores the Claude token.
+- The project dir and `--add-dir` refuse your home dir, `~/.ssh`, `~/.aws`, `~/.claude`, `/tmp` and system dirs.
+- Two sessions can run in the same project dir.
+- `stillsuit -h` shows the usage and the version.
 
-`stillsuit` exits with the exit code of `claude`. When it stops, it removes the container, stops the proxy and deletes the session dir.
+`stillsuit` exits with the exit code of `claude`. With SSH hosts at start, exit code 122 means the SSH relay in the container did not start. When the session stops, stillsuit removes the container, stops the proxy and the SSH filter, revokes the GitLab token and deletes the session dir. Changes made with `add` and `remove` are gone.
+
+## Change a running session
+
+Open another terminal and run a command. It works on one running session.
+
+```
+stillsuit ps                           # list the running sessions
+stillsuit list [KIND]                  # show what the session has
+stillsuit add [KIND [VALUE...]]
+stillsuit remove [KIND [VALUE...]]
+stillsuit exec [-- COMMAND [ARGS...]]
+```
+
+KIND is `aws`, `github` or `ssh`. GitLab and dirs cannot be changed yet.
+
+```
+stillsuit add github myorg/app write   # new rule, goes to the front of the list
+stillsuit add github --last myorg/app read
+stillsuit add aws dev                  # adds a profile, or refreshes one the session has
+stillsuit add ssh deploy@build.example.com
+stillsuit remove aws dev
+stillsuit exec                         # a shell in the container, in the project dir
+stillsuit exec -- git status           # one command, no shell
+```
+
+- A change lasts until the session ends. Nothing is written to the config file.
+- claude is not told. Tell it yourself, for example "you can now push to myorg/app".
+- `-s ID` picks a session, with the id from `ps`. With one session, it is used. With several, a terminal gets a menu.
+- In a terminal, missing values are asked for. In a script, give all values.
+- `remove` does not undo what already happened. Copied AWS credentials stay valid, pushes stay done and open ssh connections stay open.
+- `exec` runs as you, with the same environment as claude. That includes the tokens.
+- `stillsuit COMMAND -h` shows the usage of one command.
+
+Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/control.md).
 
 ## Config file
 
@@ -82,28 +137,96 @@ Every other argument goes to `claude` unchanged. A claude value that looks like 
 
 | Key | Meaning |
 | --- | --- |
-| `github` | Ordered list of rules. Each has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`). The first match wins. A repo with no match is denied. Without this key, all GitHub access is denied. |
+| `github` | Ordered rules. The first match wins. No match or no key means no GitHub access. |
+| `gitlab` | One self-hosted host and ordered rules for projects. No key means GitLab is off. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
-| `ssh_hosts` | SSH logins the agent may use, as `user@host` or `user@host:port`. Each host needs a line in a known_hosts file that ssh uses, for example `~/.ssh/known_hosts`. Jump hosts need their own entry. Uses your ssh-agent, so `SSH_AUTH_SOCK` must be set. Flags replace this list. |
-| `gitlab` | One self-hosted GitLab host and its ordered access rules, `host` and a `rules` list. Each rule has `match`, a project path where `*` matches inside one segment and `**` matches any number of segments, and `permissions` (`read` or `write`). A project with no matching rule is denied. Without this key, GitLab support is off. `host` is a host name, with an optional context root if GitLab is served under a path, for example `"host": "gitlab.example.com/git"` when its API is at `https://gitlab.example.com/git/api/v4`. The host name is lowercased, the root keeps its case. `glab` must be logged in to the host on your machine. With a context root, log in with `glab auth login --hostname gitlab.example.com/git`. |
-| `proxy_ca_file` | Absolute path, or starting with `~/`, to a PEM file with extra CA certificates. Set it if an upstream proxy inspects TLS. |
+| `ssh_hosts` | SSH logins the agent may use. Flags replace this list. |
+| `proxy_ca_file` | PEM file with extra CA certificates, absolute or starting with `~/`. |
 
-If you are behind an upstream proxy, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container as they are. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.
+## GitHub
 
-## Limits
+Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included.
 
-- The `env` block in your Claude `settings.json` also applies inside the container. It can override variables that stillsuit sets, such as the proxy or auth variables, and break stillsuit.
-- Helpers in your Claude `settings.json` that use host paths fail in the container. This covers `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`. stillsuit does not turn them off.
-- A status line or hook runs in the container only if its command is a file under `~/.claude`, or `bash` or `sh` followed by such a file. stillsuit checks and mounts only that one file, read-only. It does not check the rest of the command line. A symlink that points outside `~/.claude`, and files such as `.credentials.json`, `history.jsonl`, `projects/` and `settings*.json`, do not count. stillsuit removes every unsupported status line or hook from the container copy of `settings.json` and prints one line for each. Tools such as `jq` must be in the image.
-- An `ssh_hosts` entry for GitHub lets ssh reach GitHub with your own key. That skips the `github` rules.
-- Symlinked skills, agents, commands or plugins that point outside `~/.claude` do not work in the container. The link target is not mounted.
+- `read`: clone, fetch, REST reads and GraphQL queries.
+- `write`: also push, releases, and create, edit, close, reopen and comment on PRs and issues through `gh`.
 
-## Logs
+These stay denied, also with `write`: merge, any delete, changes to repo settings, Actions, webhooks and branch protection, and anything not listed as allowed. `gh pr create --label` or `--reviewer` fails, and the PR may still be created.
 
-- Session logs are in `~/.local/state/stillsuit/logs/`, one file per run. On an error, `stillsuit` prints the path.
-- Session dirs in `~/.local/state/stillsuit/sessions/` are deleted at exit. After a crash, the next run removes the leftovers.
+What to watch out for:
 
-How it works: [docs/spec/overview.md](docs/spec/overview.md)
+- A force push or a changed workflow file in a push passes. Branch protection on the server is the real guard.
+- Account-level reads and all GraphQL queries are allowed as soon as any rule exists. The agent can read repos that no rule matches, for example with `gh search`.
+- git, tools that call git, and `gh` use the proxy. A plain `curl https://api.github.com` does not and fails with an auth error.
+- Any process in the container can use the proxy. The rules are the only limit.
+- SSH remotes for github.com are rewritten to HTTPS, so they work through the proxy.
+- A renamed repo must be used under its new name.
+- A denied request shows `stillsuit: denied by GitHub proxy: ...` and the reason. It names the config rule when one matched.
+
+Details: [docs/spec/github-proxy.md](docs/spec/github-proxy.md).
+
+## GitLab
+
+Set the `gitlab` section and log in with `glab auth login --hostname gitlab.example.com`. If GitLab is served under a path, add it to `host`, for example `gitlab.example.com/git`, and use that same value for `--hostname`. See [docs/spec/gitlab.md](docs/spec/gitlab.md#context-root).
+
+- Rules match the project path. `*` matches inside one segment and `**` matches any number of segments.
+- `read`: clone, fetch, and reads of projects, merge requests, pipelines and jobs.
+- `write`: also push, and create, edit and comment on merge requests. Issues are not covered.
+- At start, stillsuit mints a token for the matching projects. Only projects you are a member of are covered. Membership through a group counts. It revokes the token at exit.
+- The agent can read and copy the token. It lives 24 to 48 hours. A longer session loses GitLab access. Quit and run `stillsuit --resume`.
+- One inactive `stillsuit-<id>` token per session stays in your token list.
+- Projects created during the session are not covered until the next start.
+- A push is not checked. Protected branches and tags are the guard.
+
+## AWS
+
+Name profiles with `--aws-profile`, `aws_profiles` or `stillsuit add aws`. Profiles with static IAM user keys are refused.
+
+- Credentials expire after the permission set duration, 1 to 12 hours. There is no automatic refresh. Run `stillsuit add aws NAME` again for a fresh set.
+- With one profile, it is the default. With two or more, the agent must pass `--profile`.
+- If your SSO session has expired, stillsuit runs `aws sso login` for you.
+- The agent can copy the credentials. They cannot be revoked early.
+
+## SSH
+
+Each entry is `user@host` or `user@host:port`. The agent can sign logins for these pairs with your ssh-agent. `SSH_AUTH_SOCK` must be set.
+
+- Use real host names. Aliases from `~/.ssh/config` do not work.
+- Each host key must be in a known_hosts file that ssh uses on the host. If not, connect once on the host. The start error says so.
+- `ssh -A` and `ssh -J` work. Every hop needs its own entry.
+- Commit signing with SSH keys does not work.
+- ssh connects directly. Behind an upstream proxy that blocks direct connections it fails.
+- An entry for GitHub lets ssh reach GitHub with your own key. That skips the `github` rules.
+
+Details: [docs/spec/ssh.md](docs/spec/ssh.md).
+
+## Claude in the container
+
+- The image holds Claude Code, gh, glab, git, AWS CLI, python3, build tools and mise. The agent installs more tools with mise. They are lost at exit.
+- Claude Code never updates itself. Run `stillsuit --rebuild`. It also refreshes gh, glab and mise. On Linux, the first start after a rebuild is slow.
+- The `model` from your Claude `settings.json` is kept. Auto memory is off.
+- Transcripts of the project are shared with the host, so `--resume` works both ways. The agent can read earlier host sessions of the project.
+- The `env` block in your `settings.json` also applies in the container. It can override variables that stillsuit sets, such as the proxy or auth variables.
+- Helpers in `settings.json` that use host paths fail in the container. This covers `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`.
+- A status line, file suggestion or hook runs in the container only if its command is a file under `~/.claude`, or `bash` or `sh` followed by such a file. stillsuit removes every other one from the container copy of `settings.json` and prints one line for each. A command such as `jq ...` is removed. A script that a kept command runs can use only tools from the image. The full rule is in [docs/spec/container.md](docs/spec/container.md#settings-copy).
+- Symlinked skills, agents, commands or plugins that point outside `~/.claude` do not work in the container.
+- The Claude token lives 1 year. stillsuit warns 30 days before it expires. To replace it, delete `~/.config/stillsuit/claude-token`, run `stillsuit`, then revoke the old token in the claude.ai settings. The agent can read the token.
+
+## Upstream proxy
+
+`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container as they are. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.
+
+If the proxy inspects TLS, set `proxy_ca_file`. It also covers a GitLab host with a private CA.
+
+## Logs and cleanup
+
+- Session logs are in `~/.local/state/stillsuit/logs/`, one file per run. They are never rotated. On an error, `stillsuit` prints the path.
+- Session dirs in `~/.local/state/stillsuit/sessions/` are deleted at exit. After a crash, the next run removes the leftovers and revokes old GitLab tokens.
+
+## More
+
+- [docs/spec/overview.md](docs/spec/overview.md): goals, threat model and accepted risks. The other files in [docs/spec](docs/spec) hold the exact behavior.
+- [docs/architecture.md](docs/architecture.md): components and code structure.
+- [docs/testing.md](docs/testing.md): build and test commands.
 
 ## License
 
