@@ -157,6 +157,7 @@ The meaning of the rules is in [gitlab.md](gitlab.md#rules).
 - `github` and `gitlab` are objects. Each holds `origin` and `other_remotes`, and no other key.
 - `origin` is the level for the remote named `origin`. `other_remotes` is the level for every other remote.
 - A level is `no`, `read` or `write`, lowercase.
+- The keys of this section compare exactly, with case, so `Origin` or `GitHub` is an unknown key. Other sections match keys without case.
 - Every missing part means `read`: a missing level, a missing forge object or a missing section. So an empty config gives read access to the current repo on GitHub.
 - A GitHub default grant of `read` or `write` also opens the reads that are not tied to a repo, GraphQL queries and search included. So an empty config started in a dir with a GitHub remote can read every repo your token can read, file contents included. Set both GitHub levels to `no` to keep a session without GitHub access. See [current-repo.md](current-repo.md#accepted-risks).
 - The `gitlab` levels have no effect without a `gitlab` section.

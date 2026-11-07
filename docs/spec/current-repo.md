@@ -44,12 +44,14 @@ How git runs:
 - These env vars are removed for the call, because they point git at another repo or inject config:
   - every var that `git rev-parse --local-env-vars` prints, for example `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`
   - `GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM`
-- All other env vars stay, among them `HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`. So tests can keep the developer's own git config out through them.
+- git runs with `LC_ALL=C`, so stillsuit can tell a dir that is not a repo from a git error.
+- All other env vars stay as they are, `LC_ALL` aside. Among them are `HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`. So tests can keep the developer's own git config out through them.
 - git only reads config. It never runs a command that can start a hook, a filter or `core.fsmonitor`. These are the only git calls:
   - `git rev-parse --local-env-vars`, for the list above
   - `git rev-parse --show-toplevel`, to find the top level
   - `git config -z --get-regexp` on the `remote.` keys, to list the remote names. `-z` reads names with spaces, quotes and other odd bytes right.
   - `git remote get-url --all <name>` and `git remote get-url --push --all <name>`, for the URLs of each remote
+- The `remote.` keys come from every config level, but `git remote get-url` knows only remotes in the repo config. A name that `get-url` reports as no such remote is skipped, for example from `remote.origin.prune` in the global config. It is not an error.
 
 ## Remotes
 
