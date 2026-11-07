@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -103,7 +104,16 @@ type fakeProxy struct{ r *recorder }
 func (p fakeProxy) Contribution() session.Contribution {
 	return session.Contribution{Env: map[string]string{session.EnvGitHubProxy: "http://x"}}
 }
-func (p fakeProxy) Close() error { p.r.events = append(p.r.events, "close proxy"); return nil }
+func (p fakeProxy) Close() error       { p.r.events = append(p.r.events, "close proxy"); return nil }
+func (p fakeProxy) Kind() control.Kind { return fakeKind{} }
+
+// fakeKind is a control kind that has nothing.
+type fakeKind struct{}
+
+func (fakeKind) Add(context.Context, json.RawMessage) (json.RawMessage, error)    { return nil, nil }
+func (fakeKind) Remove(context.Context, json.RawMessage) (json.RawMessage, error) { return nil, nil }
+func (fakeKind) List() (json.RawMessage, error)                                   { return json.RawMessage("[]"), nil }
+func (fakeKind) Count() (int, bool)                                               { return 0, false }
 
 type fakeControl struct{ r *recorder }
 

@@ -53,6 +53,9 @@ func TestControlChannelSteps(t *testing.T) {
 	if c.Dir != r.session.Dir || c.Version != "v-test" || c.Log == nil || c.Kinds == nil {
 		t.Errorf("control config: %+v", c)
 	}
+	if _, ok := c.Kinds.Get(control.KindGitHub); !ok {
+		t.Errorf("github kind not registered: %v", c.Kinds.Names())
+	}
 	// exec gets the container name only while the container runs.
 	if execBefore == nil {
 		t.Error("exec before the container answered")

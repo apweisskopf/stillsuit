@@ -26,7 +26,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 
 ### A git or gh request
 
-The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules come from the `github` section of the config. Without it, every GitHub request is denied.
+The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules start as the `github` section of the config and change with `stillsuit add github` and `remove github`. Each request is checked against the rules as they are when it arrives. Without a section and an added rule, every GitHub request is denied.
 
 ```
 container                      GitHub proxy (host)                 GitHub
@@ -280,14 +280,14 @@ Import rules:
 - `internal/session` imports no other stillsuit package. This keeps it free of import cycles.
 - Packages that add to the container return a `session.Contribution`.
 - `internal/app` owns the start and stop order. `cmd/stillsuit` only calls it.
-- `internal/ghproxy` may import `internal/ca` and `internal/proxyenv`.
-- `internal/ghproxy` imports `internal/config` for the rule list and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
+- `internal/ghproxy` may import `internal/ca`, `internal/proxyenv` and `internal/control`. It implements the `github` kind of the control channel.
+- `internal/ghproxy` imports `internal/config` for the rule list and its checks, and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation it returns "needs lookup" with the node id and type. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the tests import `internal/config` for the test helper `HostProxyCA`.
 - `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy`. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
-- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it.
+- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
 - `internal/sshagent` imports `internal/config` for the `ssh_hosts` list. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.

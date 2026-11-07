@@ -81,10 +81,12 @@ func (e *kindEnv) Ask(prompt string) (string, error) {
 
 // Choose shows a menu and returns the index of the item. None is an error
 // with exit code 1. Without a terminal it is a usagef error, also for one
-// item. noun names the thing for the messages.
+// item. noun names the thing for the messages. Without a terminal the
+// message says to give the noun as an argument, so name the argument in
+// it.
 func (e *kindEnv) Choose(noun, title string, items []string) (int, error) {
 	if !e.cmd.Interactive && len(items) > 0 {
-		return 0, usagef("needs a terminal to choose a %s: %s", noun, strings.TrimSpace(title))
+		return 0, usagef("no terminal for a menu, give the %s as an argument", noun)
 	}
 	return e.cmd.pick(e.Ctx, noun, title, items)
 }

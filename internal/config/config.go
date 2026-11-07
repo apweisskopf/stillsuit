@@ -262,15 +262,30 @@ func parseRule(item json.RawMessage) (GitHubRule, error) {
 	if r.Permissions == nil {
 		return GitHubRule{}, errors.New("missing permissions")
 	}
-	if err := checkMatch(*r.Match); err != nil {
+	if err := CheckGitHubRule(*r.Match, *r.Permissions); err != nil {
 		return GitHubRule{}, err
 	}
-	switch *r.Permissions {
+	return GitHubRule{Match: *r.Match, Permissions: *r.Permissions}, nil
+}
+
+// CheckGitHubRule checks one rule of the github section. The commands of
+// a running session use it too, so a rule added there follows the same
+// rules as one in the config.
+func CheckGitHubRule(match, permissions string) error {
+	if err := CheckGitHubMatch(match); err != nil {
+		return err
+	}
+	switch permissions {
 	case PermRead, PermWrite:
 	default:
-		return GitHubRule{}, fmt.Errorf("unknown permissions %q, want %q or %q", *r.Permissions, PermRead, PermWrite)
+		return fmt.Errorf("unknown permissions %q, want %q or %q", permissions, PermRead, PermWrite)
 	}
-	return GitHubRule{Match: *r.Match, Permissions: *r.Permissions}, nil
+	return nil
+}
+
+// CheckGitHubMatch checks the match of a github rule, see checkMatch.
+func CheckGitHubMatch(match string) error {
+	return checkMatch(match)
 }
 
 // checkMatch accepts "owner/repo" with two non-empty parts made of letters,

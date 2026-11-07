@@ -5,8 +5,9 @@
 // handles CONNECT only:
 //   - github.com:443, api.github.com:443 and uploads.github.com:443: TLS
 //     is terminated with a leaf from the stillsuit CA. Each request is
-//     checked with rules.Decide against the access rules of the config.
-//     Allowed requests get the real token, denied ones get a 403.
+//     checked with rules.Decide against the rules of the session as they
+//     are when the request arrives. Allowed requests get the real token,
+//     denied ones get a 403.
 //   - any other host: a plain TCP tunnel, no TLS termination, no token.
 package ghproxy
 
@@ -66,7 +67,8 @@ type Config struct {
 	Log io.Writer
 	// Rules are the access rules from the github section of the config.
 	// The zero value has no section, so all GitHub access is denied.
-	// RulesFromConfig builds them.
+	// RulesFromConfig builds them. They are the rules at start. The
+	// control kind of Proxy.Kind changes them during the session.
 	Rules rules.Config
 	// ExtraCAFile is an optional PEM file with CA certificates that
 	// upstream TLS trusts on top of the system store. Use it if an HTTP
@@ -100,8 +102,11 @@ type Proxy struct {
 	transport *http.Transport
 	forward   map[string]*httputil.ReverseProxy
 	authHdr   map[string]string
-	// nodes caches node lookups for the session.
+	// nodes caches node lookups for the session. A rule change keeps it,
+	// it holds repo names and not decisions.
 	nodes *nodeCache
+	// rules are the current rules. Each request loads them once.
+	rules *liveRules
 
 	mu     sync.Mutex
 	conns  map[*trackedConn]struct{}
@@ -184,6 +189,7 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		hostUploads: p.newForwarder(hostUploads),
 	}
 	p.nodes = newNodeCache()
+	p.rules = newLiveRules(cfg.Rules)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

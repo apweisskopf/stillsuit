@@ -101,6 +101,8 @@ type Options struct {
 // proxy is the part of ghproxy.Proxy that app uses.
 type proxy interface {
 	Contribution() session.Contribution
+	// Kind is the github kind of the control channel.
+	Kind() control.Kind
 	Close() error
 }
 
@@ -559,10 +561,14 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// exec gets the container name only while the container runs. podman
 	// creates it some time after the run starts, so exec asks podman.
 	var execName atomic.Pointer[string]
+	kinds := control.NewRegistry()
+	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
 	ctl, err = st.startControl(control.Config{
 		Dir:     s.Dir,
 		Version: o.Version,
-		Kinds:   control.NewRegistry(),
+		Kinds:   kinds,
 		Exec: func(ctx context.Context, _ string) (string, error) {
 			n := execName.Load()
 			if n == nil {
