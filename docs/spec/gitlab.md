@@ -34,7 +34,7 @@ The `gitlab` object of the config file holds the host and an ordered list of rul
 }
 ```
 
-- No `gitlab` section means GitLab support is off. stillsuit does not call `glab` on the host, mints nothing and sets no GitLab config in the container. The GitLab levels in `current_repo` have no effect then.
+- No `gitlab` section means GitLab support is off. stillsuit does not call `glab` on the host, mints nothing and sets no GitLab config in the container. The GitLab levels in `current_repo` grant nothing then. Both at `no` turn off the hint.
 - With a section, `host` is required and `glab` must have a token for it, see [Host token](#host-token).
 - The host name in `host` is lowercased when the config is loaded. stillsuit uses the lowercase form everywhere, also in the git config keys.
 - An empty or missing `rules` list is valid. Only the default grant for the current repo then counts. Without it, nothing is minted.

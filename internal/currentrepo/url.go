@@ -2,9 +2,11 @@ package currentrepo
 
 import (
 	"errors"
+	"sort"
 	"strings"
 
 	"stillsuit/internal/config"
+	"stillsuit/internal/ghproxy/rules"
 )
 
 // Forge names the forge a remote URL points at.
@@ -32,6 +34,56 @@ func (r ForgeRepo) Key() string {
 	return string(r.Forge) + ":" + strings.ToLower(r.Path)
 }
 
+// splitURL cuts a remote URL into host, path and the https flag. It applies
+// the checks of ParseURL up to the host test. The host has no user and no
+// port.
+func splitURL(u string) (host, path string, https bool, err error) {
+	for i := 0; i < len(u); i++ {
+		ch := u[i]
+		if ch <= ' ' || ch > '~' || ch == '\\' {
+			return "", "", false, errors.New("URL has a space, a backslash, a control byte or a non-ASCII byte")
+		}
+	}
+	if strings.ContainsAny(u, "?#%") {
+		return "", "", false, errors.New("URL has a query, a fragment or a %")
+	}
+	switch {
+	case strings.HasPrefix(u, "https://"):
+		https = true
+		auth, p, ok := strings.Cut(u[len("https://"):], "/")
+		if !ok {
+			return "", "", false, errors.New("URL has no path")
+		}
+		h, port, hasPort := strings.Cut(dropUser(auth), ":")
+		if hasPort && port != "443" {
+			return "", "", false, errors.New("HTTPS URL has a port other than 443")
+		}
+		host, path = h, p
+	case strings.HasPrefix(u, "ssh://"):
+		auth, p, ok := strings.Cut(u[len("ssh://"):], "/")
+		if !ok {
+			return "", "", false, errors.New("URL has no path")
+		}
+		h, port, hasPort := strings.Cut(dropUser(auth), ":")
+		if hasPort && !validPort(port) {
+			return "", "", false, errors.New("ssh URL has a bad port")
+		}
+		host, path = h, p
+	case strings.Contains(u, "://"):
+		return "", "", false, errors.New("URL scheme is not https or ssh")
+	default:
+		// scp-like: a ":" with no "/" before it. Anything else is a local
+		// path, as git sees it.
+		before, p, ok := strings.Cut(u, ":")
+		if !ok || strings.Contains(before, "/") {
+			return "", "", false, errors.New("URL is a local path")
+		}
+		host, path = dropUser(before), p
+	}
+
+	return host, path, https, nil
+}
+
 // ParseURL tells whether a remote URL points at a repo on GitHub or on the
 // GitLab host of gl. gl is nil without a gitlab section. A URL that does not
 // count returns an error with the reason. The URL is never part of the
@@ -45,51 +97,10 @@ func (r ForgeRepo) Key() string {
 //
 // One trailing "/" and then one ".git" are cut from the path.
 func ParseURL(u string, gl *config.GitLab) (ForgeRepo, error) {
-	for i := 0; i < len(u); i++ {
-		ch := u[i]
-		if ch <= ' ' || ch > '~' || ch == '\\' {
-			return ForgeRepo{}, errors.New("URL has a space, a backslash, a control byte or a non-ASCII byte")
-		}
+	host, path, https, err := splitURL(u)
+	if err != nil {
+		return ForgeRepo{}, err
 	}
-	if strings.ContainsAny(u, "?#%") {
-		return ForgeRepo{}, errors.New("URL has a query, a fragment or a %")
-	}
-	var host, path string
-	https := false
-	switch {
-	case strings.HasPrefix(u, "https://"):
-		https = true
-		auth, p, ok := strings.Cut(u[len("https://"):], "/")
-		if !ok {
-			return ForgeRepo{}, errors.New("URL has no path")
-		}
-		h, port, hasPort := strings.Cut(dropUser(auth), ":")
-		if hasPort && port != "443" {
-			return ForgeRepo{}, errors.New("HTTPS URL has a port other than 443")
-		}
-		host, path = h, p
-	case strings.HasPrefix(u, "ssh://"):
-		auth, p, ok := strings.Cut(u[len("ssh://"):], "/")
-		if !ok {
-			return ForgeRepo{}, errors.New("URL has no path")
-		}
-		h, port, hasPort := strings.Cut(dropUser(auth), ":")
-		if hasPort && !validPort(port) {
-			return ForgeRepo{}, errors.New("ssh URL has a bad port")
-		}
-		host, path = h, p
-	case strings.Contains(u, "://"):
-		return ForgeRepo{}, errors.New("URL scheme is not https or ssh")
-	default:
-		// scp-like: a ":" with no "/" before it. Anything else is a local
-		// path, as git sees it.
-		before, p, ok := strings.Cut(u, ":")
-		if !ok || strings.Contains(before, "/") {
-			return ForgeRepo{}, errors.New("URL is a local path")
-		}
-		host, path = dropUser(before), p
-	}
-
 	switch {
 	case strings.EqualFold(host, githubHost):
 		return parseGitHubPath(path)
@@ -145,7 +156,7 @@ func parseGitHubPath(p string) (ForgeRepo, error) {
 	if !ok || strings.Contains(repo, "/") {
 		return ForgeRepo{}, errors.New("GitHub path is not owner/repo")
 	}
-	if !validOwner(owner) || !validRepo(repo) {
+	if !rules.ValidOwner(owner) || !rules.ValidRepo(repo) {
 		return ForgeRepo{}, errors.New("GitHub path breaks the name rules")
 	}
 	return ForgeRepo{Forge: GitHub, Path: owner + "/" + repo}, nil
@@ -174,38 +185,27 @@ func nameByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.'
 }
 
-// The GitHub name rules below are the same as in internal/ghproxy/rules,
-// see the path rules in docs/spec/github-proxy.md. They are copied, so that
-// package stays free of this one and the other way round.
-
-// validName reports whether s is a plausible GitHub owner or repo name.
-// Names made only of dots or starting with ".." are refused. A single
-// leading dot is fine, repos like ".github" exist.
-func validName(s string) bool {
-	if s == "" || strings.HasPrefix(s, "..") || strings.Trim(s, ".") == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if !nameByte(s[i]) {
-			return false
+// HintHosts returns the hosts of the remote URLs that could be a GitLab host
+// but are not covered: URLs in a form of ParseURL with a host other than
+// github.com. The hosts are lowercase, sorted, each once, with no user, no
+// password and no port. They are raw, see EscapeURL. Local paths and other
+// schemes give none.
+func HintHosts(remotes []Remote) []string {
+	seen := map[string]bool{}
+	var hosts []string
+	for _, r := range remotes {
+		for _, u := range r.URLs {
+			host, _, _, err := splitURL(u)
+			if err != nil || host == "" || strings.EqualFold(host, githubHost) {
+				continue
+			}
+			host = strings.ToLower(host)
+			if !seen[host] {
+				seen[host] = true
+				hosts = append(hosts, host)
+			}
 		}
 	}
-	return true
-}
-
-// validOwner applies the name rules to an owner. GitHub owner names never
-// contain a dot.
-func validOwner(s string) bool {
-	return validName(s) && !strings.Contains(s, ".")
-}
-
-// validRepo applies the name rules to a repo name, after the ".git" suffix
-// is gone. GitHub resolves "secret.git", "secret." and the like to
-// "secret". Wikis are not supported.
-func validRepo(s string) bool {
-	if !validName(s) {
-		return false
-	}
-	l := strings.ToLower(s)
-	return !strings.HasSuffix(l, ".git") && !strings.HasSuffix(l, ".wiki") && !strings.HasSuffix(l, ".")
+	sort.Strings(hosts)
+	return hosts
 }

@@ -187,3 +187,32 @@ func TestForgeRepoKey(t *testing.T) {
 		t.Errorf("keys %s %s %s", a.Key(), b.Key(), c.Key())
 	}
 }
+
+func TestHintHosts(t *testing.T) {
+	rm := func(urls ...string) Remote { return Remote{Name: "r", URLs: urls} }
+	for name, tc := range map[string]struct {
+		in   []Remote
+		want []string
+	}{
+		"none":         {nil, nil},
+		"github only":  {[]Remote{rm("https://github.com/me/app", "git@GitHub.com:me/app.git")}, nil},
+		"local":        {[]Remote{rm("/srv/app.git", "../app", "file:///srv/app.git")}, nil},
+		"http and git": {[]Remote{rm("http://git.example.test/g/p", "git://git.example.test/g/p")}, nil},
+		"one host": {[]Remote{rm("https://me:secret@Git.Example.test:8443/g/p.git", "git@git.example.test:g/p.git", "ssh://git@git.example.test:2222/g/p")},
+			[]string{"git.example.test"}},
+		"sorted": {[]Remote{rm("https://zeta.example.test/g/p"), rm("https://alpha.example.test/g/p")}, []string{"alpha.example.test", "zeta.example.test"}},
+		"mixed":  {[]Remote{rm("https://github.com/me/app", "https://git.example.test/g/p")}, []string{"git.example.test"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := HintHosts(tc.in)
+			if len(got) != len(tc.want) {
+				t.Fatalf("HintHosts = %q, want %q", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Errorf("HintHosts = %q, want %q", got, tc.want)
+				}
+			}
+		})
+	}
+}

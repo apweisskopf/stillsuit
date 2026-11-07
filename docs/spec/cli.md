@@ -160,7 +160,7 @@ The meaning of the rules is in [gitlab.md](gitlab.md#rules).
 - The keys of this section compare exactly, with case, so `Origin` or `GitHub` is an unknown key. Other sections match keys without case.
 - Every missing part means `read`: a missing level, a missing forge object or a missing section. So an empty config gives read access to the current repo on GitHub.
 - A GitHub default grant of `read` or `write` also opens the reads that are not tied to a repo, GraphQL queries and search included. So an empty config started in a dir with a GitHub remote can read every repo your token can read, file contents included. Set both GitHub levels to `no` to keep a session without GitHub access. See [current-repo.md](current-repo.md#accepted-risks).
-- The `gitlab` levels have no effect without a `gitlab` section.
+- The `gitlab` levels grant nothing without a `gitlab` section. Both at `no` turn off the GitLab hint.
 - Explicit rules win over these levels.
 
 The meaning is in [current-repo.md](current-repo.md).
@@ -231,7 +231,7 @@ stillsuit refuses to run as root (uid 0) and exits with code 1. The container us
 
 ## Preflight
 
-Before any side effect or slow step, stillsuit checks the host. It prints one line per problem and exits 1:
+Before any side effect or slow step, stillsuit checks the host. It prints one line per problem and exits 1. The pin check runs first. A pin error ends the start alone, before the other checks:
 
 - podman is missing or not usable (for example the podman machine is stopped)
 - `gh` is missing or not logged in to github.com

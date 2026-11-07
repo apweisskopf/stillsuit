@@ -69,7 +69,7 @@ func TestSSHStepsOrderAndCleanup(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	want := []string{
-		"open log", "preflight", "container sweep", "sweep", "session", "record",
+		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
 		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control",
 		"run", "stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
 	}

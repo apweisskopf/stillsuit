@@ -65,6 +65,15 @@ func validRepo(s string) bool {
 	return !strings.HasSuffix(l, ".git") && !strings.HasSuffix(l, ".wiki") && !strings.HasSuffix(l, ".")
 }
 
+// ValidOwner reports whether s is a valid GitHub owner name by the name
+// rules above. internal/currentrepo uses it for remote URLs, so both
+// places apply the same rules.
+func ValidOwner(s string) bool { return validOwner(s) }
+
+// ValidRepo reports whether s is a valid GitHub repo name by the name
+// rules above, after any ".git" suffix is gone.
+func ValidRepo(s string) bool { return validRepo(s) }
+
 // validRepoName checks "owner/repo" as returned by a node lookup.
 func validRepoName(s string) bool {
 	owner, repo, ok := splitRepo(s)

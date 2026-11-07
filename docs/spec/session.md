@@ -9,8 +9,8 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 1. Refuse to run as root.
 2. Check the project dir and the added dirs, see [cli.md](cli.md).
 3. Open the session log.
-4. Preflight, see [cli.md](cli.md). Read the remotes of the current repo and compare them with `pins.json`, see [current-repo.md](current-repo.md#pins). Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
-5. On the first start in the dir, write its entry to `pins.json` and print the pinned remotes. Print the GitHub default grants. See [current-repo.md](current-repo.md#output).
+4. Preflight, see [cli.md](cli.md). Read the remotes of the current repo and compare them with `pins.json`, see [current-repo.md](current-repo.md#pins). This check runs first, and a pin error ends the start alone, before the other preflight checks. Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
+5. On the first start in the dir, write its entry to `pins.json` and print the pinned remotes. Print the GitHub default grants and, without a `gitlab` section, the GitLab hint. See [current-repo.md](current-repo.md#output).
 6. Remove containers and session dirs left by crashed runs (sweep, below).
 7. Create the session dir and write the session record `session.json`, see [control.md](control.md#session-record). Check that the project, added dir and home paths can be mounted.
 8. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). The GitLab default grants are printed after the project list. Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).

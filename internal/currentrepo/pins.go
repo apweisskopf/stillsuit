@@ -71,8 +71,8 @@ type pinsDoc struct {
 
 // Start is the result of Check.
 type Start struct {
-	// Read is false when every level is "no". Then git did not run and the
-	// pins file was not read.
+	// Read is false when no level can grant anything. Then the pins file was
+	// not read. Git runs only when HintLevel is true.
 	Read bool
 	// Repo is what git reported. It is zero when git did not run or failed.
 	// Grants takes Repo.Remotes.
@@ -97,6 +97,13 @@ func AnyLevel(cfg config.Config) bool {
 	return can(cfg.CurrentRepo.GitHub) || (cfg.GitLab != nil && can(cfg.CurrentRepo.GitLab))
 }
 
+// HintLevel tells whether the GitLab hint can show: there is no gitlab
+// section and a GitLab level is not "no".
+func HintLevel(cfg config.Config) bool {
+	l := cfg.CurrentRepo.GitLab
+	return cfg.GitLab == nil && (Level(l, originRemote) != config.LevelNo || Level(l, "") != config.LevelNo)
+}
+
 // Check reads the remotes of dir with the host git and compares them with
 // the entry of dir in the pins file. dir is the current dir with symlinks
 // resolved. It is also the key of the entry.
@@ -108,6 +115,13 @@ func AnyLevel(cfg config.Config) bool {
 func (p Pins) Check(ctx context.Context, dir string, cfg config.Config) (*Start, error) {
 	s := &Start{pins: p, key: dir, cfg: cfg}
 	if !AnyLevel(cfg) {
+		// No default grant, so no pins and no warning. The remotes are read
+		// for the hint only. An error gives no hint.
+		if HintLevel(cfg) {
+			if repo, err := pinsReadRepo(ctx, dir); err == nil {
+				s.Repo = repo
+			}
+		}
 		return s, nil
 	}
 	if !filepath.IsAbs(dir) {

@@ -276,8 +276,71 @@ true
 		}
 	})
 
+	// The project dir is a git repo with a remote for the fake repo and the
+	// config has no github section. The default grant gives read.
+	t.Run("current repo read", func(t *testing.T) {
+		fake := fakegithub.New(t)
+		h.projRemotes = map[string]string{"origin": fakegithub.RepoURL}
+		defer func() { h.projRemotes = nil }()
+		out, logData, _ := h.run(t, fake, rules.Config{}, currentRepoScript)
+		for _, want := range []string{"LSREMOTE_OK", fake.Head + "\tHEAD", "denied by GitHub proxy", "needs permission write", "the default for remote origin", "push_exit=128"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q", want)
+			}
+		}
+		if strings.Contains(out, "push_exit=0") || fake.Ref(t, "refs/heads/t") != "" {
+			t.Error("the push worked with a read default")
+		}
+		if !strings.Contains(h.stderr, "stillsuit: default github read for "+fakegithub.Repo+" (remote origin)") {
+			t.Errorf("stderr lacks the default line:\n%s", tail(h.stderr))
+		}
+		for _, want := range []string{"stillsuit: pinned the remotes of ", "stillsuit:   origin " + fakegithub.RepoURL} {
+			if !strings.Contains(h.stderr, want) {
+				t.Errorf("stderr lacks the pin line %q:\n%s", want, tail(h.stderr))
+			}
+		}
+		if !strings.Contains(logData, "cfg=default") {
+			t.Error("log lacks cfg=default")
+		}
+	})
+
+	// Same, with the origin level set to write.
+	t.Run("current repo write", func(t *testing.T) {
+		fake := fakegithub.NewWrite(t)
+		h.projRemotes = map[string]string{"origin": fakegithub.RepoURL}
+		h.currentRepo = config.CurrentRepo{
+			GitHub: config.ForgeLevels{Origin: config.PermWrite, OtherRemotes: config.PermRead},
+			GitLab: config.DefaultCurrentRepo().GitLab,
+		}
+		defer func() { h.projRemotes, h.currentRepo = nil, config.CurrentRepo{} }()
+		out, _, _ := h.run(t, fake, rules.Config{}, currentRepoScript)
+		for _, want := range []string{"LSREMOTE_OK", "push_exit=0"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q", want)
+			}
+		}
+		_, pushed, _ := strings.Cut(out, "pushed=")
+		pushed, _, _ = strings.Cut(pushed, "\n")
+		if got := fake.Ref(t, "refs/heads/t"); got == "" || got != pushed {
+			t.Errorf("pushed branch in the fake repo = %q, want %q", got, pushed)
+		}
+		if !strings.Contains(h.stderr, "stillsuit: default github write for "+fakegithub.Repo+" (remote origin)") {
+			t.Errorf("stderr lacks the default line:\n%s", tail(h.stderr))
+		}
+	})
+
 	t.Run("ssh", func(t *testing.T) { testSSHSession(t, h) })
 }
+
+// currentRepoScript reads and pushes to the fake repo.
+const currentRepoScript = `
+git ls-remote ` + fakegithub.RepoURL + ` HEAD && echo LSREMOTE_OK
+mkdir -p "$HOME/pushtest" && cd "$HOME/pushtest" && git init -q . &&
+  git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m t &&
+  echo "pushed=$(git rev-parse HEAD)" &&
+  git push ` + fakegithub.RepoURL + ` HEAD:refs/heads/t 2>&1
+echo "push_exit=$?"
+`
 
 const fakeClaudeToken = "sk-ant-oat01-fake-token-for-the-app-test"
 
@@ -301,6 +364,11 @@ type sessionHarness struct {
 	// of the preflight.
 	sshHosts []config.SSHHost
 	ssh      sshSetup
+	// projRemotes, if set, make the project dir of the next run a git repo
+	// with these remotes. currentRepo are the default grant levels of the
+	// run.
+	projRemotes map[string]string
+	currentRepo config.CurrentRepo
 	// editSpec, if set, changes the container spec of the next run.
 	editSpec func(*container.Spec)
 	// wantCode is the exit code the next run must have. A run with a
@@ -360,6 +428,9 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	resolved, err := filepath.EvalSymlinks(proj)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if h.projRemotes != nil {
+		makeGitRepo(t, resolved, h.projRemotes)
 	}
 	// Prepare creates the transcript dir for the project in the real
 	// ~/.claude. Remove it again.
@@ -433,6 +504,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		SSHHosts:    h.sshHosts,
 		ProxyCAFile: h.proxyCAFile,
 		GitHubRules: rc,
+		CurrentRepo: h.currentRepo,
 		ClaudeArgs:  []string{script},
 		Stdin:       strings.NewReader(""),
 		Stdout:      &stdout,
@@ -504,6 +576,26 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	fake.Verify(t, string(logData))
 	os.Remove(logPath)
 	return out, string(logData), proj
+}
+
+// makeGitRepo makes dir a git repo with the remotes. The git config of the
+// developer stays out through GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM.
+// HOME stays, podman needs it. The real repo check of the run reads the
+// same env.
+func makeGitRepo(t *testing.T, dir string, remotes map[string]string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	cmds := [][]string{{"init", "-q"}}
+	for name, u := range remotes {
+		cmds = append(cmds, []string{"remote", "add", name, u})
+	}
+	for _, args := range cmds {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
 }
 
 func tail(s string) string {

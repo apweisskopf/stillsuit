@@ -25,7 +25,7 @@ The `current_repo` key of the config file sets the levels, see [cli.md](cli.md#t
 - The use case: write to your own fork, but never touch upstream.
 - Each level is `no`, `read` or `write`, lowercase. `read` and `write` are the permission sets of the forge, see [github-proxy.md](github-proxy.md#access-rules) and [gitlab.md](gitlab.md#rules). `no` grants nothing.
 - A missing key, a missing forge object or a missing `current_repo` means `read`.
-- The GitLab levels need a `gitlab` section. Without it, GitLab support is off and the GitLab levels have no effect.
+- The GitLab levels need a `gitlab` section. Without it, GitLab support is off and the GitLab levels grant nothing. Both at `no` only turn off the hint, see [Output](#output).
 - The levels are fixed at start, like the rest of the config. A remote changed during the session changes nothing until the next start.
 
 ## The repo
@@ -35,8 +35,8 @@ stillsuit asks the host `git` about the current dir at start, before the slow st
 - The current dir counts only when it is the top level of a git work tree. A subdir of a repo gets no default grant. The container sees only the current dir, so git in the container cannot use a repo above it anyway. Walking up could also find an unrelated repo, for example one in a parent of the project.
 - A linked worktree counts. Its top level is the worktree dir, and its remotes come from the shared repo config.
 - A dir that is not in a git repo gets no default grant. Nothing is printed.
-- `git` missing on the host: no default grant. One stderr line says so. The start goes on.
-- Any other git error, for example a repo that git refuses because of its owner: no default grant. One stderr line holds the git error. The start goes on.
+- `git` missing on the host: no default grant. One stderr line says so. The start goes on. Exception: when no level can grant anything and remotes are read only for the GitLab hint, a git error prints nothing.
+- Any other git error, for example a repo that git refuses because of its owner: no default grant. One stderr line holds the git error. The start goes on. Exception: when no level can grant anything and remotes are read only for the GitLab hint, a git error prints nothing.
 
 How git runs:
 
@@ -134,7 +134,7 @@ The pins file records the remotes of each dir at its first start. Later starts c
 - `remotes` holds every remote of the repo with all its fetch and push URLs, on any host. The remote name is stored as git has it.
 - The user part and password are removed from every URL before it is stored or printed. This holds for all forms: `https://me:secret@github.com/me/app.git` becomes `https://github.com/me/app.git`, `git@github.com:up/app.git` becomes `github.com:up/app.git`.
 - `pinned_at` is the UTC time of the write. It is for the reader only.
-- JSON cannot hold bytes that are not valid UTF-8. When the dir path, a remote name or a remote URL is not valid UTF-8, the start fails with exit code 1 before the pins file is read. The message names the bad value, escaped. It says to rename the dir or remote or to fix the URL, or to start from another dir. Nothing is written. When no level can grant anything, nothing is read and nothing fails.
+- JSON cannot hold bytes that are not valid UTF-8. When the dir path, a remote name or a remote URL is not valid UTF-8, the start fails with exit code 1 before the pins file is read. The message names the bad value, escaped. It says to rename the dir or remote or to fix the URL, or to start from another dir. Nothing is written. When no level can grant anything, the pins file is not read and nothing fails.
 
 ### First start
 
@@ -142,7 +142,7 @@ The first start in a dir is a start with no entry for that dir.
 
 - stillsuit adds an entry for the dir with its current remotes.
 - It also adds an entry when the dir is not a git repo, is not the top level of a work tree or has no remotes. Not the top level means a subdir of a repo, a bare repo or a dir inside `.git`. `remotes` is then empty. So a remote that the agent adds later is caught at the next start. The cost is one hand delete after the developer runs `git init` and a first `git remote add`.
-- When no level can grant anything, stillsuit reads no remotes and writes no entry. That is when all levels are `no`, counting the GitLab levels as `no` without a `gitlab` section.
+- When no level can grant anything, stillsuit reads no pins and writes no entry. That is when all levels are `no`, counting the GitLab levels as `no` without a `gitlab` section. Git still runs for the hint when there is no `gitlab` section and a GitLab level is not `no`. See [Output](#output).
 - When git is missing or fails, no entry is written.
 - stillsuit prints the pinned remotes, see [Output](#output).
 
@@ -211,6 +211,12 @@ Deleting the whole file is not the same. It trusts the current remotes of every 
 - The GitLab lines come after the project list of the mint, see [gitlab.md](gitlab.md#mint): `stillsuit: default gitlab read for g/p (remote origin)`. A project that is not in the project list gets only the warning of [gitlab.md](gitlab.md#failures), no default line.
 - No line for a repo that a config rule matches at start. The rule decides.
 - No line for a level of `no`.
+- Without a `gitlab` section, one hint line per remote host, in the same place as the GitHub lines: `stillsuit: GitLab support is off, so remote host git.example.com gets no access. Set gitlab.host in the config to turn it on.` Nothing is granted. The rules:
+  - Only hosts of URLs in the forms of [Remotes](#remotes) count, with a host other than `github.com`. Local paths, other schemes and URLs with no host give no hint.
+  - The host is lowercase, with no user, password or port. It is escaped like a URL. Two remotes or URLs on one host give one line.
+  - No hint when both GitLab levels are `no`.
+  - The hint also shows when both GitHub levels are `no`. The start then reads the remotes for the hint only. There is no default grant, so the pins file is neither read nor written, see [Pins](#pins).
+  - No hint when git is missing or fails, and none for a dir that is not the top level of a repo.
 - The first start prints the pinned remotes. One line names the file, then one line per remote URL, ignored remotes included. A dir with no remotes gets `stillsuit: pinned /work/app with no remotes in ~/.config/stillsuit/pins.json`.
 - The session log gets the same lines, plus one line per remote that was ignored, with the reason.
 

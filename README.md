@@ -180,6 +180,7 @@ When the current dir is the top level of a git repo, the session gets access to 
 
 - `origin` sets the level for the `origin` remote, `other_remotes` for all other remotes. Each level is `no`, `read` or `write`.
 - Every missing level is `read`, so an empty config gives read access to the current repo.
+- The GitLab default needs `gitlab.host` in the config. Without it, GitLab support is off and the start prints a hint for each remote host other than github.com.
 - A rule that matches the repo wins over the default. That includes rules added with `stillsuit add github`. Removing rules never removes the default.
 - On GitHub a default grant also opens GraphQL queries and search, which can read every repo your token can read. Set both GitHub levels to `no` for a session without GitHub access.
 - The first start in a dir pins its remotes in `~/.config/stillsuit/pins.json`. A later start fails if a remote changed. Delete the entry of the dir to accept the change.

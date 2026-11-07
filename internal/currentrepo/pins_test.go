@@ -219,11 +219,10 @@ func TestPinsEmptyEntry(t *testing.T) {
 }
 
 // With every level "no", git does not run and the pins file is neither
-// read nor written. The GitLab levels count as "no" without a gitlab
-// section.
+// read nor written. The test sets the GitLab levels to "no" explicitly.
 func TestPinsAllLevelsNo(t *testing.T) {
 	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
-	cfg := config.Config{CurrentRepo: config.CurrentRepo{GitHub: no, GitLab: config.ForgeLevels{Origin: config.PermWrite}}}
+	cfg := config.Config{CurrentRepo: config.CurrentRepo{GitHub: no, GitLab: no}}
 	if AnyLevel(cfg) {
 		t.Fatal("AnyLevel without gitlab section")
 	}
@@ -255,6 +254,35 @@ func TestPinsAllLevelsNo(t *testing.T) {
 		if !AnyLevel(c) {
 			t.Errorf("AnyLevel(%+v) = false", c.CurrentRepo)
 		}
+	}
+}
+
+// With both GitHub levels "no", no gitlab section and a GitLab level that is
+// not "no", git runs for the hint. The pins file is neither read nor
+// written, and a git error gives no warning.
+func TestPinsHintOnlyReadsRemotesButNoPins(t *testing.T) {
+	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
+	cfg := config.Config{CurrentRepo: config.CurrentRepo{GitHub: no, GitLab: config.ForgeLevels{Origin: config.PermWrite}}}
+	if AnyLevel(cfg) || !HintLevel(cfg) {
+		t.Fatalf("AnyLevel = %v, HintLevel = %v", AnyLevel(cfg), HintLevel(cfg))
+	}
+	p, _ := testPins(t)
+	writeFile(t, p, "not json")
+	remotes := []Remote{{Name: "origin", URLs: []string{"https://git.example.test/g/p"}}}
+	fakeRead(t, topLevel(remotes...), nil)
+	s := check(t, p, cfg)
+	if s.Read || s.FirstStart() || s.GitErr != nil || !reflect.DeepEqual(s.Repo.Remotes, remotes) {
+		t.Errorf("start = %+v", s)
+	}
+	if lines, err := s.Write(); lines != nil || err != nil {
+		t.Errorf("Write = %v, %v", lines, err)
+	}
+	if got := readFile(t, p); got != "not json" {
+		t.Errorf("file = %q", got)
+	}
+	fakeRead(t, Repo{}, ErrGitMissing)
+	if s := check(t, p, cfg); s.GitErr != nil || len(s.Repo.Remotes) != 0 {
+		t.Errorf("start = %+v", s)
 	}
 }
 

@@ -1,8 +1,9 @@
 // Package app wires the packages into one session. It owns the start
 // and stop order.
 //
-// Start: project dir and added dir guard, log, preflight with the GitLab
-// host token, container sweep, dir sweep, session and session record,
+// Start: project dir and added dir guard, log, pin check of the current
+// repo, preflight with the GitLab host token, pin write and default
+// grant lines, container sweep, dir sweep, session and session record,
 // GitHub token, GitLab cleanup, mint and token file, Claude token, CA,
 // image, AWS credentials, Claude dir, GitHub proxy, SSH dir and SSH agent
 // filter, control channel, NFS check, container. The cheap checks come
@@ -73,6 +74,9 @@ type Options struct {
 	// GitHubRules are the access rules for the GitHub proxy, from
 	// ghproxy.RulesFromConfig. The zero value denies all GitHub access.
 	GitHubRules rules.Config
+	// CurrentRepo holds the default grant levels for the repo in the
+	// current dir. The zero value counts as read for every level.
+	CurrentRepo config.CurrentRepo
 	// GitLab is the gitlab section of the config. Nil turns GitLab
 	// support off: no glab call, no GitLab step, no mount.
 	GitLab *config.GitLab
@@ -128,6 +132,9 @@ type gitlabToken interface {
 type steps struct {
 	geteuid func() int
 	openLog func(home string) (io.WriteCloser, string, error)
+	// repoCheck reads the remotes of the current dir and compares them with
+	// the pins file. An error ends the start.
+	repoCheck func(ctx context.Context, o Options) (repoResult, error)
 	// preflight returns the SSH setup and the GitLab host token.
 	preflight       func(ctx context.Context, o Options, writable []string) (sshSetup, string, error)
 	sweepContainers func(home string) ([]string, error)
@@ -169,6 +176,7 @@ func realSteps() steps {
 	return steps{
 		geteuid:         os.Geteuid,
 		openLog:         openLog,
+		repoCheck:       realRepoCheck,
 		preflight:       realPreflight,
 		sweepContainers: sweepContainers,
 		sweep:           session.Sweep,
@@ -388,6 +396,13 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		writable = append(writable, d.Path)
 	}
 	writable = append(writable, claudedir.ProjectDir(home, o.ProjectDir))
+	// The remotes of the current dir are read once, here. The default
+	// grants come from this read. The check has no side effect apart from
+	// a mode fix, so a changed remote ends the start before any other step.
+	repo, err := st.repoCheck(startCtx, o)
+	if err != nil {
+		return fail(err)
+	}
 	ssh, gitlabHostToken, err := st.preflight(startCtx, o, writable)
 	if err != nil {
 		return fail(err)
@@ -402,6 +417,32 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		if proxyCA, err = image.LoadProxyCA(o.ProxyCAFile); err != nil {
 			return fail(err)
 		}
+	}
+
+	// The first start in the dir writes its pin. The second of two first
+	// starts compares here and can fail.
+	defaults := buildDefaults(repo.remotes, o)
+	if repo.gitErr != nil {
+		w := fmt.Sprintf("current repo: %v, no default grant", repo.gitErr)
+		fmt.Fprintf(o.Stderr, "stillsuit: warning: %s\n", w)
+		fmt.Fprintf(log, "warning: %s\n", w)
+	}
+	if repo.write != nil {
+		lines, err := repo.write()
+		if err != nil {
+			return fail(err)
+		}
+		for _, l := range lines {
+			fmt.Fprintln(o.Stderr, l)
+			fmt.Fprintln(log, strings.TrimPrefix(l, "stillsuit: "))
+		}
+	}
+	for _, l := range defaults.ignored {
+		fmt.Fprintln(log, l)
+	}
+	for _, l := range defaults.lines {
+		fmt.Fprintf(o.Stderr, "stillsuit: %s\n", l)
+		fmt.Fprintln(log, l)
 	}
 
 	// Containers first, while the lock of the session dir is still there as
@@ -467,6 +508,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if o.GitLab != nil {
 		tok, err := st.gitlabStart(startCtx, gitlab.Config{
 			GitLab:      o.GitLab,
+			Defaults:    defaults.gitlab,
 			HostToken:   gitlabHostToken,
 			SessionID:   filepath.Base(s.Dir),
 			Home:        home,
@@ -525,12 +567,15 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("claude dir: %w", err))
 	}
 
-	// The proxy outlives startCtx. It stops through Close.
+	// The proxy outlives startCtx. It stops through Close. The default
+	// grants join the rules here, see the live rules of ghproxy.
+	proxyRules := o.GitHubRules
+	proxyRules.Defaults = defaults.github
 	px, err := st.startProxy(context.Background(), ghproxy.Config{
 		CA:          authority,
 		Token:       ghTok,
 		Log:         s.Log,
-		Rules:       o.GitHubRules,
+		Rules:       proxyRules,
 		ExtraCAFile: o.ProxyCAFile,
 	})
 	if err != nil {
