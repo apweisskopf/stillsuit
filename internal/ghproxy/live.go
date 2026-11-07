@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,7 +76,9 @@ type ListRule struct {
 }
 
 // ruleSet is one state of the session rules. It never changes once it is
-// stored, so a request can keep it for its whole run.
+// stored, so a request can keep it for its whole run. cfg.Defaults holds
+// the default grants of the current repo. They are fixed at start, and
+// every change carries them over.
 type ruleSet struct {
 	cfg rules.Config
 	// src holds the source of each rule, same length as cfg.Rules.
@@ -90,7 +93,7 @@ type liveRules struct {
 }
 
 func newLiveRules(start rules.Config) *liveRules {
-	rs := &ruleSet{cfg: rules.Config{HasSection: start.HasSection}}
+	rs := &ruleSet{cfg: rules.Config{HasSection: start.HasSection, Defaults: slices.Clone(start.Defaults)}}
 	for _, r := range start.Rules {
 		rs.cfg.Rules = append(rs.cfg.Rules, r)
 		rs.src = append(rs.src, SourceConfig)
@@ -149,7 +152,7 @@ func (k *githubKind) Add(ctx context.Context, raw json.RawMessage) (json.RawMess
 	defer l.mu.Unlock()
 	old := l.load()
 	nr := rules.Rule{Match: a.Match, Permission: rules.Permission(a.Permissions)}
-	next := &ruleSet{cfg: rules.Config{HasSection: true}}
+	next := &ruleSet{cfg: rules.Config{HasSection: true, Defaults: old.cfg.Defaults}}
 	var res AddResult
 	res.Started = !old.cfg.HasSection
 	if !a.Last {
@@ -216,7 +219,7 @@ func (k *githubKind) Remove(ctx context.Context, raw json.RawMessage) (json.RawM
 			return nil, control.UsageError("the session has no github rule %s", m)
 		}
 	}
-	next := &ruleSet{cfg: rules.Config{HasSection: true}}
+	next := &ruleSet{cfg: rules.Config{HasSection: true, Defaults: old.cfg.Defaults}}
 	var res RemoveResult
 	for i, r := range old.cfg.Rules {
 		if taken(r) {

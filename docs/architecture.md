@@ -41,7 +41,8 @@ git / gh
  <---- TLS (stillsuit CA) ---->
  GET /owner/repo/info/refs --> check the rules: host,
                                method, path, query, body,
-                               then the repo rule and
+                               then the repo rule or
+                               the default grant and
                                its permission
                                  deny:  403 to the container
                                  allow: drop client auth,
@@ -57,11 +58,11 @@ git / gh
 
 ### A write
 
-Writes take the same path. They need a repo rule with `write`.
+Writes take the same path. They need a repo rule with `write`, or the default grant `write` when no rule matches the repo.
 
 - git push: the proxy reads the ref commands at the start of the receive-pack body. It refuses ref deletes, moved tags and refs outside branches and tags, then streams the pack. A force push of a branch cannot be detected and passes.
 - Release: `gh release create` creates the release on `api.github.com` and uploads assets to `uploads.github.com`.
-- GraphQL mutation: the body names a node id, not a repo. The proxy asks GitHub which repo the node belongs to, then checks the rule for that repo. It caches the answer only for Repository and PullRequest ids.
+- GraphQL mutation: the body names a node id, not a repo. The proxy asks GitHub which repo the node belongs to, then checks the rule or the default grant for that repo. It caches the answer only for Repository and PullRequest ids.
 
 See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
@@ -284,6 +285,7 @@ Import rules:
 - `internal/app` owns the start and stop order. `cmd/stillsuit` only calls it.
 - `internal/ghproxy` may import `internal/ca`, `internal/proxyenv` and `internal/control`. It implements the `github` kind of the control channel.
 - `internal/ghproxy` imports `internal/config` for the rule list and its checks, and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
+- The default grants reach `internal/ghproxy/rules` in its own `rules.Config`, as a plain list of repo, level and escaped remote name. `internal/ghproxy` passes them through and keeps them when the rules change during the session. Neither imports `internal/currentrepo`.
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation it returns "needs lookup" with the node id and type. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the tests import `internal/config` for the test helper `HostProxyCA`.

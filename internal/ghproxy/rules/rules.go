@@ -61,12 +61,27 @@ type Rule struct {
 	Permission Permission
 }
 
-// Config is the github section of the config.
+// DefaultGrant is the level of one repo behind a remote of the current
+// dir. It applies only when no rule matches the repo.
+type DefaultGrant struct {
+	// Repo is "owner/repo". It is compared without case.
+	Repo string
+	// Permission is PermRead or PermWrite. Any other value, for example
+	// "no", grants nothing, and the repo counts as one with no default.
+	Permission Permission
+	// Remote is the remote name for deny texts, already escaped.
+	Remote string
+}
+
+// Config is the github section of the config plus the default grants.
 type Config struct {
 	// HasSection is false when the config has no github section.
 	HasSection bool
 	// Rules are checked in order, the first match wins.
 	Rules []Rule
+	// Defaults are checked after the rules. They hold one entry per
+	// repo. Should a repo appear twice, the first entry decides.
+	Defaults []DefaultGrant
 }
 
 // Request is what the proxy knows about one request.
@@ -119,6 +134,8 @@ type Decision struct {
 	// Cfg is the number of the matching config rule, counted from 1.
 	// It is 0 when no rule matched or none was looked at.
 	Cfg int
+	// Default is true when the default grant decided. Cfg is then 0.
+	Default bool
 	// Need is the missing permission when that caused the deny.
 	Need Permission
 	// Pending is Done for a final decision.
@@ -147,7 +164,7 @@ type target struct {
 //  2. never allowed
 //  3. the table lookup
 //  4. the node lookup of a GraphQL mutation
-//  5. the config rule
+//  5. the config rule, then the default grant
 //  6. the permission
 //  7. the body checks of a push
 func Decide(req Request, cfg Config) Decision {
@@ -175,7 +192,7 @@ func Decide(req Request, cfg Config) Decision {
 func decideTarget(req Request, cfg Config, t target) Decision {
 	// 4. node lookup
 	if t.mut != nil {
-		if !cfg.anyGrants(PermWrite) {
+		if !cfg.anyGrants(PermWrite) && !cfg.anyDefaultGrants(PermWrite) {
 			d := denyText(t.rule, t.what+" needs permission write, no rule grants write")
 			d.Need = PermWrite
 			return d
@@ -190,51 +207,66 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 		t.repo = repo
 	}
 
-	// 5. config rule
+	// 5. config rule, then the default grant
 	if t.repo == "" {
 		// Only reads can be repo-less.
 		if t.need != PermRead {
 			return denyNoRule(t.rule, t.what, "")
 		}
+		if (cfg.HasSection && len(cfg.Rules) > 0) || cfg.anyDefaultGrants(PermRead) {
+			return Decision{Allow: true, Rule: t.rule}
+		}
 		if !cfg.HasSection {
 			return denyText(t.rule, t.what+", no github section in the config")
 		}
-		if len(cfg.Rules) == 0 {
-			return denyText(t.rule, t.what+", no github rule matches")
-		}
-		return Decision{Allow: true, Rule: t.rule}
+		return denyText(t.rule, t.what+", no github rule matches")
 	}
-	if !cfg.HasSection {
-		d := denyText(t.rule, t.what+", no github section in the config")
+	// grant is the permission that decides, by is its name in deny texts.
+	var grant Permission
+	var by string
+	n, rule, ok := 0, Rule{}, false
+	if cfg.HasSection {
+		n, rule, ok = cfg.find(t.repo)
+	}
+	def, hasDef := DefaultGrant{}, false
+	if ok {
+		grant = rule.Permission
+		by = "rule " + strconv.Itoa(n) + " (" + sanitize(rule.Match) + ")"
+	} else if def, hasDef = cfg.findDefault(t.repo); hasDef {
+		grant = def.Permission
+		by = "the default for remote " + toPrintable(def.Remote)
+	} else {
+		text := t.what + ", no github rule matches " + t.repo
+		if !cfg.HasSection {
+			text = t.what + ", no github section in the config"
+		}
+		d := denyText(t.rule, text)
 		d.Repo = t.repo
 		return d
 	}
-	n, rule, ok := cfg.find(t.repo)
-	if !ok {
-		d := denyText(t.rule, t.what+", no github rule matches "+t.repo)
-		d.Repo = t.repo
+	mark := func(d Decision) Decision {
+		d.Repo, d.Cfg, d.Default = t.repo, n, hasDef
 		return d
 	}
 
 	// 6. permission
-	if !rule.Permission.grants(t.need) {
-		d := denyText(t.rule, t.what+" needs permission "+string(t.need)+", rule "+
-			strconv.Itoa(n)+" ("+sanitize(rule.Match)+") grants "+sanitize(string(rule.Permission)))
-		d.Repo, d.Cfg, d.Need = t.repo, n, t.need
-		return d
+	if !grant.grants(t.need) {
+		d := denyText(t.rule, t.what+" needs permission "+string(t.need)+", "+by+
+			" grants "+sanitize(string(grant)))
+		d.Need = t.need
+		return mark(d)
 	}
 
 	// 7. push body
 	if t.push {
 		if req.Push == nil {
-			return Decision{Rule: t.rule, Repo: t.repo, Cfg: n, Pending: NeedPush}
+			return mark(Decision{Rule: t.rule, Pending: NeedPush})
 		}
 		if d := checkPush(req.Push, t); d != nil {
-			d.Repo, d.Cfg = t.repo, n
-			return *d
+			return mark(*d)
 		}
 	}
-	return Decision{Allow: true, Rule: t.rule, Repo: t.repo, Cfg: n}
+	return mark(Decision{Allow: true, Rule: t.rule})
 }
 
 // githubHost lowercases the host and strips an optional ":443". It
@@ -287,6 +319,12 @@ func sanitize(s string) string {
 	if len(s) > 200 {
 		s = s[:200]
 	}
+	return toPrintable(s)
+}
+
+// toPrintable replaces every byte outside printable ASCII with "?". It
+// does not cut, so an escaped remote name stays whole.
+func toPrintable(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] > 0x7e {

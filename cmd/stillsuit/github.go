@@ -108,7 +108,7 @@ func (githubCmd) Done(w io.Writer, op string, result json.RawMessage) error {
 		}
 		fmt.Fprintf(w, "Added github %s %s rule=%d\n", r.Rule.Match, r.Rule.Permissions, r.Number)
 		if r.Started {
-			fmt.Fprintln(w, "This rule started the list and opened the account-level reads")
+			fmt.Fprintln(w, "This rule started the list. The account-level reads are open")
 		}
 		for _, old := range r.Replaced {
 			fmt.Fprintf(w, "It replaces %s %s (%s)\n", old.Match, old.Permissions, old.Source)
@@ -122,7 +122,7 @@ func (githubCmd) Done(w io.Writer, op string, result json.RawMessage) error {
 			fmt.Fprintf(w, "Removed github %s %s source=%s\n", old.Match, old.Permissions, old.Source)
 		}
 		if r.Left == 0 {
-			fmt.Fprintln(w, "No github rule is left, all GitHub access is denied")
+			fmt.Fprintln(w, "No github rule is left, all GitHub access is denied except a default grant for the current repo, if there is one")
 		}
 	}
 	return nil

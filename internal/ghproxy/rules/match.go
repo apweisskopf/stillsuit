@@ -23,6 +23,43 @@ func (c Config) anyGrants(need Permission) bool {
 	return false
 }
 
+// findDefault returns the default grant for repo, compared without
+// case. An entry that grants nothing, for example "no", counts as no
+// default grant. An entry whose repo breaks the name rules never
+// matches, so case folding stays ASCII only.
+func (c Config) findDefault(repo string) (DefaultGrant, bool) {
+	for _, g := range c.Defaults {
+		if !validRepoName(g.Repo) || !strings.EqualFold(g.Repo, repo) {
+			continue
+		}
+		// The first entry for the repo decides.
+		if !g.Permission.grants(PermRead) {
+			return DefaultGrant{}, false
+		}
+		return g, true
+	}
+	return DefaultGrant{}, false
+}
+
+// anyDefaultGrants reports whether at least one default grant gives need.
+// A default whose repo a rule matches does not count, the rule decides
+// for that repo.
+func (c Config) anyDefaultGrants(need Permission) bool {
+	for _, g := range c.Defaults {
+		if c.HasSection {
+			if _, _, ok := c.find(g.Repo); ok {
+				continue
+			}
+		}
+		// Look the repo up, so a later duplicate entry counts as little
+		// as it does in a decision.
+		if d, ok := c.findDefault(g.Repo); ok && d.Permission.grants(need) {
+			return true
+		}
+	}
+	return false
+}
+
 // MatchRepo reports whether the pattern "owner/repo" matches repo,
 // ignoring case. A "*" stands for any run of characters, also none,
 // inside one name. It never crosses the "/". A pattern or repo that is
