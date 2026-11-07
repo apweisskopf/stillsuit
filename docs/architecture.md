@@ -268,7 +268,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/claudedir` | Claude dir prep |
 | `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
 | `internal/claudetoken` | Claude token |
-| `internal/awscreds` | AWS credential writer |
+| `internal/awscreds` | AWS credential writer and the `aws` kind of the control channel |
 | `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint, revoke, the `gitlab/` dir and the git config |
 | `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
 | `internal/container` | container run |
@@ -287,7 +287,8 @@ Import rules:
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the tests import `internal/config` for the test helper `HostProxyCA`.
 - `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy`. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
-- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types.
+- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types.
+- `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
 - `internal/sshagent` imports `internal/config` for the `ssh_hosts` list. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.

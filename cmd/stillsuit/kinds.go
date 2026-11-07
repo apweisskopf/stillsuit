@@ -61,7 +61,7 @@ type kindEnv struct {
 // Interactive reports whether the command may prompt.
 func (e *kindEnv) Interactive() bool { return e.cmd.Interactive }
 
-// Stdin is where the answers come from. Read it only through Ask.
+// Stdin is where the answers come from. Read it only through Ask, or hand it to a child process the command runs.
 func (e *kindEnv) Stdin() io.Reader { return e.cmd.Stdin }
 
 // Getenv returns a variable of the command, not of the session.
@@ -86,7 +86,7 @@ func (e *kindEnv) Ask(prompt string) (string, error) {
 // it.
 func (e *kindEnv) Choose(noun, title string, items []string) (int, error) {
 	if !e.cmd.Interactive && len(items) > 0 {
-		return 0, usagef("no terminal for a menu, give the %s as an argument", noun)
+		return 0, usagef("needs a terminal to choose a %s, give the %s as an argument", noun, noun)
 	}
 	return e.cmd.pick(e.Ctx, noun, title, items)
 }

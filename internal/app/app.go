@@ -134,7 +134,7 @@ type steps struct {
 	newSession      func(project, home string, log io.Writer) (*session.Session, error)
 	writeRecord     func(dir string, r control.Record) error
 	claudeToken     func(ctx context.Context, configDir string) (session.Contribution, error)
-	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, error)
+	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, *awscreds.Live, error)
 	claudeDir       func(ctx context.Context, s *session.Session, claudeArgs []string) (session.Contribution, error)
 	loadCA          func(dir string) (*ca.CA, error)
 	ensureImage     func(ctx context.Context, o image.Options) (string, error)
@@ -510,7 +510,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("image: %w", err))
 	}
 
-	awsC, err := st.awsCreds(startCtx, s, o.AWSProfiles)
+	awsC, awsKind, err := st.awsCreds(startCtx, s, o.AWSProfiles)
 	if err != nil {
 		return fail(fmt.Errorf("aws credentials: %w", err))
 	}
@@ -564,6 +564,11 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	kinds := control.NewRegistry()
 	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
+	}
+	if awsKind != nil {
+		if err := kinds.Register(control.KindAWS, awsKind); err != nil {
+			return fail(fmt.Errorf("control channel: %w", err))
+		}
 	}
 	ctl, err = st.startControl(control.Config{
 		Dir:     s.Dir,

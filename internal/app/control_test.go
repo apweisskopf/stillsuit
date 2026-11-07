@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"stillsuit/internal/awscreds"
 	"stillsuit/internal/container"
 	"stillsuit/internal/control"
+	"stillsuit/internal/session"
 )
 
 func TestControlChannelSteps(t *testing.T) {
@@ -250,5 +253,29 @@ func TestControlChannelRealServer(t *testing.T) {
 	}
 	if _, err := os.Stat(r.session.Dir); !os.IsNotExist(err) {
 		t.Error("session dir left after exit")
+	}
+}
+
+// The aws kind of the start goes into the registry of the control channel.
+func TestControlRegistersAWS(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	live := awscreds.NewLive(t.TempDir(), nil, nil)
+	st.awsCreds = func(context.Context, *session.Session, []string) (session.Contribution, *awscreds.Live, error) {
+		return session.Contribution{}, live, r.step("aws")
+	}
+	code, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir:  t.TempDir(),
+		Home:       r.home,
+		ProjectDir: t.TempDir(),
+		Stderr:     io.Discard,
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	k, ok := r.controlConfig.Kinds.Get(control.KindAWS)
+	if !ok || k != live {
+		t.Errorf("aws kind %v %v, names %v", k, ok, r.controlConfig.Kinds.Names())
 	}
 }

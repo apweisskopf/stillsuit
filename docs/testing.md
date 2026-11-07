@@ -48,6 +48,7 @@ Rules:
 - the Claude dir mounts, project dir name, `claude.json` and managed settings
 - the Claude token file and the AWS credential files, including refusal of long-lived profiles, empty files with no profile, no `AWS_PROFILE`, and the `[default]` section for 0, 1 and 2 profiles and a profile named `default`
 - session dir, lock and sweep, the lock probe of a session dir
+- the `aws` kind, with a stub `aws` on `PATH` and a real control channel: a refresh that replaces the section, the default after every add and remove (one to two, two to one, a profile named `default`), refused values (a line break, a control character or `[` in any value, a bad name, a missing key, token or expiry) that change nothing, a failed write of the second file that puts the first back, a stop before the write, a partial export failure that sends nothing, a bad name with exit 2 before any export, `aws` not on `PATH`, `aws sso login` only with a terminal, the `add aws` menu with `(refresh)`, `remove` of a profile the session lacks, `list aws` with `expired`, the region and `default`, names quoted in the log, and the log, `list` and stderr scanned for secrets
 - the control channel, with a fake kind: the modes of the session dir, the socket and `session.json`, a wrong owner or mode refused by the command, a symlink in place of the socket, a denied peer through an injected uid check with its log line, requests one after another, the timeout that counts the wait for the turn, Ctrl-C while waiting, a version mismatch with its `fail` line, a stop during a request that finishes or undoes the change and then answers `ending`, an idle connection that does not hold up the stop, a record with no listener (starting) and with `stopping` (ending), a free lock with and without a socket file (not running), an over-long socket path (no control channel and a warning), no socket after the stop, `exec` only while the container runs, the session list newest first, and the record and control steps in the start and stop order
 - the session commands in `cmd/stillsuit`, with a fake kind on a real control channel and a stub `podman` on `PATH`:
   - the grammar as a table: a reserved word only as the first argument, `-s` and `--session` with the `=` form, `--last` only with `add github`, a bare `--` only for `exec` and nothing parsed after it, `init` and the kinds `gitlab` and `dir` (not available yet), an unknown kind, startup flags as unknown flags, `-h` before and after a bad flag
@@ -292,6 +293,14 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
 29. [ ] `add github` without a restart. Start `stillsuit` without a `github` section. Run `gh repo view <o/r>` in the container, it is denied. Run `stillsuit add github <o/r> read` from a second terminal. Pass for each item:
     - `gh repo view <o/r>` works in the same session. The log has `control: add github` and `control: github rules`.
     - `stillsuit remove github <o/r>`, then `gh repo view <o/r>` is denied again with `no github rule matches`.
+
+30. [ ] `add aws` refresh seen by `aws sts` in the container without restart. Start `stillsuit` with no AWS profile. In the session, `aws sts get-caller-identity` fails. Run `stillsuit add aws <p1>` from a second terminal. Pass for each item:
+    - `aws sts get-caller-identity` works in the same session, with and without `--profile <p1>`.
+    - `stillsuit add aws <p1>` again prints `Refreshed aws <p1>`, `stillsuit list aws` shows the new expiry, and the call still works.
+    - `stillsuit add aws <p2>`: the call without `--profile` fails, with `--profile <p2>` it works.
+    - `stillsuit remove aws <p2>`: the call without `--profile` works again, with `--profile <p2>` it fails.
+    - Run `aws sso logout` on the host, then `stillsuit add aws <p1>` in a terminal: `aws sso login` starts once and the add works. With `</dev/null` it exits 1 and no login starts.
+    - The session log has the `add aws` and `remove aws` lines and none of the keys or tokens. Compare on the host with `grep -c`, never inside the container.
 
 ### Single checks
 

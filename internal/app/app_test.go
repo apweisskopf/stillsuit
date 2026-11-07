@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"stillsuit/internal/awscreds"
 	"stillsuit/internal/ca"
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
@@ -196,8 +197,8 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 		claudeToken: func(context.Context, string) (session.Contribution, error) {
 			return session.Contribution{Env: map[string]string{"TOKEN": "t"}}, r.step("token")
 		},
-		awsCreds: func(context.Context, *session.Session, []string) (session.Contribution, error) {
-			return session.Contribution{}, r.step("aws")
+		awsCreds: func(context.Context, *session.Session, []string) (session.Contribution, *awscreds.Live, error) {
+			return session.Contribution{}, nil, r.step("aws")
 		},
 		claudeDir: func(_ context.Context, _ *session.Session, claudeArgs []string) (session.Contribution, error) {
 			r.claudeDirArgs = claudeArgs
@@ -859,11 +860,11 @@ func TestRunLogFlushesPartialLine(t *testing.T) {
 			r.home = t.TempDir()
 			st := r.steps(t, newCA(t))
 			partial := func() { fmt.Fprint(r.session.Log, "partial "+fakeSessionToken) }
-			st.awsCreds = func(context.Context, *session.Session, []string) (session.Contribution, error) {
+			st.awsCreds = func(context.Context, *session.Session, []string) (session.Contribution, *awscreds.Live, error) {
 				if failAt == "aws" {
 					partial()
 				}
-				return session.Contribution{}, r.step("aws")
+				return session.Contribution{}, nil, r.step("aws")
 			}
 			st.removeContainer = func(name string) error {
 				partial()

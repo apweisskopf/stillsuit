@@ -41,7 +41,8 @@ Writer rules:
 - For each profile, run `aws configure export-credentials --profile <name> --format process`. This works with existing SSO profiles.
 - If the export fails because the SSO session is missing or expired, print a line, run `aws sso login --profile <name>` on the terminal and retry once. If the login does not help, the error carries the export stderr. The match uses fixed SSO phrases and ignores the profile name, so an unrelated error does not start a login.
 - Refuse a profile whose export has no session token or no expiration, for example static IAM user keys. Nothing long-lived goes into the container. The error names the profile and never shows the export output.
-- Refuse profile names with `[`, `]`, a newline, edge spaces or a leading `-`. A duplicate is written once.
+- Refuse profile names with `[`, `]`, a line break or another control character, edge spaces or a leading `-`. A duplicate is written once.
+- Refuse an export whose values have a line break, another control character or `[`, or an expiration that is not an RFC 3339 time. No value can add a line or a section to the files.
 - The developer picks a narrow profile. stillsuit does not check how much access it gives.
 - One stderr line per profile shows the local expiry time.
 - The same rules apply to `stillsuit add aws` in a running session. There the command runs the export in its own terminal and passes the result to the session, see [control.md](control.md#aws).

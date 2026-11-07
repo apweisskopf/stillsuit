@@ -263,7 +263,7 @@ The shell runs inside the boundary. The agent can have left files in the home di
 - `aws` must be on the `PATH` of the command. Otherwise it exits 1. Tests use a stub `aws` on the `PATH`.
 - The export runs with the env of the command, for example `AWS_CONFIG_FILE`. So it reads the AWS config of that terminal. This differs from `add ssh`, which uses the host agent of the session, see [add ssh](#add-ssh).
 - The command sends the credentials, the expiry and the region to the session. The session writes the files in place, never by atomic rename. The secrets pass only through the 0700 session dir and the socket.
-- Before it writes, the session checks every value it got. A value with a newline or `[`, or a profile name that does not fit an INI section header, is refused. The command exits 1 and nothing changes.
+- Before it writes, the session checks every value it got. A value with a line break, another control character or `[`, a missing key, token or expiry, an expiry that is not an RFC 3339 time, or a profile name that does not fit an INI section header, is refused. The command exits 1 and nothing changes.
 - A profile that the session already has is exported again and its section replaced. This is how credentials are refreshed.
 - All profiles of one command are exported first. If one fails, nothing changes.
 - One stderr line per profile shows the local expiry time, like at start.
