@@ -221,8 +221,8 @@ Stillsuit flags:
                       Replaces ssh_hosts from the config.
   --config PATH       Read the config from this file instead of
                       ~/.config/stillsuit/config.json. The file must exist.
-  --rebuild           Rebuild the image to get the newest gh, Claude Code and
-                      mise. Other layers come from the cache.
+  --rebuild           Rebuild the image to get the newest gh, glab, Claude
+                      Code and mise. Other layers come from the cache.
   --rebuild-all       Rebuild every layer of the image, also the Debian
                       packages and the AWS CLI.
   -h, --help          Show this text.

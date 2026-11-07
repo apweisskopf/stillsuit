@@ -17,7 +17,7 @@ The second form changes a running session. COMMAND is one of the reserved words 
 | `--aws-profile NAME` | Give the session credentials for this AWS profile. Repeatable. `--aws-profile=NAME` works too. Flags replace `aws_profiles` from the config file. |
 | `--ssh-host USER@HOST` | Allow SSH logins as this user on this host, through the host ssh-agent. Takes `USER@HOST` or `USER@HOST:PORT`. Repeatable. The `=` form works too. Flags replace `ssh_hosts` from the config file. See [ssh.md](ssh.md). |
 | `--config PATH` | Read the config from this file instead of `~/.config/stillsuit/config.json`. `--config=PATH` works too. See [Config file](#config-file). |
-| `--rebuild` | Rebuild the image to get the newest gh, Claude Code and mise. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
+| `--rebuild` | Rebuild the image to get the newest gh, glab, Claude Code and mise. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
 | `--rebuild-all` | Rebuild every layer of the image, also the Debian packages and the AWS CLI. If both flags are given, `--rebuild-all` wins. |
 | `-h`, `--help` | Print a short usage text with the commands and the stillsuit version, then exit 0. Release builds show the tag as version, other builds show `dev`. |
 
