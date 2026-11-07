@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"stillsuit/internal/config"
 )
 
 func TestMain(m *testing.M) {
@@ -65,7 +67,7 @@ func TestHostToken(t *testing.T) {
 	t.Setenv("OAUTH_TOKEN", "glpat-fake-env3")
 	t.Setenv("STILLSUIT_TEST_KEEP", "yes")
 	home := t.TempDir()
-	tok, err := HostToken(context.Background(), "gitlab.test", home)
+	tok, err := HostToken(context.Background(), config.GitLab{Host: "gitlab.test"}, home)
 	if err != nil || tok != "glpat-fake-abc" {
 		t.Fatalf("got %q %v", tok, err)
 	}
@@ -94,15 +96,15 @@ func TestHostToken(t *testing.T) {
 
 func TestHostTokenEmpty(t *testing.T) {
 	fakeGlab(t, `echo ""`)
-	_, err := HostToken(context.Background(), "gitlab.test", t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "glab auth login --hostname gitlab.test") {
+	_, err := HostToken(context.Background(), config.GitLab{Host: "gitlab.test"}, t.TempDir())
+	if err == nil || !strings.HasSuffix(err.Error(), "glab auth login --hostname gitlab.test") {
 		t.Errorf("got %v", err)
 	}
 }
 
 func TestHostTokenExitCode(t *testing.T) {
 	fakeGlab(t, `echo glpat-fake-partial; echo "keyring: cannot unlock" >&2; exit 1`)
-	_, err := HostToken(context.Background(), "gitlab.test", t.TempDir())
+	_, err := HostToken(context.Background(), config.GitLab{Host: "gitlab.test"}, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "keyring: cannot unlock") || strings.Contains(err.Error(), "glpat-fake-partial") {
 		t.Errorf("got %v", err)
 	}
@@ -114,7 +116,7 @@ func TestHostTokenTimeout(t *testing.T) {
 	glabTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { glabTimeout = old })
 	start := time.Now()
-	_, err := HostToken(context.Background(), "gitlab.test", t.TempDir())
+	_, err := HostToken(context.Background(), config.GitLab{Host: "gitlab.test"}, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Errorf("got %v", err)
 	}
@@ -126,7 +128,7 @@ func TestHostTokenTimeout(t *testing.T) {
 func TestHostTokenBadCharacters(t *testing.T) {
 	for _, out := range []string{`echo "glpat-fake a"`, `printf 'glpat-fake\001x\n'`, `printf 'glpat-fake-\303\244\n'`} {
 		fakeGlab(t, out)
-		_, err := HostToken(context.Background(), "gitlab.test", t.TempDir())
+		_, err := HostToken(context.Background(), config.GitLab{Host: "gitlab.test"}, t.TempDir())
 		if err == nil || strings.Contains(err.Error(), "glpat-fake") {
 			t.Errorf("%s: got %v", out, err)
 		}
@@ -138,7 +140,7 @@ func TestHostTokenMissingHome(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	os.WriteFile(file, nil, 0o600)
 	for _, home := range []string{filepath.Join(t.TempDir(), "gone"), file} {
-		_, err := HostToken(context.Background(), "gitlab.test", home)
+		_, err := HostToken(context.Background(), config.GitLab{Host: "gitlab.test"}, home)
 		if err == nil || strings.Contains(err.Error(), "glab not found") || !strings.Contains(err.Error(), "home dir") {
 			t.Errorf("%s: got %v", home, err)
 		}
@@ -154,7 +156,7 @@ func TestHostTokenMissingGlab(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, cmd := range []string{"glab", filepath.Join(t.TempDir(), "glab")} {
 		glabCmd = cmd
-		_, err := HostToken(context.Background(), "gitlab.test", t.TempDir())
+		_, err := HostToken(context.Background(), config.GitLab{Host: "gitlab.test"}, t.TempDir())
 		if err == nil || !strings.Contains(err.Error(), "glab not found") {
 			t.Errorf("%s: got %v", cmd, err)
 		}

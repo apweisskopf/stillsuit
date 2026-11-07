@@ -26,6 +26,15 @@ GitHub:
 GitLab:
 
 - git LFS and more than one GitLab host
+- cover projects the developer can see but is not a member of, for example `internal` projects. The session token lists projects with `membership=true`, so a rule like `**` gives no access to them, see [spec/gitlab.md](spec/gitlab.md). Open points:
+  - whether a GitLab fine-grained token can be scoped to projects the user is not a member of (unverified)
+  - every visible project can be thousands on a large instance
+- rewrite more SSH URLs to HTTPS in the container. Git rewrites only `git@<host>:` and `ssh://git@<host>/`, see [spec/gitlab.md](spec/gitlab.md). Some instances use another SSH user or host. Clones with those SSH URLs miss the rewrite and fail, and so does `glab repo clone` with its default SSH protocol. HTTPS URLs work. Open points:
+  - take the SSH prefix from `ssh_url_to_repo` in the project list stillsuit already fetches, and add `insteadOf` rewrites for it
+  - or add a config field for the SSH user and host
+- let `glab mr note` work. In glab 1.128.0 it fails with a fine-grained token error that asks for the project permission `Work Item: Create`. The write permission set does not include it, see [spec/gitlab.md](spec/gitlab.md). Comments through `glab api` on the merge request `/discussions` endpoint work today and need no extra permission. Open points:
+  - check what `Work Item: Create` allows, in particular whether it would let the agent create issues, before adding it to the write set
+  - or tell the agent to comment through the discussions endpoint and document that
 
 AWS:
 

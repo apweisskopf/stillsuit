@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/gitlab"
 	"stillsuit/internal/session"
@@ -41,7 +42,7 @@ type env struct {
 	loadHostKeys func(entries []sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error)
 	// glabToken reads the GitLab host token from glab, see
 	// gitlab.HostToken.
-	glabToken func(ctx context.Context, host, home string) (string, error)
+	glabToken func(ctx context.Context, g config.GitLab, home string) (string, error)
 }
 
 func hostEnv() env {
@@ -116,7 +117,7 @@ func preflight(ctx context.Context, e env, o Options, writable []string) (sshSet
 	}
 	var gitlabToken string
 	if o.GitLab != nil {
-		tok, err := e.glabToken(ctx, o.GitLab.Host, o.Home)
+		tok, err := e.glabToken(ctx, *o.GitLab, o.Home)
 		if err != nil {
 			errs = append(errs, err)
 		}

@@ -48,7 +48,8 @@ type fakePAT struct {
 // fakeGitLab is a GitLab REST API on a TLS server with a test CA. It
 // serves the project list, the mint, the token lookup by name and the
 // revoke, and records every request. It answers 401 to any other token
-// than hostToken.
+// than hostToken. With a root it serves the API under /<root> only and
+// answers 404 to every other path.
 type fakeGitLab struct {
 	t      *testing.T
 	srv    *httptest.Server
@@ -56,7 +57,12 @@ type fakeGitLab struct {
 
 	mu        sync.Mutex
 	hostToken string
-	reqs      []fakeRequest
+	// root is the context root without a leading or trailing "/". It is
+	// empty without one. testConfig puts it into the config.
+	root string
+	reqs []fakeRequest
+	// snis are the server names of the TLS handshakes.
+	snis []string
 	// projects is the project list, sorted by id.
 	projects []project
 	// endless serves full pages forever.
@@ -84,7 +90,16 @@ func newFakeGitLab(t *testing.T) *fakeGitLab {
 	}
 	f.srv = httptest.NewUnstartedServer(http.HandlerFunc(f.serve))
 	f.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
-	f.srv.TLS = &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12}
+	f.srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{*leaf},
+		MinVersion:   tls.VersionTLS12,
+		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			f.mu.Lock()
+			f.snis = append(f.snis, h.ServerName)
+			f.mu.Unlock()
+			return nil, nil
+		},
+	}
 	f.srv.StartTLS()
 	t.Cleanup(f.srv.Close)
 	return f
@@ -141,6 +156,7 @@ func (f *fakeGitLab) serve(w http.ResponseWriter, r *http.Request) {
 	})
 	override := f.override
 	want := "Bearer " + f.hostToken
+	root := f.root
 	f.mu.Unlock()
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	if override != nil && override(w, r) {
@@ -150,15 +166,24 @@ func (f *fakeGitLab) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"message": "401 Unauthorized"})
 		return
 	}
+	path := r.URL.Path
+	if root != "" {
+		var ok bool
+		if path, ok = strings.CutPrefix(path, "/"+root+"/"); !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"message": "404 Not Found"})
+			return
+		}
+		path = "/" + path
+	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects":
+	case r.Method == http.MethodGet && path == "/api/v4/projects":
 		f.serveProjects(w, r)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v4/user/personal_access_tokens":
+	case r.Method == http.MethodPost && path == "/api/v4/user/personal_access_tokens":
 		f.serveMint(w, body)
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v4/personal_access_tokens":
+	case r.Method == http.MethodGet && path == "/api/v4/personal_access_tokens":
 		f.serveLookup(w, r)
-	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v4/personal_access_tokens/"):
-		f.serveRevoke(w, strings.TrimPrefix(r.URL.Path, "/api/v4/personal_access_tokens/"))
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/api/v4/personal_access_tokens/"):
+		f.serveRevoke(w, strings.TrimPrefix(path, "/api/v4/personal_access_tokens/"))
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"message": "404 Not Found"})
 	}
@@ -254,7 +279,7 @@ func (f *fakeGitLab) testConfig(t *testing.T, log io.Writer, rs ...config.GitLab
 		log = io.Discard
 	}
 	return Config{
-		GitLab:       &config.GitLab{Host: testHost, Rules: rs},
+		GitLab:       &config.GitLab{Host: testHost, Root: f.root, Rules: rs},
 		HostToken:    fakeHostToken,
 		SessionID:    "s1",
 		Home:         t.TempDir(),

@@ -27,10 +27,14 @@ const (
 	// EnvSSHAgentPassword holds the filter password. The relay sends it
 	// first on each connection.
 	EnvSSHAgentPassword = "STILLSUIT_SSH_AGENT_PASSWORD"
-	// EnvGitLabHost holds the configured GitLab host in lowercase, without
-	// scheme or port. Set by gitlab only when a session token was minted,
-	// read by the glab wrapper in the image.
+	// EnvGitLabHost holds the configured GitLab host name in lowercase,
+	// without scheme, port or context root. Set by gitlab only when a
+	// session token was minted, read by the glab wrapper in the image.
 	EnvGitLabHost = "STILLSUIT_GITLAB_HOST"
+	// EnvGitLabRoot holds the GitLab context root without leading or
+	// trailing "/", case kept. Set together with EnvGitLabHost,
+	// only when the host has a root.
+	EnvGitLabRoot = "STILLSUIT_GITLAB_ROOT"
 )
 
 // Session is the state of one container run.

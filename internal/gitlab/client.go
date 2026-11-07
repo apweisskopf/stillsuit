@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	// apiPrefix is the path of the REST API on the host.
+	// apiPrefix is the path of the REST API under the context root.
 	apiPrefix = "/api/v4"
 	// maxBody is the largest answer body the client reads.
 	maxBody = 10 << 20
@@ -34,10 +34,16 @@ const (
 var callTimeout = 30 * time.Second
 
 // client calls the REST API of one GitLab host with the host token. Every
-// call goes to https://<host>:443/api/v4. Redirects are not followed.
+// call goes to https://<host>:443/<root>/api/v4, or to
+// https://<host>:443/api/v4 without a context root. The dial, TLS and the
+// proxy lookup use the host name only. Redirects are not followed.
 type client struct {
 	host string
-	http *http.Client
+	// base is the GitLab URL, https://<host>/<root> or https://<host>.
+	base string
+	// prefix is the path of the REST API, /<root>/api/v4 or /api/v4.
+	prefix string
+	http   *http.Client
 
 	mu    sync.Mutex
 	token string
@@ -45,7 +51,10 @@ type client struct {
 
 // clientOptions are the inputs of newClient.
 type clientOptions struct {
-	host  string
+	host string
+	// root is the context root without a leading or trailing "/", empty
+	// without one. It goes into URL paths only.
+	root  string
 	token string
 	// extraCAFile is the proxy_ca_file. It adds to the system roots.
 	extraCAFile string
@@ -94,9 +103,15 @@ func newClient(o clientOptions) (*client, error) {
 		ForceAttemptHTTP2: true,
 		IdleConnTimeout:   90 * time.Second,
 	}
+	root := ""
+	if o.root != "" {
+		root = "/" + o.root
+	}
 	return &client{
-		host:  o.host,
-		token: o.token,
+		host:   o.host,
+		base:   "https://" + o.host + root,
+		prefix: root + apiPrefix,
+		token:  o.token,
 		http: &http.Client{
 			Transport: tr,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -119,9 +134,16 @@ func (c *client) currentToken() string {
 	return c.token
 }
 
+// api returns the path of the API endpoint p, for example
+// /<root>/api/v4/projects for /projects.
+func (c *client) api(p string) string {
+	return c.prefix + p
+}
+
 // call sends one request to path with the query q and returns the status
-// and the body. path starts with apiPrefix. A body in is sent as JSON. An
-// answer whose status is not in want is a *statusError.
+// and the body. path comes from api, so it holds the context root. A body
+// in is sent as JSON. An answer whose status is not in want is a
+// *statusError.
 func (c *client) call(ctx context.Context, method, path string, q url.Values, in any, want ...int) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
@@ -189,6 +211,12 @@ func (e *statusError) Error() string {
 func hasStatus(err error, status int) bool {
 	var se *statusError
 	return errors.As(err, &se) && se.Status == status
+}
+
+// isRedirect reports whether err is a statusError with a 3xx status.
+func isRedirect(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.Status >= 300 && se.Status < 400
 }
 
 // gitlabMessage returns the message or error field of a GitLab error body,

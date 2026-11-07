@@ -14,7 +14,7 @@ Scope:
 
 - git over HTTPS: clone, fetch and push
 - the GitLab REST and GraphQL API through `glab` in the container: reads, plus merge request creation, edits and comments
-- one GitLab host per config, HTTPS on port 443
+- one GitLab host per config, HTTPS on port 443, optionally under a context root
 - GitLab with fine-grained personal access tokens, GitLab 19.2 or later, any tier
 
 Not in scope: issues, user lookups by name, git LFS and plain HTTP GitLab. See [Rejected ideas](#rejected-ideas) and [../roadmap.md](../roadmap.md).
@@ -36,8 +36,30 @@ The `gitlab` object of the config file holds the host and an ordered list of rul
 
 - No `gitlab` section means GitLab support is off. stillsuit does not call `glab` on the host, mints nothing and sets no GitLab config in the container.
 - With a section, `host` is required and `glab` must have a token for it, see [Host token](#host-token).
-- `host` is lowercased when the config is loaded. stillsuit uses the lowercase form everywhere, also in the git config keys.
+- The host name in `host` is lowercased when the config is loaded. stillsuit uses the lowercase form everywhere, also in the git config keys.
 - An empty `rules` list is valid. No project matches, so nothing is minted.
+
+### Context root
+
+`host` may carry a context root, for example `"host": "gitlab.example.com/git"`. The form rules are in [cli.md](cli.md#the-gitlab-section).
+
+In this document `<host>` is the host name, `gitlab.example.com`, and `<base>` is the GitLab URL: `https://<host>/<root>` with a context root, `https://<host>` without one. With the example:
+
+- REST API: `https://gitlab.example.com/git/api/v4`
+- clone URL: `https://gitlab.example.com/git/<group>/<project>.git`
+
+The context root goes only into URL paths. Everything that names a host uses the host name alone:
+
+- the TLS connection, the dial and the upstream proxy
+- the host token lookup in `glab`
+- `GITLAB_HOST` for `glab` in the container, the root goes in `GITLAB_SUBFOLDER`
+
+Two places use the full form with the root:
+
+- the `host` field of the token record
+- the `glab auth login` hint
+
+The context root keeps its case. git and `glab` compare it with case, so a remote must spell it as in the config. A remote such as `https://<host>/GIT/...` for the root `git` gets no session token.
 
 ### Rules
 
@@ -73,7 +95,7 @@ So the names and their boundaries are fixed in stillsuit and covered by tests, n
 
 The developer's own GitLab token is the host token. It comes from `glab` only, like the GitHub token comes from `gh`. There is no env var and no file fallback.
 
-- stillsuit calls `glab` once at start, in the preflight, see [cli.md](cli.md#preflight), and at most once more at exit, see below. It runs `glab config get token --host <host>` and reads the token from stdout. The command reads the system keyring when `glab` keeps the token there (`use_keyring: true` for the host), and the `glab` config file otherwise.
+- stillsuit calls `glab` once at start, in the preflight, see [cli.md](cli.md#preflight), and at most once more at exit, see below. It runs `glab config get token --host <host>` and reads the token from stdout. `<host>` is the host name without the context root. `glab` keys its host entries by host name and keeps the root in the `subfolder` setting or in the path of `api_host`. The command reads the system keyring when `glab` keeps the token there (`use_keyring: true` for the host), and the `glab` config file otherwise.
 - `glab` also reads the token from `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN`. stillsuit removes these from the environment of the `glab` call, so the token comes from the `glab` login.
 - The call runs in the home dir, not in the project dir. `glab` falls back to a repo-local config in `.git/glab-cli/`, which the agent can write.
 - The call has a timeout of 10 seconds. A keyring that asks for an unlock prompt can take longer. The timeout then fails the preflight.
@@ -91,7 +113,7 @@ The developer's own GitLab token is the host token. It comes from `glab` only, l
 
 stillsuit calls the GitLab REST API on the host with the host token, to list projects, mint, look up and revoke tokens. The rules for every call:
 
-- The base URL is `https://<host>/api/v4`. Every call goes to that scheme, host and port 443.
+- The base URL is `<base>/api/v4`, see [Context root](#context-root). Every call goes to that scheme, host and port 443. API paths in this document, such as `/api/v4/projects`, sit under the context root.
 - The token goes in `Authorization: Bearer <token>`. No other header or query carries it.
 - The project list is capped at 100 pages (10,000 projects) and 2 minutes. After 100 full pages stillsuit fetches one more page. If it holds a project, or the 2 minutes pass first, the list fails with an error.
 - No redirects are followed. A 3xx answer is an error.
@@ -99,7 +121,7 @@ stillsuit calls the GitLab REST API on the host with the host token, to list pro
 - Each call has a timeout of 30 seconds, from the dial to the end of the body. A body larger than 10 MiB is an error.
 - TLS is verified against the host system roots plus the certificates in `proxy_ca_file`. The file adds to the system roots, it does not replace them.
 - Calls honor `HTTPS_PROXY` and `NO_PROXY` of the host, the same way as the GitHub proxy, see [github-proxy.md](github-proxy.md#upstream-proxy). `HTTP_PROXY` alone is not used.
-- Errors show the method, the path without query, the status and the GitLab `message` or `error` field, cut at 200 bytes. Never a token.
+- Errors show the method, the path without query, with the context root included, the status and the GitLab `message` or `error` field, cut at 200 bytes. Never a token.
 
 ## Session token
 
@@ -164,6 +186,7 @@ stillsuit stores the token id, never the token.
 
 - Path: `~/.local/state/stillsuit/gitlab-tokens/<session id>.json`, mode 0600, in a dir with mode 0700.
 - Fields: `session`, `host`, `name`, `expires_at`, and `id` once known.
+- `host` holds the configured `host` as loaded: the lowercase host name, plus `/<root>` when there is a context root, for example `gitlab.example.com/git`. A record from before context roots holds the host name only and matches a config without a root.
 - Before the mint request, stillsuit writes a pending record with no `id`. After the mint it writes the record again with the `id`.
 - Every write goes to a temp file in the same dir, then a rename. A reader never sees half a record.
 - The record lives outside the session dir, so a failed revoke can keep it after the session dir is gone.
@@ -201,7 +224,7 @@ At start, before the mint, stillsuit goes through the token records of other ses
 - A record of a live session is skipped. That is a session whose dir exists and whose lock is held, or whose dir has no lock file and is at most 1 minute old.
 - A record whose session is dead is revoked as in [Revoke](#revoke). A session is dead when its dir is gone, its lock is free, or its dir has no lock file and is older than 1 minute.
 - A record whose expiry date has passed is deleted without a call, whatever the session state. Passed means today in UTC is on or after `expires_at`.
-- A record for another host is skipped until it expires. stillsuit has a host token for the configured host only.
+- A record for another host is skipped until it expires. stillsuit has a host token for the configured host only. The record's `host` must equal the configured `host` as loaded, context root included. A record with another context root is skipped too, so a revoke never goes to another base URL than its mint.
 - A record that cannot be read or parsed gets one warning line and is kept.
 - A temp file of a record write, `.<id>.tmp-*` in the records dir, is deleted when it is older than 1 minute. A younger one may belong to a write in progress.
 - On a system without working file locks, for example some NFS homes, the sweep does nothing, and the cleanup revokes nothing either. It only deletes expired records and stale temp files.
@@ -219,24 +242,27 @@ The session token reaches the container as a file, the same way as the AWS crede
 - stillsuit writes it to `<session>/gitlab/token`, mode 0600, in a dir with mode 0700, right after the mint. It is written once, in place, and holds only the token.
 - The dir is mounted read-only at `/etc/stillsuit/gitlab`.
 - No env var holds the token. An env var would be inherited by every child process of the agent and shows up in env dumps, as the Claude token does, see [credentials.md](credentials.md). A file in a mounted dir also leaves room for a refresh in a running session later.
-- When no token was minted, there is no file, no `STILLSUIT_GITLAB_HOST` and no git config for GitLab.
+- When no token was minted, there is no file, no `STILLSUIT_GITLAB_HOST`, no `STILLSUIT_GITLAB_ROOT` and no git config for GitLab.
 
-git config, set through `GIT_CONFIG_*` in this order, see [container.md](container.md#git). `<host>` is the configured host in lowercase.
+git config, set through `GIT_CONFIG_*` in this order, see [container.md](container.md#git). `<host>` is the host name in lowercase. `<base>` is `https://<host>/<root>` with a context root and `https://<host>` without one, see [Context root](#context-root).
 
 | Key | Value |
 | --- | --- |
-| `credential.https://<host>.helper` | empty |
-| `credential.https://<host>.helper` | `!f() { if [ "$1" = get ]; then printf 'username=oauth2\npassword=%s\n' "$(cat /etc/stillsuit/gitlab/token)"; fi; }; f` |
-| `http.https://<host>/.followRedirects` | `false` |
-| `url.https://<host>/.insteadOf` | `git@<host>:` |
-| `url.https://<host>/.insteadOf` | `ssh://git@<host>/` |
+| `credential.<base>.helper` | empty |
+| `credential.<base>.helper` | `!f() { if [ "$1" = get ]; then printf 'username=oauth2\npassword=%s\n' "$(cat /etc/stillsuit/gitlab/token)"; fi; }; f` |
+| `http.<base>/.followRedirects` | `false` |
+| `url.<base>/.insteadOf` | `git@<host>:` |
+| `url.<base>/.insteadOf` | `ssh://git@<host>/` |
+
+With the root `git`, the remote `git@<host>:team/app.git` becomes `https://<host>/git/team/app.git`.
 
 How the token stays on the GitLab host:
 
-- git uses a `credential.<url>` setting only for URLs with the same scheme, host and port. The helper is scoped to `https://<host>` on port 443. It never answers for another host, a subdomain, another port or plain HTTP.
+- git uses a `credential.<url>` setting only for URLs with the same scheme, host and port. The helper is scoped to `<base>` on port 443. It never answers for another host, a subdomain, another port or plain HTTP.
+- With a context root, the helper and `followRedirects` apply only under the root. git matches the path of a `credential.<url>` or `http.<url>` key by whole segments, without `credential.useHttpPath`. `https://<host>/git` covers `https://<host>/git/team/app.git`, but not `https://<host>/gitx/...` or `https://<host>/other/...`. Other paths on the host get no session token.
 - The empty helper value resets the helper list. `GIT_CONFIG_*` entries are read after the system, global and repo config, so helpers from those files neither answer for the host nor get its credential to store.
 - The helper answers only `get`. It ignores `store` and `erase`.
-- git follows no redirects for the host, so a redirect cannot carry the token elsewhere. A renamed project answers with a redirect, so use the new path.
+- git follows no redirects under `<base>`. Other paths on the host get no token, so their redirects carry none. A renamed project answers with a redirect, so use the new path.
 
 Other rules:
 
@@ -252,7 +278,8 @@ The image has `glab` and a wrapper at `/usr/local/bin/glab`, ahead of the real `
 - Without the token file or without `STILLSUIT_GITLAB_HOST`, it exits 1 with a message and does not run `glab`.
 - It unsets `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN`.
 - It reads the token from `/etc/stillsuit/gitlab/token` on each call and sets `GITLAB_TOKEN` to it. The token is in the env of `glab` and its child processes only, never in the env of the agent.
-- It sets `GITLAB_HOST` to the value of `STILLSUIT_GITLAB_HOST`, the configured host in lowercase, without scheme or port.
+- It sets `GITLAB_HOST` to the value of `STILLSUIT_GITLAB_HOST`, the host name in lowercase, without scheme, port or context root.
+- It unsets `GITLAB_URI`, `GL_HOST`, `GITLAB_API_HOST` and `GITLAB_SUBFOLDER`. With a context root it then sets `GITLAB_SUBFOLDER` to the value of `STILLSUIT_GITLAB_ROOT`. stillsuit sets `STILLSUIT_GITLAB_ROOT` only when the config has a context root. `glab` then calls `<base>/api/v4` and maps a remote `<base>/<group>/<project>.git` to the project `<group>/<project>`. `GITLAB_SUBFOLDER` is the env form of the `glab` `subfolder` setting.
 
 It also sets, for `glab` only:
 
@@ -273,6 +300,7 @@ The test route is a fake `glab` on `PATH` that records its env and args. It chec
 - the token is set only for `glab`
 - the outer `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` are removed
 - the `GLAB_*` values
+- `GITLAB_SUBFOLDER` with and without `STILLSUIT_GITLAB_ROOT`
 - exit 1 when the token file or `STILLSUIT_GITLAB_HOST` is missing
 
 The image integration test runs the wrapper with and without the token file.
@@ -280,7 +308,7 @@ The image integration test runs the wrapper with and without the token file.
 Observed behavior of `glab` with the session token, seen with `glab` 1.128.0 on GitLab CE. Tests never contact real GitLab, so the manual "Real GitLab" checklist checks these facts, see [../testing.md](../testing.md):
 
 - `glab` sends an env token only to the `GITLAB_HOST` host, or to hosts the agent names itself through `GITLAB_REPO` or the `glab` config. The agent can read the token anyway.
-- In a clone, a git remote must point at the configured host. Otherwise `glab` refuses. Outside a clone, name the project with `-R group/project`.
+- In a clone, a git remote must point at the configured host, under the context root if there is one. Otherwise `glab` refuses. Outside a clone, name the project with `-R group/project`.
 - `glab` trusts the host through the system store of the image, like git. A private CA goes in `proxy_ca_file`, see [image.md](image.md#cas).
 - GraphQL works with the token, with the same permissions as REST. A query for a project without access returns `null`.
 - Merge request comments work through discussions: `glab mr view --comments` and `glab mr note create`. The deprecated `glab mr note -m` and `.../merge_requests/<n>/notes` in the REST API get 403. They need work item permissions, see [Rejected ideas](#rejected-ideas).
@@ -305,7 +333,7 @@ What GitLab answers, observed on GitLab CE and checked by the same manual "Real 
 | any `glab` call on a project the developer cannot reach | 404 "Project Not Found" |
 | any request after the revoke or the expiry | 401 |
 
-Basic auth works with user `oauth2` and the token. Not verified: whether the token can read a public or internal project outside its scope. A public project can be cloned without a token anyway.
+Basic auth works with user `oauth2` and the token. Not verified: whether the token can read a public or internal project outside its scope. A public project can be cloned without a token anyway. Not observed on real GitLab: a context root. Its `glab` behavior comes from the `glab` source, its git matching from local git tests.
 
 ## Failures
 
@@ -313,10 +341,11 @@ Basic auth works with user `oauth2` and the token. Not verified: whether the tok
 | --- | --- |
 | `gitlab` section, `glab` missing | preflight error, exit 1 |
 | `glab` in the container without a session token | the wrapper exits 1 with a message |
-| `glab` has no token for the host | preflight error, exit 1. The message says to run `glab auth login --hostname <host>` |
+| `glab` has no token for the host | preflight error, exit 1. The message says to run `glab auth login --hostname <host>`, with `/<root>` added when there is a context root. `glab` splits that into the host name and its `subfolder` setting |
 | the keyring cannot be read, or `glab` times out | preflight error, exit 1, with the `glab` error |
 | the host token is rejected (401) or lacks `api` (403) | start error, exit 1, with a hint, see [Host token](#host-token) |
 | the project list fails | start error, exit 1 |
+| the first project list page answers 404 or a redirect (3xx) | the project list fails. The message says to check the context root in `gitlab.host` |
 | a rule matches no project | one warning line per rule, with its number and `match`. The start goes on |
 | no project matches any rule | one warning line. Nothing is minted and no GitLab git config is set |
 | the pending record cannot be written | start error, exit 1. Nothing is minted |
@@ -350,7 +379,7 @@ The session log gets:
 | `read_user` lets the agent read the developer's own profile through `GET /user`. | `glab` needs it for `@me`, `repo clone` and more. It covers the developer only, not other users. |
 | Projects created during the session are not covered until the next start. | Rules become project ids at start. |
 | One inactive `stillsuit-<session id>` token per session stays in the developer's token list. | GitLab cannot delete tokens, only revoke them. The UI hides inactive tokens by default. |
-| `http.<url>.*` settings in git use the most specific URL, unlike credential helpers. A repo config such as `http.https://<host>/group/.followRedirects=true` overrides the host entry. | Only the agent can write repo config, and it can read the token anyway. |
+| `http.<url>.*` settings in git use the most specific URL, unlike credential helpers. A repo config such as `http.<base>/group/.followRedirects=true` overrides the stillsuit entry. | Only the agent can write repo config, and it can read the token anyway. |
 
 ## Rejected ideas
 

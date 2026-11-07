@@ -126,7 +126,7 @@ type steps struct {
 	// gitlabStart returns a nil token when nothing was minted, see
 	// gitlab.Start.
 	gitlabStart      func(ctx context.Context, c gitlab.Config) (gitlabToken, error)
-	writeGitLabToken func(s *session.Session, host, token string) (session.Contribution, error)
+	writeGitLabToken func(s *session.Session, g config.GitLab, token string) (session.Contribution, error)
 	// revokeContext is the context of the GitLab revoke at exit.
 	revokeContext  func() (context.Context, context.CancelFunc)
 	startProxy     func(ctx context.Context, c ghproxy.Config) (proxy, error)
@@ -429,7 +429,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			return fail(err)
 		}
 		if tok != nil {
-			if gitlabC, err = st.writeGitLabToken(s, o.GitLab.Host, tok.Value()); err != nil {
+			if gitlabC, err = st.writeGitLabToken(s, *o.GitLab, tok.Value()); err != nil {
 				return fail(fmt.Errorf("gitlab token file: %w", err))
 			}
 		}

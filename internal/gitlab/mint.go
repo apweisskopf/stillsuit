@@ -125,6 +125,7 @@ func Start(ctx context.Context, cfg Config) (*Token, error) {
 	host := cfg.GitLab.Host
 	c, err := newClient(clientOptions{
 		host:         host,
+		root:         cfg.GitLab.Root,
 		token:        cfg.HostToken,
 		extraCAFile:  cfg.ExtraCAFile,
 		dialOverride: cfg.dialOverride,
@@ -165,7 +166,7 @@ func Start(ctx context.Context, cfg Config) (*Token, error) {
 
 	rec := record{
 		Session:   id,
-		Host:      host,
+		Host:      cfg.GitLab.Loaded(),
 		Name:      tokenName(id),
 		ExpiresAt: cfg.now().UTC().AddDate(0, 0, tokenDays).Format(dateLayout),
 	}
@@ -207,7 +208,7 @@ func (t *Token) revoke(ctx context.Context) error {
 		// The host token may have expired during the session, for
 		// example an OAuth token of glab. glab config get does not
 		// refresh it, but other glab commands may have done so.
-		tok, gerr := HostToken(ctx, t.c.host, t.cfg.Home)
+		tok, gerr := HostToken(ctx, *t.cfg.GitLab, t.cfg.Home)
 		if gerr != nil {
 			err = fmt.Errorf("%w, and reading the host token again failed: %w", err, gerr)
 		} else {
@@ -280,7 +281,7 @@ type project struct {
 func listProjects(ctx context.Context, c *client) ([]project, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, listTimeout, errListTimeout)
 	defer cancel()
-	path := apiPrefix + "/projects"
+	path := c.api("/projects")
 	var all []project
 	var after int64
 	for page := 0; ; page++ {
@@ -297,6 +298,12 @@ func listProjects(ctx context.Context, c *client) ([]project, error) {
 		if err != nil {
 			if errors.Is(context.Cause(ctx), errListTimeout) {
 				return nil, fmt.Errorf("gitlab: GET %s: the project list took longer than %s", path, listTimeout)
+			}
+			// The first project page is the first call that must succeed.
+			// A 404 or a redirect there mostly means GitLab is under
+			// another context root.
+			if page == 0 && (hasStatus(err, http.StatusNotFound) || isRedirect(err)) {
+				return nil, fmt.Errorf("%w. Check the context root in gitlab.host, GitLab may not be at %s", err, c.base)
 			}
 			return nil, err
 		}
@@ -407,7 +414,7 @@ func mint(ctx context.Context, c *client, r record, sets map[string][]project) (
 		Access:      "user",
 		Permissions: rules.UserPermissions(),
 	})
-	path := apiPrefix + "/user/personal_access_tokens"
+	path := c.api("/user/personal_access_tokens")
 	b, err := c.call(ctx, http.MethodPost, path, nil, body, http.StatusCreated, http.StatusOK)
 	if err != nil {
 		return 0, "", err

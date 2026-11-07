@@ -242,7 +242,7 @@ func TestPreflight(t *testing.T) {
 			panic("loadHostKeys without SSH hosts")
 		},
 		// Without a gitlab section glab is never called.
-		glabToken: func(context.Context, string, string) (string, error) {
+		glabToken: func(context.Context, config.GitLab, string) (string, error) {
 			panic("glab without a gitlab section")
 		},
 	}
@@ -419,8 +419,8 @@ func TestPreflightGitLab(t *testing.T) {
 	t.Run("token", func(t *testing.T) {
 		e := base
 		var calls []string
-		e.glabToken = func(_ context.Context, host, dir string) (string, error) {
-			calls = append(calls, host+" "+dir)
+		e.glabToken = func(_ context.Context, g config.GitLab, dir string) (string, error) {
+			calls = append(calls, g.Loaded()+" "+dir)
 			return fakeHostToken, nil
 		}
 		_, tok, err := preflight(t.Context(), e, o, nil)
@@ -460,7 +460,7 @@ func TestPreflightGitLab(t *testing.T) {
 			[]string{"keyring locked"}},
 		{"glab error is passed on", func(t *testing.T) env {
 			e := base
-			e.glabToken = func(ctx context.Context, _, _ string) (string, error) {
+			e.glabToken = func(ctx context.Context, _ config.GitLab, _ string) (string, error) {
 				return "", errors.New("gitlab: glab config get token timed out after 10s, a locked keyring can cause this")
 			}
 			return e
@@ -489,6 +489,21 @@ func TestPreflightGitLab(t *testing.T) {
 			}
 		})
 	}
+
+	// With a context root glab is asked for the host name, and the login
+	// hint names host/root.
+	t.Run("context root", func(t *testing.T) {
+		e := fakeGlab(t, `echo "$*" > "`+home+`/args"`+"\n")
+		ro := o
+		ro.GitLab = &config.GitLab{Host: "gitlab.example.test", Root: "git"}
+		_, _, err := preflight(t.Context(), e, ro, nil)
+		if err == nil || !strings.Contains(err.Error(), "glab has no token for gitlab.example.test, run glab auth login --hostname gitlab.example.test/git") {
+			t.Errorf("got %v", err)
+		}
+		if b, _ := os.ReadFile(filepath.Join(home, "args")); strings.TrimSpace(string(b)) != "config get token --host gitlab.example.test" {
+			t.Errorf("glab args %q", b)
+		}
+	})
 }
 
 func TestRevokeContextSignal(t *testing.T) {

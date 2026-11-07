@@ -16,6 +16,11 @@ unset GITLAB_TOKEN GITLAB_ACCESS_TOKEN OAUTH_TOKEN
 GITLAB_TOKEN=$(cat "$token_file") || exit 1
 export GITLAB_TOKEN
 export GITLAB_HOST="$STILLSUIT_GITLAB_HOST"
+# Outer values must not win over the configured host and context root.
+unset GITLAB_URI GL_HOST GITLAB_API_HOST GITLAB_SUBFOLDER
+if [ -n "${STILLSUIT_GITLAB_ROOT:-}" ]; then
+    export GITLAB_SUBFOLDER="$STILLSUIT_GITLAB_ROOT"
+fi
 export GLAB_API_PROTOCOL=https
 export GLAB_GIT_PROTOCOL=https
 # The agent has no terminal to answer prompts.

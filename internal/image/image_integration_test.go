@@ -137,15 +137,24 @@ func TestEnsureAndTrust(t *testing.T) {
 	// With the token file and the var, the wrapper hands the token and the
 	// GLAB_* settings to glab and removes the outer token vars. Run a copy
 	// with env in place of the real glab.
-	o, err = run([]string{"-e", "STILLSUIT_GITLAB_HOST=gitlab.example.com", "-e", "GITLAB_TOKEN=outer", "-e", "GITLAB_ACCESS_TOKEN=outer", "-e", "OAUTH_TOKEN=outer"},
+	o, err = run([]string{"-e", "STILLSUIT_GITLAB_HOST=gitlab.example.com", "-e", "GITLAB_TOKEN=outer", "-e", "GITLAB_ACCESS_TOKEN=outer", "-e", "OAUTH_TOKEN=outer", "-e", "GITLAB_SUBFOLDER=outer"},
 		"sh", "-c", "mkdir -p /tmp/gl && echo session-token > /tmp/gl/token && "+
 			"sed 's#/usr/bin/glab#/usr/bin/env#; s#/etc/stillsuit/gitlab/token#/tmp/gl/token#' /usr/local/bin/glab > /tmp/glab-test && sh /tmp/glab-test")
 	if err != nil || !strings.Contains(o, "GITLAB_TOKEN=session-token\n") || !strings.Contains(o, "GITLAB_HOST=gitlab.example.com\n") ||
 		!strings.Contains(o, "GLAB_API_PROTOCOL=https\n") || !strings.Contains(o, "GLAB_GIT_PROTOCOL=https\n") ||
 		!strings.Contains(o, "GLAB_NO_PROMPT=1\n") || !strings.Contains(o, "GLAB_CHECK_UPDATE=false\n") ||
 		!strings.Contains(o, "GLAB_SEND_TELEMETRY=false\n") || strings.Contains(o, "GITLAB_ACCESS_TOKEN=") ||
-		strings.Contains(o, "OAUTH_TOKEN=") || strings.Contains(o, "outer") {
+		strings.Contains(o, "OAUTH_TOKEN=") || strings.Contains(o, "GITLAB_SUBFOLDER=") || strings.Contains(o, "outer") {
 		t.Errorf("glab wrapper: %v %q", err, o)
+	}
+	// With a context root, GITLAB_SUBFOLDER is set and outer host settings are gone.
+	o, err = run([]string{"-e", "STILLSUIT_GITLAB_HOST=gitlab.example.com", "-e", "STILLSUIT_GITLAB_ROOT=git/Sub",
+		"-e", "GITLAB_API_HOST=other.example.com", "-e", "GITLAB_URI=https://other.example.com", "-e", "GL_HOST=other.example.com", "-e", "GITLAB_SUBFOLDER=outer"},
+		"sh", "-c", "mkdir -p /tmp/gl && echo session-token > /tmp/gl/token && "+
+			"sed 's#/usr/bin/glab#/usr/bin/env#; s#/etc/stillsuit/gitlab/token#/tmp/gl/token#' /usr/local/bin/glab > /tmp/glab-test && sh /tmp/glab-test")
+	if err != nil || !strings.Contains(o, "GITLAB_SUBFOLDER=git/Sub\n") || !strings.Contains(o, "GITLAB_HOST=gitlab.example.com\n") ||
+		strings.Contains(o, "GITLAB_API_HOST=") || strings.Contains(o, "GITLAB_URI=") || strings.Contains(o, "GL_HOST=") || strings.Contains(o, "outer") {
+		t.Errorf("glab wrapper with root: %v %q", err, o)
 	}
 	o, err = run(nil, "sh", "-c", "command -v glab")
 	if err != nil || o != "/usr/local/bin/glab\n" {

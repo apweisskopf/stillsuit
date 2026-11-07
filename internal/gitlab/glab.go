@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"stillsuit/internal/config"
 )
 
 // glabCmd is the glab binary. Tests replace it.
@@ -24,11 +26,13 @@ var glabTimeout = 10 * time.Second
 // from the glab call, so the token comes from the glab login.
 var glabTokenEnv = []string{"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"}
 
-// HostToken reads the token for host with `glab config get token --host`.
-// It runs in home, not in the project dir, because glab falls back to a
-// repo-local config that the agent can write. The token is never part of
-// an error.
-func HostToken(ctx context.Context, host, home string) (string, error) {
+// HostToken reads the token for the host of g with `glab config get token
+// --host`. glab keys its hosts by host name, so the context root is not
+// part of the lookup. It runs in home, not in the project dir, because
+// glab falls back to a repo-local config that the agent can write. The
+// token is never part of an error.
+func HostToken(ctx context.Context, g config.GitLab, home string) (string, error) {
+	host := g.Host
 	if _, err := exec.LookPath(glabCmd); errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 		return "", errors.New("gitlab: glab not found, the gitlab section needs it")
 	}
@@ -63,7 +67,8 @@ func HostToken(ctx context.Context, host, home string) (string, error) {
 	}
 	tok := strings.TrimSpace(out.String())
 	if tok == "" {
-		return "", fmt.Errorf("gitlab: glab has no token for %s, run glab auth login --hostname %s", host, host)
+		// glab login splits host/root into the host and its subfolder.
+		return "", fmt.Errorf("gitlab: glab has no token for %s, run glab auth login --hostname %s", host, g.Loaded())
 	}
 	if !validToken(tok) {
 		return "", fmt.Errorf("gitlab: glab returned a token for %s with a space or a character outside printable ASCII", host)

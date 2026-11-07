@@ -60,9 +60,25 @@ func TestLoadGitLabRejects(t *testing.T) {
 		"missing perms":     {`{"gitlab":{"host":"h.example","rules":[{"match":"a/b"}]}}`, "missing permissions"},
 		"bad permissions":   {`{"gitlab":{"host":"h.example","rules":[{"match":"a/b","permissions":"admin"}]}}`, "unknown permissions"},
 		"empty permissions": {`{"gitlab":{"host":"h.example","rules":[{"match":"a/b","permissions":""}]}}`, "unknown permissions"},
-		"scheme":            {host("https://gitlab.example.com"), "host"},
+		"scheme":            {host("https://gitlab.example.com"), "has a scheme"},
 		"port":              {host("gitlab.example.com:443"), "host"},
-		"path":              {host("gitlab.example.com/x"), "host"},
+		"root slashes":      {host("gitlab.example.com//"), "empty segment"},
+		"root double":       {host("gitlab.example.com/git//"), "empty segment"},
+		"root inner double": {host("gitlab.example.com/a//b"), "empty segment"},
+		"root dot":          {host("gitlab.example.com/."), "the segment"},
+		"root dotdot alone": {host("gitlab.example.com/.."), "the segment"},
+		"root dotdot":       {host("gitlab.example.com/a/../b"), "the segment"},
+		"root unicode":      {host("gitlab.example.com/g\u00eft"), "character"},
+		"root query":        {host("gitlab.example.com/git?x"), "character"},
+		"root hash":         {host("gitlab.example.com/git#x"), "character"},
+		"root percent":      {host("gitlab.example.com/g%2Fit"), "character"},
+		"root space":        {host("gitlab.example.com/a b"), "character"},
+		"root colon":        {host("gitlab.example.com/a:b"), "character"},
+		"root bad host":     {host("https://gitlab.example.com/git"), "has a scheme"},
+		"root port":         {host("gitlab.example.com:443/git"), "host"},
+		"root ip":           {host("192.0.2.1/git"), "IP address"},
+		"root github":       {host("GitHub.com/git"), "GitHub"},
+		"root sub github":   {host("api.github.com/git"), "GitHub"},
 		"ip":                {host("192.0.2.1"), "IP address"},
 		"empty host":        {host(""), "host"},
 		"wildcard host":     {host("*.example.com"), "host"},
@@ -98,6 +114,29 @@ func TestLoadGitLabHostAccepted(t *testing.T) {
 		c, err := loadString(t, `{"gitlab":{"host":"`+h+`","rules":[]}}`)
 		if err != nil || c.GitLab.Host != h {
 			t.Errorf("%s: got %+v, %v", h, c.GitLab, err)
+		}
+	}
+}
+
+func TestLoadGitLabRoot(t *testing.T) {
+	for _, tc := range []struct{ in, host, root, loaded string }{
+		{"GitLab.Example.com", "gitlab.example.com", "", "gitlab.example.com"},
+		{"GitLab.Example.com/", "gitlab.example.com", "", "gitlab.example.com"},
+		{"GitLab.Example.com/Git", "gitlab.example.com", "Git", "gitlab.example.com/Git"},
+		{"gitlab.example.com/git/", "gitlab.example.com", "git", "gitlab.example.com/git"},
+		{"gitlab.example.com/a/B/c-d_e.f", "gitlab.example.com", "a/B/c-d_e.f", "gitlab.example.com/a/B/c-d_e.f"},
+		{"gitlab.example.com/github.com", "gitlab.example.com", "github.com", "gitlab.example.com/github.com"},
+		{"gitlab.example.com/192.0.2.1", "gitlab.example.com", "192.0.2.1", "gitlab.example.com/192.0.2.1"},
+		{"gitlab.example.com/.git", "gitlab.example.com", ".git", "gitlab.example.com/.git"},
+		{"gitlab.example.com/a..b/...", "gitlab.example.com", "a..b/...", "gitlab.example.com/a..b/..."},
+	} {
+		c, err := loadString(t, `{"gitlab":{"host":"`+tc.in+`","rules":[]}}`)
+		if err != nil {
+			t.Errorf("%s: %v", tc.in, err)
+			continue
+		}
+		if c.GitLab.Host != tc.host || c.GitLab.Root != tc.root || c.GitLab.Loaded() != tc.loaded {
+			t.Errorf("%s: got %q, %q, %q", tc.in, c.GitLab.Host, c.GitLab.Root, c.GitLab.Loaded())
 		}
 	}
 }

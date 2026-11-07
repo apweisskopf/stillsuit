@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"stillsuit/internal/config"
 	"stillsuit/internal/session"
 )
 
@@ -25,7 +26,7 @@ func newSession(t *testing.T) *session.Session {
 
 func TestWriteToken(t *testing.T) {
 	s := newSession(t)
-	c, err := WriteToken(s, "gitlab.example.com", fakeToken)
+	c, err := WriteToken(s, config.GitLab{Host: "gitlab.example.com"}, fakeToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestWriteToken(t *testing.T) {
 	}
 
 	// The file is written once.
-	if _, err := WriteToken(s, "gitlab.example.com", "glpat-other"); err == nil {
+	if _, err := WriteToken(s, config.GitLab{Host: "gitlab.example.com"}, "glpat-other"); err == nil {
 		t.Error("second write: no error")
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, "token")); string(data) != fakeToken {
@@ -91,7 +92,7 @@ func TestWriteTokenNarrowsDir(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(s.Dir, "gitlab"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteToken(s, "gitlab.example.com", fakeToken); err != nil {
+	if _, err := WriteToken(s, config.GitLab{Host: "gitlab.example.com"}, fakeToken); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(filepath.Join(s.Dir, "gitlab"))
@@ -115,7 +116,7 @@ func TestWriteTokenRefuses(t *testing.T) {
 		"high byte":   {"gitlab.example.com", "glpat-a\x80"},
 	} {
 		s := newSession(t)
-		if _, err := WriteToken(s, tc.host, tc.token); err == nil {
+		if _, err := WriteToken(s, config.GitLab{Host: tc.host}, tc.token); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 		if _, err := os.Stat(filepath.Join(s.Dir, "gitlab", "token")); !os.IsNotExist(err) {
