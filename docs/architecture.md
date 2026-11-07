@@ -258,7 +258,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove` and `exec`. A `kindCmd` per kind holds the values and the output of that kind |
 | `internal/app` | start and stop order, preflight, project and added dir guard, finding the known_hosts files with `ssh -G` |
 | `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) and the `current_repo` levels |
-| `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the default level per repo, escapes remote names and URLs for output |
+| `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the default level per repo, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
 | `internal/session` | session dir, lock, log, sweep, shared types |
 | `internal/control` | control channel: server, client transport, session record, kind registry |
 | `internal/ghproxy` | GitHub proxy |

@@ -134,13 +134,14 @@ The pins file records the remotes of each dir at its first start. Later starts c
 - `remotes` holds every remote of the repo with all its fetch and push URLs, on any host. The remote name is stored as git has it.
 - The user part and password are removed from every URL before it is stored or printed. This holds for all forms: `https://me:secret@github.com/me/app.git` becomes `https://github.com/me/app.git`, `git@github.com:up/app.git` becomes `github.com:up/app.git`.
 - `pinned_at` is the UTC time of the write. It is for the reader only.
+- JSON cannot hold bytes that are not valid UTF-8. When the dir path, a remote name or a remote URL is not valid UTF-8, the start fails with exit code 1 before the pins file is read. The message names the bad value, escaped. It says to rename the dir or remote or to fix the URL, or to start from another dir. Nothing is written. When no level can grant anything, nothing is read and nothing fails.
 
 ### First start
 
 The first start in a dir is a start with no entry for that dir.
 
 - stillsuit adds an entry for the dir with its current remotes.
-- It also adds an entry when the dir is not a git repo or has no remotes. `remotes` is then empty. So a remote that the agent adds later is caught at the next start. The cost is one hand delete after the developer runs `git init` and a first `git remote add`.
+- It also adds an entry when the dir is not a git repo, is not the top level of a work tree or has no remotes. Not the top level means a subdir of a repo, a bare repo or a dir inside `.git`. `remotes` is then empty. So a remote that the agent adds later is caught at the next start. The cost is one hand delete after the developer runs `git init` and a first `git remote add`.
 - When no level can grant anything, stillsuit reads no remotes and writes no entry. That is when all levels are `no`, counting the GitLab levels as `no` without a `gitlab` section.
 - When git is missing or fails, no entry is written.
 - stillsuit prints the pinned remotes, see [Output](#output).
@@ -176,7 +177,7 @@ The agent can edit .git/config. Check the remotes with `git remote -v`.
 If the change is yours, delete the entry "/work/app" from ~/.config/stillsuit/pins.json and start again.
 ```
 
-The message names the file with `~` for the home dir. Remote names and URLs in it are escaped, see [Output](#output).
+The message names the file with `~` for the home dir. The dir, remote names and URLs in it are escaped, see [Output](#output). The entry is named as its JSON key in the file, with each character outside printable ASCII written as `\uXXXX`.
 
 ### Fix after a real change
 
@@ -201,7 +202,7 @@ Deleting the whole file is not the same. It trusts the current remotes of every 
 - A write takes an exclusive lock on `~/.config/stillsuit/pins.lock`, reads the file again, adds the entry, writes a temp file in the same dir and renames it. A reader never sees half a file.
 - The write waits for the lock up to 10 seconds. After that the start fails with exit code 1, and the message names the lock file.
 - Two first starts in the same dir: the second one finds the entry of the first under the lock. It does not write and compares with that entry instead, in step 5 of [session.md](session.md#start). A mismatch fails the start with exit code 1 and the message of [Later starts](#later-starts). At that point the lock file may already exist. It is the only side effect.
-- The lock call fails with `ENOLCK`, `EOPNOTSUPP` or `ENOSYS` when the file system has no working locks, for example on some NFS homes. The write then runs without the lock. Two first starts in different dirs at the same time can then lose one entry. That dir is pinned again at its next start.
+- The lock call fails with `ENOLCK`, `EOPNOTSUPP`, `ENOTSUP` or `ENOSYS` when the file system has no working locks, for example on some NFS homes. The write then runs without the lock. Two first starts in different dirs at the same time can then lose one entry. That dir is pinned again at its next start.
 - Any other error of the lock call fails the start with exit code 1.
 
 ## Output
@@ -225,6 +226,7 @@ Remote names and URLs come from `.git/config`, which the agent can write. Every 
 
 - A remote name is written as it is when it has only letters, digits, `.`, `_` and `-`. Any other name is written in double quotes. Inside the quotes, `"`, `\`, spaces and bytes outside printable ASCII are written as `\xNN`. The raw name is cut to 64 bytes first, then escaped. A cut name gets `...` right after it.
 - In a URL, `"`, `\`, spaces and bytes outside printable ASCII are written as `\xNN`. The raw URL is cut to 256 bytes first, then escaped. A cut URL gets `...` right after it.
+- The dir path in the pin lines and in the failure message is escaped like a URL, but never cut.
 - This also holds for the GitHub proxy deny message and log lines that name a remote, see [github-proxy.md](github-proxy.md#default-grant).
 
 ## Accepted risks
