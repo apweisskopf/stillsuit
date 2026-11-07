@@ -9,7 +9,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Component | What it does | Runs on |
 | --- | --- | --- |
 | GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to allowed ones. See [github-proxy.md](spec/github-proxy.md). | host |
-| GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules into project ids, mints the session token, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git and `glab` in the container, and sets `STILLSUIT_GITLAB_HOST`. With a context root it also sets `STILLSUIT_GITLAB_ROOT`. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
+| GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules and the default grant of the current repo into project ids, mints the session token, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git and `glab` in the container, and sets `STILLSUIT_GITLAB_HOST`. With a context root it also sets `STILLSUIT_GITLAB_ROOT`. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
 | SSH agent filter | Serves a filtered ssh-agent to the container over TCP. Checks binds and sign requests against the `user@host` allowlist and passes allowed ones to the host agent. See [ssh.md](spec/ssh.md). | host |
 | CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
 | Image build | Builds the image from an embedded Containerfile. Bakes in the stillsuit CA, the optional upstream proxy CA, the `gh` wrapper and the `glab` wrapper. Installs `glab` from its release `.deb` with a checksum check. See [image.md](spec/image.md). | host (podman build) |
@@ -272,7 +272,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
 | `internal/claudetoken` | Claude token |
 | `internal/awscreds` | AWS credential writer and the `aws` kind of the control channel |
-| `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint, revoke, the `gitlab/` dir and the git config |
+| `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint with the default grants, revoke, the `gitlab/` dir and the git config |
 | `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
 | `internal/container` | container run |
 | `internal/proxyenv` | proxy helpers shared by `container`, `image`, `ghproxy` and `gitlab`: the loopback rewrite and the safe upstream proxy lookup |
@@ -289,7 +289,7 @@ Import rules:
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation it returns "needs lookup" with the node id and type. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the tests import `internal/config` for the test helper `HostProxyCA`.
-- `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy`. `internal/gitlab/rules` imports no other stillsuit package.
+- `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy` or `internal/currentrepo`. It takes the default grants as its own `DefaultGrant` list. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
 - `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types.
 - `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.

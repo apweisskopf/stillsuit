@@ -45,6 +45,10 @@ var errListTimeout = errors.New("project list timeout")
 type Config struct {
 	// GitLab is the gitlab section of the config.
 	GitLab *config.GitLab
+	// Defaults are the default grants for the current repo. They apply to
+	// a project that no rule matches. The caller builds them from the
+	// remotes of the current dir. Empty when there is none.
+	Defaults []DefaultGrant
 	// HostToken is the token from HostToken, read in the preflight. Kept
 	// in memory only.
 	HostToken string
@@ -77,6 +81,18 @@ type Config struct {
 	now func() time.Time
 }
 
+// DefaultGrant is the default grant of one project of the current repo.
+type DefaultGrant struct {
+	// Path is the project path without the context root. It is compared
+	// without case.
+	Path string
+	// Level is rules.Read, rules.Write or "no". "no" grants nothing.
+	Level string
+	// Remote is the remote name for messages. The caller has escaped it
+	// and cut it to length. It is printed as it is.
+	Remote string
+}
+
 // Token is the session token of one session. Close revokes it.
 type Token struct {
 	cfg   Config
@@ -95,8 +111,8 @@ func (t *Token) Value() string { return t.value }
 func (t *Token) Name() string { return t.rec.Name }
 
 // Start revokes the tokens of dead sessions, lists the projects the
-// developer is a member of, matches them against the rules and mints the
-// session token. See docs/spec/gitlab.md.
+// developer is a member of, matches them against the rules and the
+// default grants and mints the session token. See docs/spec/gitlab.md.
 //
 // It returns a nil Token and no error when no project matched. Nothing is
 // minted then. A non-nil Token, also one returned with an error, has a
@@ -143,7 +159,7 @@ func Start(ctx context.Context, cfg Config) (*Token, error) {
 		rs[i] = rules.Rule{Match: r.Match, Permissions: r.Permissions}
 	}
 	var projects []project
-	if len(rs) > 0 {
+	if len(rs) > 0 || hasDefault(cfg.Defaults) {
 		if projects, err = listProjects(ctx, c); err != nil {
 			return nil, withHint(err, host)
 		}
@@ -154,9 +170,18 @@ func Start(ctx context.Context, cfg Config) (*Token, error) {
 	if err != nil {
 		return nil, err
 	}
+	granted, err := applyDefaults(cfg, rs, projects, sets)
+	if err != nil {
+		return nil, err
+	}
 	if len(sets[rules.Read]) == 0 && len(sets[rules.Write]) == 0 {
-		warn(cfg, "gitlab: no project matches any rule, no token minted")
+		if len(rs) > 0 || hasDefault(cfg.Defaults) {
+			warn(cfg, "gitlab: no project matches any rule or default grant, no token minted")
+		}
 		return nil, nil
+	}
+	for _, g := range granted {
+		fmt.Fprintf(cfg.Stderr, "stillsuit: default gitlab %s for %s (remote %s)\n", g.Level, clean(g.Path), g.Remote)
 	}
 	for _, set := range []string{rules.Read, rules.Write} {
 		for _, p := range sets[set] {
@@ -366,6 +391,52 @@ func matchProjects(rs []rules.Rule, projects []project, unused func(n int, match
 		slices.SortFunc(s, func(a, b project) int { return cmp.Compare(a.ID, b.ID) })
 	}
 	return sets, nil
+}
+
+// hasDefault reports whether a default grant gives read or write.
+func hasDefault(ds []DefaultGrant) bool {
+	for _, d := range ds {
+		if d.Level != "no" {
+			return true
+		}
+	}
+	return false
+}
+
+// applyDefaults adds the projects of the default grants that no rule
+// matches to sets, keeping each set sorted by project id. A default that
+// names no project of the list gets a warning. It returns the defaults
+// that were applied. Each gets one log line.
+func applyDefaults(cfg Config, rs []rules.Rule, projects []project, sets map[string][]project) ([]DefaultGrant, error) {
+	var granted []DefaultGrant
+	var seen []string
+	for _, d := range cfg.Defaults {
+		if d.Level == "no" {
+			continue
+		}
+		// The first default of a project wins. Later ones are ignored.
+		if slices.ContainsFunc(seen, func(s string) bool { return strings.EqualFold(s, d.Path) }) {
+			continue
+		}
+		seen = append(seen, d.Path)
+		if _, ok := rules.TokenPermissions(d.Level); !ok {
+			return nil, fmt.Errorf("gitlab: default grant for %s has unknown level %q", clean(d.Path), d.Level)
+		}
+		i := slices.IndexFunc(projects, func(p project) bool { return strings.EqualFold(p.Path, d.Path) })
+		if i < 0 {
+			warn(cfg, fmt.Sprintf("gitlab: default not in project list for %s (remote %s)", clean(d.Path), d.Remote))
+			continue
+		}
+		p := projects[i]
+		if _, ok := rules.Find(rs, p.Path); ok {
+			continue
+		}
+		sets[d.Level] = append(sets[d.Level], p)
+		slices.SortFunc(sets[d.Level], func(a, b project) int { return cmp.Compare(a.ID, b.ID) })
+		fmt.Fprintf(cfg.Log, "gitlab: default %s for %s (remote %s)\n", d.Level, clean(d.Path), d.Remote)
+		granted = append(granted, d)
+	}
+	return granted, nil
 }
 
 // scope is one entry of granular_scopes in the mint request. The user

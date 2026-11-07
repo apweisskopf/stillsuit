@@ -293,7 +293,7 @@ func TestStartNoProjectMatches(t *testing.T) {
 	}
 	want := "stillsuit: warning: gitlab: rule 1 (a/b) matches no project\n" +
 		"stillsuit: warning: gitlab: rule 2 (c/**) matches no project\n" +
-		"stillsuit: warning: gitlab: no project matches any rule, no token minted\n"
+		"stillsuit: warning: gitlab: no project matches any rule or default grant, no token minted\n"
 	if stderr.String() != want {
 		t.Errorf("stderr %q", stderr.String())
 	}
