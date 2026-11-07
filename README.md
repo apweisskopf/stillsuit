@@ -137,15 +137,16 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 | Key | Meaning |
 | --- | --- |
-| `github` | Ordered rules. The first match wins. No match or no key means no GitHub access. |
-| `gitlab` | One self-hosted host and ordered rules for projects. No key means GitLab is off. |
+| `github` | Ordered rules. The first match wins. No match means no GitHub access, except for the repo in the current dir, see `current_repo`. |
+| `gitlab` | One self-hosted host and ordered rules for projects. `rules` is optional. No key means GitLab is off. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
 | `ssh_hosts` | SSH logins the agent may use. Flags replace this list. |
+| `current_repo` | Access levels for the repo in the current dir, without a rule. See [Current repo](#current-repo). |
 | `proxy_ca_file` | PEM file with extra CA certificates, absolute or starting with `~/`. |
 
 ## GitHub
 
-Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included.
+Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included. The repo in the current dir gets the default grant, see [Current repo](#current-repo).
 
 - `read`: clone, fetch, REST reads and GraphQL queries.
 - `write`: also push, releases, and create, edit, close, reopen and comment on PRs and issues through `gh`.
@@ -155,7 +156,7 @@ These stay denied, also with `write`: merge, any delete, changes to repo setting
 What to watch out for:
 
 - A force push or a changed workflow file in a push passes. Branch protection on the server is the real guard.
-- Account-level reads and all GraphQL queries are allowed as soon as any rule exists. The agent can read repos that no rule matches, for example with `gh search`.
+- Account-level reads and all GraphQL queries are allowed as soon as any rule or default grant exists. The agent can read repos that no rule matches, for example with `gh search`.
 - git, tools that call git, and `gh` use the proxy. A plain `curl https://api.github.com` does not and fails with an auth error.
 - Any process in the container can use the proxy. The rules are the only limit.
 - SSH remotes for github.com are rewritten to HTTPS, so they work through the proxy.
@@ -163,6 +164,28 @@ What to watch out for:
 - A denied request shows `stillsuit: denied by GitHub proxy: ...` and the reason. It names the config rule when one matched.
 
 Details: [docs/spec/github-proxy.md](docs/spec/github-proxy.md).
+
+## Current repo
+
+When the current dir is the top level of a git repo, the session gets access to that repo on GitHub and on the configured GitLab host without a rule.
+
+```json
+{
+  "current_repo": {
+    "github": { "origin": "write", "other_remotes": "read" },
+    "gitlab": { "origin": "read", "other_remotes": "no" }
+  }
+}
+```
+
+- `origin` sets the level for the `origin` remote, `other_remotes` for all other remotes. Each level is `no`, `read` or `write`.
+- Every missing level is `read`, so an empty config gives read access to the current repo.
+- A rule that matches the repo wins over the default. That includes rules added with `stillsuit add github`. Removing rules never removes the default.
+- On GitHub a default grant also opens GraphQL queries and search, which can read every repo your token can read. Set both GitHub levels to `no` for a session without GitHub access.
+- The first start in a dir pins its remotes in `~/.config/stillsuit/pins.json`. A later start fails if a remote changed. Delete the entry of the dir to accept the change.
+- `stillsuit ps` and `list github` do not show default grants yet.
+
+Details: [docs/spec/current-repo.md](docs/spec/current-repo.md).
 
 ## GitLab
 

@@ -140,7 +140,7 @@ ID          STARTED           PROJECT          AWS  GITHUB  SSH
 | STARTED | the local start time, to the minute |
 | PROJECT | the project dir, with the home dir written as `~` |
 | AWS | the number of AWS profiles, `-` for none |
-| GITHUB | the number of GitHub rules, `-` when the session has no `github` section and no rule was added |
+| GITHUB | the number of GitHub rules, `-` when the session has no `github` section and no rule was added. Default grants for the current repo are not shown yet, see [GitHub](#github). |
 | SSH | the number of SSH hosts, `-` for none |
 
 - `ps` asks all sessions in parallel. Each gets 2 seconds. A session that does not answer in time shows `no answer` in place of the three counts.
@@ -184,7 +184,7 @@ ssh
 ```
 
 - Each kind shows the lines described in [list aws](#list-aws), [list github](#list-github) and [list ssh](#list-ssh).
-- A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`.
+- A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`. Default grants for the current repo are not shown yet, see [GitHub](#github).
 - The output is for people. The layout may change.
 
 ## Control channel
@@ -298,19 +298,23 @@ Accepted risk: a remove from two profiles to one creates a default. The agent th
 
 `add github MATCH PERMISSIONS` adds one rule. `remove github MATCH...` removes rules. `list github` shows the rules in order.
 
+The default grants for the current repo are not rules, see [current-repo.md](current-repo.md). They are fixed at start and stay for the whole session. `ps` and `list github` do not show them yet.
+
 ### add github
 
 - MATCH and PERMISSIONS follow the rules of the `github` section, see [cli.md](cli.md#the-github-section). A bad rule is an error with exit code 2.
 - The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. A rule added during a session is meant to apply now. At the end it would often sit behind a wider rule and never match.
 - A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
 - The first rule added to a session without a `github` section starts the list. From then on, denials say `no github rule matches` and no longer `no github section`.
-- The first rule also opens the account-level reads and GraphQL queries that are allowed whenever any rule exists, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
+- The first rule also opens the account-level reads and GraphQL queries that are allowed whenever any rule exists, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo). With a default grant of `read` or `write` they are already open.
+- An added rule wins over the default grant for the repos it matches, also when it grants less. So `add github` can lower a default grant.
 
 ### remove github
 
 - Removes the rules whose match equals MATCH, compared without case.
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
-- Rules from the config can be removed too. Removing the last rule leaves an empty list, which denies all GitHub access.
+- Rules from the config can be removed too. Removing the last rule leaves an empty list. That denies all GitHub access, except what the default grant allows.
+- A remove never removes the default grant. To start without it, set its level to `no` in the config, see [current-repo.md](current-repo.md).
 
 What remove does not take back, an accepted risk:
 

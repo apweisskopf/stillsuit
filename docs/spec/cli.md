@@ -82,8 +82,9 @@ Dirs cannot be added to a running session yet. The `dir` command word is reserve
 | `aws_profiles` | none | List of AWS profile names used when no `--aws-profile` flag is given. Flags replace the list. |
 | `ssh_hosts` | none | List of `user@host` or `user@host:port` entries used when no `--ssh-host` flag is given. Flags replace the list. See [SSH hosts](#ssh-hosts) and [ssh.md](ssh.md). |
 | `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS or a GitLab host with a private CA. A leading `~/` is expanded to the home dir. The GitHub proxy, the GitLab calls on the host, the image and the image build all trust it, see [image.md](image.md). |
-| `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied. See below. |
+| `github` | none | Ordered list of GitHub access rules. Without it, only the default grant for the current repo applies. See below. |
 | `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
+| `current_repo` | `read` for every level | Access levels for the repo in the current dir, per forge. See [The `current_repo` section](#the-current_repo-section). |
 
 The file is read strictly. These are errors, and the message names the file:
 
@@ -93,7 +94,8 @@ The file is read strictly. These are errors, and the message names the file:
 - a relative `proxy_ca_file` after `~/` expansion
 - a `github` rule with unknown keys, a missing `match` or `permissions`, or an unknown permission name
 - a `github` match that is not `owner/repo`, that has an empty part, that has a character other than letters, digits, `-`, `_`, `.` and `*`, or that has a `.` in the owner part. GitHub owner names have no dots.
-- a `gitlab` value that is not an object, unknown keys in it, a missing `host` or `rules`, or a rule that breaks the [GitLab rules](#the-gitlab-section)
+- a `gitlab` value that is not an object, unknown keys in it, a missing `host`, or a rule that breaks the [GitLab rules](#the-gitlab-section)
+- a `current_repo` value that is not an object, unknown keys in it or in a forge object, or a level other than `no`, `read` or `write`. Levels are lowercase, so `Write` is an error.
 - an `ssh_hosts` value that is not a list of strings, an entry that breaks the [SSH host rules](#ssh-hosts), or a duplicate entry. A duplicate `--ssh-host` flag is not an error, it counts once. This is the same as for AWS profiles.
 
 ### The `github` section
@@ -109,9 +111,10 @@ The file is read strictly. These are errors, and the message names the file:
 ```
 
 - Each rule has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`).
-- The first matching rule wins. A repo that matches no rule is denied, reads included.
-- A missing section or an empty list is valid. Every GitHub request is then denied. The message says `no github section` for a missing section and `no github rule matches` for an empty list.
-- There are no defaults and no old-format fallback. A config without the section has no GitHub access.
+- The first matching rule wins. A repo that matches no rule gets the default grant if it is a remote of the current repo, see [current-repo.md](current-repo.md). Every other repo is denied, reads included.
+- A missing section or an empty list is valid. Only the default grant for the current repo then applies, see [current-repo.md](current-repo.md). Every other repo is denied. The message says `no github section` for a missing section and `no github rule matches` for an empty list.
+- A rule that matches the current repo wins over the default grant, also when it grants less.
+- There is no old-format fallback.
 
 The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md#access-rules). Rules and permission sets are separate on purpose, so custom sets and finer rules can come later without a change of shape.
 
@@ -134,11 +137,32 @@ The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md
 - The context root is everything after the first `/`. It has one or more segments split by `/`. A segment is not empty, uses only letters, digits, `.`, `_` and `-`, and is not `.` or `..`. One trailing `/` is stripped first, then these rules apply. `host/` loads as `host`. `host/git//` is an error. Anything else is a config error, for example `?`, `#`, `%` or `//`.
 - The host name is compared without case and lowercased when the config is loaded. The context root keeps its case.
 - The host name must not be `github.com`, `api.github.com`, `uploads.github.com` or a subdomain of `github.com`.
-- `rules` is a list. Each rule has `match` and `permissions` (`read` or `write`) and no other key.
+- `rules` is a list. Each rule has `match` and `permissions` (`read` or `write`) and no other key. A missing `rules` counts as an empty list.
 - `match` is `**` alone or has at least two segments split by `/`. A segment is not empty and uses letters, digits, `-`, `_`, `.` and `*`. A `**` segment is allowed, but `**` must be a whole segment. `***` is an error.
-- An empty `rules` list is valid. No project gets access.
+- An empty `rules` list is valid. Only the default grant for the current repo then applies, see [current-repo.md](current-repo.md).
 
 The meaning of the rules is in [gitlab.md](gitlab.md#rules).
+
+### The `current_repo` section
+
+```json
+{
+  "current_repo": {
+    "github": { "origin": "write", "other_remotes": "read" },
+    "gitlab": { "origin": "read", "other_remotes": "no" }
+  }
+}
+```
+
+- `github` and `gitlab` are objects. Each holds `origin` and `other_remotes`, and no other key.
+- `origin` is the level for the remote named `origin`. `other_remotes` is the level for every other remote.
+- A level is `no`, `read` or `write`, lowercase.
+- Every missing part means `read`: a missing level, a missing forge object or a missing section. So an empty config gives read access to the current repo on GitHub.
+- A GitHub default grant of `read` or `write` also opens the reads that are not tied to a repo, GraphQL queries and search included. So an empty config started in a dir with a GitHub remote can read every repo your token can read, file contents included. Set both GitHub levels to `no` to keep a session without GitHub access. See [current-repo.md](current-repo.md#accepted-risks).
+- The `gitlab` levels have no effect without a `gitlab` section.
+- Explicit rules win over these levels.
+
+The meaning is in [current-repo.md](current-repo.md).
 
 ### SSH hosts
 
@@ -176,7 +200,7 @@ These are the codes of a session start. Commands have their own, see [control.md
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, token, GitLab token mint, image, proxy, SSH agent filter, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
+| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, proxy, SSH agent filter, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
 | 2 | bad arguments, `--bare`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
@@ -214,6 +238,7 @@ Before any side effect or slow step, stillsuit checks the host. It prints one li
 - `aws` is missing while AWS profiles are set
 - `claude` is missing while no Claude token file exists
 - `proxy_ca_file` does not exist
+- a remote of the current repo that gets a default grant changed since its dir was pinned, or `pins.json` cannot be read or parsed, see [current-repo.md](current-repo.md#pins)
 - SSH hosts are set and `SSH_AUTH_SOCK` is unset or empty, or the agent does not answer, see [ssh.md](ssh.md#host-agent)
 - SSH hosts are set and `ssh` is missing, `ssh -G` fails for an entry, or a known_hosts path is not allowed or cannot be read, see [ssh.md](ssh.md#known-hosts-files)
 - an SSH host has no usable key and no usable CA key in its known_hosts files, one line per entry, see [ssh.md](ssh.md#known-hosts-files)

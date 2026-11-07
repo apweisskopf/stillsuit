@@ -4,6 +4,7 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 
 ## Follow-ups
 
+- GitHub: check every GraphQL query and search per repo, so a rule or a default grant for one repo no longer opens reads of all repos the token can read, see [spec/current-repo.md](spec/current-repo.md#accepted-risks).
 - Pin the base image by digest.
 - Pin the apt key fingerprints and verify the AWS CLI signature.
 - Remove old `stillsuit:*` image tags after a rebuild.
