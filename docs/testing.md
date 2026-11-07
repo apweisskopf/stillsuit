@@ -62,6 +62,7 @@ Rules:
 - GitLab, see [GitLab tests](#gitlab-tests)
 - the image files: the `glab` install script against fake `curl`, `dpkg` and `apt-get` (arch, URLs, version from the API answer, checksum match, mismatch and missing line, a failed API call or download, an unsupported arch, `sha256sum` shimmed with `shasum` on macOS) and the Containerfile order of the refresh arg and the glab install
 - SSH agent filter, with host keys generated in the test, crafted binds and sign data, and a fake host agent: allowed and denied pairs, an empty allowlist that denies the list, binds and signs with and without a host agent socket, every bind and sign reason in [spec/ssh.md](spec/ssh.md#logging), forwarding chains, binds passed on to the fake agent, a bind the fake agent refuses that the filter still accepts with an `agent-bind-fail` line, denied messages never reaching it, the log escaping of user names (quotes, `\xNN`, the 64-byte cut with `...`, an empty user), the password check, the known_hosts lookup (plain, hashed, `[host]:port`, a negated name on a plain line, a hashed name mixed with other names on a plain line, `@revoked`, `@cert-authority`), host certificates made by `ssh-keygen -s` and kept as test data (each `check`, the plain key fallback, revoked certificates and CA keys, no CA hosts, a host that is both key host and CA host, the order of the `missing=` list, a `*` principal with a `*` CA line) and the `ssh_hosts` and `--ssh-host` rules
+- the SSH allowlist of a running session: the filter rules on a swapped snapshot (an add, then bind and sign allowed on a connection opened before, a remove that denies the next sign on a bound connection, another user on the same host that survives a remove, a removed forwarding hop, a key revoked after the bind, the CA hosts from the current list), the ssh kind with a real filter and a fake check (all or nothing, a failed check, a cancel and a failed `known_hosts` write that change nothing, no host agent socket at start, duplicates and `already allowed`, revoked keys of an added file for every host and kept after a remove, `known_hosts` after each change, list and log order), the add checks with the agent socket and the writable dirs of the start (unset at start, no answer, a writable path, a key revoked before), and `add ssh`, `remove ssh` and `list ssh` in `cmd/stillsuit` with the prompt and the remove menu
 
 ### Integration
 
@@ -301,6 +302,14 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
     - `stillsuit remove aws <p2>`: the call without `--profile` works again, with `--profile <p2>` it fails.
     - Run `aws sso logout` on the host, then `stillsuit add aws <p1>` in a terminal: `aws sso login` starts once and the add works. With `</dev/null` it exits 1 and no login starts.
     - The session log has the `add aws` and `remove aws` lines and none of the keys or tokens. Compare on the host with `grep -c`, never inside the container.
+
+31. [ ] `add ssh` in a session started without hosts. Use a test host you control with its key in `~/.ssh/known_hosts` on the host. Start `stillsuit` with no `ssh_hosts` and no `--ssh-host`. In the container, `ssh-add -l` fails. From a second terminal run `stillsuit add ssh <user>@<host>`. Pass for each item:
+    - the command prints `Added ssh <user>@<host> keys=<n> cas=<m>` and exits 0. The log has the `host` line and `control: add ssh <user>@<host>`. `/etc/stillsuit/ssh/known_hosts` in the container has the host line.
+    - in the container, without a restart, `ssh-add -l` lists the keys and `ssh <user>@<host> true` works.
+    - `stillsuit add ssh <user>@<host>` again says it is already allowed. `stillsuit list ssh` shows the entry with `added`.
+    - `stillsuit remove ssh <user>@<host>`, then `ssh <user>@<host> true` in the container fails with a host key error, and with `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null` it fails with `Permission denied (publickey)`, because the filter denies the key list once no entry is left. The log has `control: remove ssh <user>@<host>`.
+    - `stillsuit add ssh <user>@unknown.invalid` exits 1 with the same line as the preflight, and `list ssh` shows `none`.
+    - start a session with `SSH_AUTH_SOCK` unset on the host. `stillsuit add ssh <user>@<host>` exits 1 and says that `SSH_AUTH_SOCK` was unset when the session started.
 
 ### Single checks
 

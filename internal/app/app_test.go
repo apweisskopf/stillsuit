@@ -50,6 +50,9 @@ type recorder struct {
 	sshDirHosts   []sshagent.HostKeys
 	sshDirRevoked []ssh.PublicKey
 	filterConfig  sshagent.Config
+	// sshCheckSocket and sshCheckWritable are what the add ssh check got.
+	sshCheckSocket   string
+	sshCheckWritable []string
 	// log is the session log.
 	log bytes.Buffer
 	// gitlabConfig is what the GitLab start got. gitlabNoMint makes it
@@ -134,6 +137,10 @@ func (f fakeFilter) Contribution() session.Contribution {
 	}}
 }
 func (f fakeFilter) Close() error { f.r.events = append(f.r.events, "close ssh filter"); return nil }
+func (f fakeFilter) Update([]sshagent.HostKeys, []ssh.PublicKey) error {
+	f.r.events = append(f.r.events, "update ssh filter")
+	return nil
+}
 
 // step records the event and fails if it is the chosen one.
 func (r *recorder) step(name string) error {
@@ -253,6 +260,12 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 				return nil, err
 			}
 			return fakeFilter{r}, nil
+		},
+		sshCheck: func(home, socket string, writable []string) sshagent.Checker {
+			r.sshCheckSocket, r.sshCheckWritable = socket, writable
+			return func(context.Context, []config.SSHHost, []ssh.PublicKey) (sshagent.Checked, error) {
+				return sshagent.Checked{}, errors.New("no check in this test")
+			}
 		},
 		newName: func() string { return "stillsuit-test" },
 		runContainer: func(_ context.Context, spec container.Spec) (int, error) {

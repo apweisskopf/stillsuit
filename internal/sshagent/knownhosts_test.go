@@ -11,8 +11,10 @@ import (
 	"crypto/rsa"
 	"crypto/sha1"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -144,7 +146,7 @@ func loadOne(path string, hosts []config.SSHHost) ([]HostKeys, []ssh.PublicKey, 
 	for i, h := range hosts {
 		entries[i] = HostFiles{Host: h, Paths: []string{path}}
 	}
-	return LoadKnownHosts(entries)
+	return LoadKnownHosts(entries, nil)
 }
 
 func TestKnownHostsLookup(t *testing.T) {
@@ -491,7 +493,7 @@ func TestLoadKnownHostsSeveralFiles(t *testing.T) {
 	// A key in several files counts once.
 	global := writeKnownHosts(t, line("h.example.com", k2), line("h.example.com", k3), line("@cert-authority *", ca))
 	global2 := writeKnownHosts(t, line("@cert-authority *.example.com", ca))
-	got, revoked, errs := LoadKnownHosts([]HostFiles{{Host: host(t, "u@h.example.com"), Paths: []string{user, global, global2}}})
+	got, revoked, errs := LoadKnownHosts([]HostFiles{{Host: host(t, "u@h.example.com"), Paths: []string{user, global, global2}}}, nil)
 	if len(errs) != 0 || len(got) != 1 || len(revoked) != 0 {
 		t.Fatalf("got %d hosts, %d revoked, errors %v", len(got), len(revoked), errs)
 	}
@@ -506,7 +508,7 @@ func TestLoadKnownHostsOtherEntryFile(t *testing.T) {
 	fa := writeKnownHosts(t, line("a.example.com", ka))
 	fb := writeKnownHosts(t, line("a.example.com", kb), line("b.example.com", kb))
 	a, b := host(t, "u@a.example.com"), host(t, "u@b.example.com")
-	got, _, errs := LoadKnownHosts([]HostFiles{{Host: a, Paths: []string{fa}}, {Host: b, Paths: []string{fb}}})
+	got, _, errs := LoadKnownHosts([]HostFiles{{Host: a, Paths: []string{fa}}, {Host: b, Paths: []string{fb}}}, nil)
 	if len(errs) != 0 || len(got) != 2 {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
@@ -514,7 +516,7 @@ func TestLoadKnownHostsOtherEntryFile(t *testing.T) {
 		t.Errorf("keys: %d, %d", len(got[0].Keys), len(got[1].Keys))
 	}
 	// Without its own file the entry has no key.
-	got, _, errs = LoadKnownHosts([]HostFiles{{Host: a, Paths: []string{fa}}, {Host: b, Paths: []string{fa}}})
+	got, _, errs = LoadKnownHosts([]HostFiles{{Host: a, Paths: []string{fa}}, {Host: b, Paths: []string{fa}}}, nil)
 	if len(got) != 1 || len(errs) != 1 || !strings.Contains(errs[0].Error(), b.String()) {
 		t.Errorf("got %d hosts, errors %v", len(got), errs)
 	}
@@ -541,7 +543,7 @@ func TestLoadKnownHostsRevokedAcrossEntries(t *testing.T) {
 	got, revoked, errs := LoadKnownHosts([]HostFiles{
 		{Host: host(t, "u@a.example.com"), Paths: []string{fa}},
 		{Host: host(t, "u@b.example.com"), Paths: []string{fb}},
-	})
+	}, nil)
 	if len(errs) != 0 || len(got) != 2 {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
@@ -562,19 +564,19 @@ func TestLoadKnownHostsMissingFiles(t *testing.T) {
 	global2 := filepath.Join(dir, "ssh_known_hosts2")
 	h := host(t, "u@h.example.com")
 	// A missing user file with a usable global file.
-	got, _, errs := LoadKnownHosts([]HostFiles{{Host: h, Paths: []string{user, user2, global, global2}}})
+	got, _, errs := LoadKnownHosts([]HostFiles{{Host: h, Paths: []string{user, user2, global, global2}}}, nil)
 	if len(errs) != 0 || len(got) != 1 || !sameKeys(got[0].Keys, []ssh.PublicKey{k}) {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
 	// A usable user file with a missing global file.
 	usableUser := writeKnownHosts(t, line("h.example.com", k))
-	got, _, errs = LoadKnownHosts([]HostFiles{{Host: h, Paths: []string{usableUser, global2}}})
+	got, _, errs = LoadKnownHosts([]HostFiles{{Host: h, Paths: []string{usableUser, global2}}}, nil)
 	if len(errs) != 0 || len(got) != 1 || !sameKeys(got[0].Keys, []ssh.PublicKey{k}) {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
 	// No key: the line names every file and marks the missing ones.
 	empty := writeKnownHosts(t, "# empty")
-	_, _, errs = LoadKnownHosts([]HostFiles{{Host: host(t, "deploy@build.example.com"), Paths: []string{user, user2, empty, global2}}})
+	_, _, errs = LoadKnownHosts([]HostFiles{{Host: host(t, "deploy@build.example.com"), Paths: []string{user, user2, empty, global2}}}, nil)
 	want := "ssh host deploy@build.example.com: no usable host key or CA key in " + user + " (missing), " + user2 + " (missing), " +
 		empty + ", " + global2 + " (missing). Connect once on the host to add it"
 	if len(errs) != 1 || errs[0].Error() != want {
@@ -591,7 +593,7 @@ func TestLoadKnownHostsReadOnce(t *testing.T) {
 	got, _, errs := LoadKnownHosts([]HostFiles{
 		{Host: host(t, "u@a.example.com"), Paths: []string{f, dir}},
 		{Host: host(t, "u@b.example.com"), Paths: []string{other, dir + "/"}},
-	})
+	}, nil)
 	if len(got) != 2 {
 		t.Fatalf("got %d hosts", len(got))
 	}
@@ -611,7 +613,7 @@ func TestLoadKnownHostsNotRegular(t *testing.T) {
 	got, _, errs := LoadKnownHosts([]HostFiles{
 		{Host: host(t, "u@a.example.com"), Paths: []string{dir}},
 		{Host: host(t, "u@b.example.com"), Paths: []string{link, ok}},
-	})
+	}, nil)
 	if len(got) != 1 {
 		t.Errorf("got %d hosts", len(got))
 	}
@@ -632,12 +634,12 @@ func TestLoadKnownHostsDevNull(t *testing.T) {
 	}
 	k := edKey(t)
 	f := writeKnownHosts(t, line("h.example.com", k))
-	got, _, errs := LoadKnownHosts([]HostFiles{{Host: host(t, "u@h.example.com"), Paths: []string{"/dev/null", link, f}}})
+	got, _, errs := LoadKnownHosts([]HostFiles{{Host: host(t, "u@h.example.com"), Paths: []string{"/dev/null", link, f}}}, nil)
 	if len(errs) != 0 || len(got) != 1 || !sameKeys(got[0].Keys, []ssh.PublicKey{k}) {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
 	// /dev/null reads as empty and is not missing.
-	_, _, errs = LoadKnownHosts([]HostFiles{{Host: host(t, "u@h.example.com"), Paths: []string{"/dev/null"}}})
+	_, _, errs = LoadKnownHosts([]HostFiles{{Host: host(t, "u@h.example.com"), Paths: []string{"/dev/null"}}}, nil)
 	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "in /dev/null. Connect") {
 		t.Errorf("errors %v", errs)
 	}
@@ -655,8 +657,36 @@ func TestLoadKnownHostsUnreadable(t *testing.T) {
 	got, _, errs := LoadKnownHosts([]HostFiles{
 		{Host: host(t, "u@a.example.com"), Paths: []string{path, ok}},
 		{Host: host(t, "u@b.example.com"), Paths: []string{ok, path}},
-	})
+	}, nil)
 	if len(got) != 2 || len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
+	}
+}
+
+// Revoked keys the session already has never count as a key of an entry
+// read later. They are not in the result.
+func TestLoadKnownHostsKnownRevoked(t *testing.T) {
+	k, ca, other := edKey(t), edKey(t), edKey(t)
+	f := writeKnownHosts(t,
+		line("h.example.com", k),
+		line("@cert-authority *.example.com", ca),
+		line("g.example.com", other),
+	)
+	got, revoked, errs := LoadKnownHosts([]HostFiles{
+		{Host: host(t, "u@h.example.com"), Paths: []string{f}},
+		{Host: host(t, "u@g.example.com"), Paths: []string{f}},
+	}, []ssh.PublicKey{k, ca})
+	if len(errs) != 1 {
+		t.Fatalf("errors %v", errs)
+	}
+	var nk *NoUsableKeyError
+	if !errors.As(errs[0], &nk) || nk.Host != host(t, "u@h.example.com") || !reflect.DeepEqual(nk.Files, []string{f}) {
+		t.Errorf("error %v", errs[0])
+	}
+	if len(got) != 1 || !sameKeys(got[0].Keys, []ssh.PublicKey{other}) || len(got[0].CAKeys) != 0 {
+		t.Errorf("got %+v", got)
+	}
+	if len(revoked) != 0 {
+		t.Errorf("revoked %v", revoked)
 	}
 }

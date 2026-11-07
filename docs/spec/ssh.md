@@ -403,6 +403,8 @@ Reasons:
 | `user-not-allowed` | the user and the host do not form an allowed pair |
 | `user-not-on-all-hosts` | the bind belongs to several hosts through a CA, and the user is allowed on some of them but not on all, and on no key host |
 
+A sign request whose last bind or a forwarding hop belongs to no allowed host after a remove is denied with `host-unknown`.
+
 Other line kinds: `auth-fail`, `agent-error` and `agent-bind-fail`.
 
 ## Changes during a session

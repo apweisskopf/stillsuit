@@ -279,3 +279,28 @@ func TestControlRegistersAWS(t *testing.T) {
 		t.Errorf("aws kind %v %v, names %v", k, ok, r.controlConfig.Kinds.Names())
 	}
 }
+
+// The registry order decides the order of list with no kind and of the
+// remove menu.
+func TestControlKindOrder(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	live := awscreds.NewLive(t.TempDir(), nil, nil)
+	st.awsCreds = func(context.Context, *session.Session, []string) (session.Contribution, *awscreds.Live, error) {
+		return session.Contribution{}, live, r.step("aws")
+	}
+	code, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir:  t.TempDir(),
+		Home:       r.home,
+		ProjectDir: t.TempDir(),
+		Stderr:     io.Discard,
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	want := []string{control.KindAWS, control.KindGitHub, control.KindSSH}
+	if got := r.controlConfig.Kinds.Names(); !reflect.DeepEqual(got, want) {
+		t.Errorf("kind order %v, want %v", got, want)
+	}
+}

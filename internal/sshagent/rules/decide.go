@@ -14,9 +14,10 @@ const (
 	methodHostbound    = "publickey-hostbound-v00@openssh.com"
 )
 
-// bind checks a session-bind. r is past the extension name. The checks
-// run in the order of the spec, the first that fails denies.
-func (c *Conn) bind(r *reader) Decision {
+// bind checks a session-bind on the allowlist a. r is past the extension
+// name. The checks run in the order of the spec, the first that fails
+// denies.
+func (c *Conn) bind(a *Allowlist, r *reader) Decision {
 	d := Decision{Kind: "bind"}
 
 	// 1. It parses with nothing left over.
@@ -57,19 +58,32 @@ func (c *Conn) bind(r *reader) Decision {
 	}
 
 	// 3. The host key belongs to an allowed host, through the plain key
-	// or for a certificate also through a CA key.
-	nb := bind{keyHosts: c.allow.keyHosts(hostKey)}
+	// or for a certificate also through a CA key. A certificate is
+	// checked once, here, with the clock at bind time.
+	nb := bind{hostKey: bytes.Clone(hostKey)}
 	if cert != nil {
-		if r, check := c.certHosts(&nb, cert, certBlob); r != "" {
-			d.Reason, d.Check = r, check
-			return d
-		}
+		cc := checkCert(cert, certBlob, c.now())
+		nb.cert = &cc
+		nb.caKey = cert.SignatureKey.Marshal()
 	}
-	if len(nb.keyHosts) == 0 && len(nb.caHosts) == 0 {
-		d.Reason = ReasonHostUnknown
+	keyHosts, caHosts, revoked, check := a.hostsOf(&nb)
+	if revoked {
+		d.Reason = ReasonCertRevoked
 		return d
 	}
-	nb.host = c.allow.firstName(nb.keyHosts, nb.caHosts)
+	if len(keyHosts) == 0 && len(caHosts) == 0 {
+		// cert-invalid when an allowed host has the CA key. The check is
+		// the first failed check for the first such host.
+		d.Reason, d.Check = ReasonHostUnknown, ""
+		if check != "" {
+			d.Reason, d.Check = ReasonCertInvalid, check
+		}
+		return d
+	}
+	nb.host = a.firstName(keyHosts, caHosts)
+	if len(caHosts) > 0 {
+		nb.ca = fingerprint(nb.caKey)
+	}
 	d.Host = nb.host
 
 	// 4. No earlier bind is for login, also not an equal one.
@@ -80,8 +94,8 @@ func (c *Conn) bind(r *reader) Decision {
 		}
 	}
 
-	// 5. An equal bind changes nothing and is not passed on. The hosts
-	// of the earlier bind stay, so the line shows them.
+	// 5. An equal bind changes nothing and is not passed on. The earlier
+	// bind stays as it is, so the line shows its hosts.
 	for _, b := range c.binds {
 		if bytes.Equal(b.sessionID, sessionID) && bytes.Equal(b.hostKey, hostKey) {
 			d.Host, d.CA = b.host, b.ca
@@ -104,7 +118,6 @@ func (c *Conn) bind(r *reader) Decision {
 		return d
 	}
 
-	nb.hostKey = bytes.Clone(hostKey)
 	nb.sessionID = bytes.Clone(sessionID)
 	nb.fwd = fwd
 	c.binds = append(c.binds, nb)
@@ -113,53 +126,62 @@ func (c *Conn) bind(r *reader) Decision {
 	return d
 }
 
-// certHosts sets the CA hosts of b for a host certificate. It returns
-// ReasonCertRevoked for a revoked certificate. It returns
-// ReasonCertInvalid when b has no key host and no CA host, but an
-// allowed host has the CA key. The check is then the first failed check
-// for the first such host in config order.
-func (c *Conn) certHosts(b *bind, cert *ssh.Certificate, blob []byte) (Reason, Check) {
-	ca := cert.SignatureKey.Marshal()
-	if c.allow.revoked[string(cert.Key.Marshal())] || c.allow.revoked[string(ca)] {
-		return ReasonCertRevoked, ""
+// hostsOf returns the allowed hosts of a that b belongs to: the key
+// hosts, which have the plain host key, and for a host certificate the
+// CA hosts, which have its CA key and that the certificate is valid for.
+// Both are in list order. A host can be in both. revoked is true for a
+// certificate whose plain key or CA key is revoked in a. It then belongs
+// to no host. first is the first failed certificate check for the first
+// host in list order that has the CA key, when there is no CA host.
+func (a *Allowlist) hostsOf(b *bind) (keyHosts, caHosts []*allowedHost, revoked bool, first Check) {
+	if b.cert != nil && (a.revoked[string(b.hostKey)] || a.revoked[string(b.caKey)]) {
+		return nil, nil, true, ""
 	}
-	var cc *certCheck
-	var first Check
-	for _, h := range c.allow.hosts {
-		if !h.cas[string(ca)] {
+	keyHosts = a.keyHosts(b.hostKey)
+	if b.cert == nil {
+		return keyHosts, nil, false, ""
+	}
+	for _, h := range a.hosts {
+		if !h.cas[string(b.caKey)] {
 			continue
 		}
-		if cc == nil {
-			v := checkCert(cert, blob, c.now())
-			cc = &v
-		}
-		check := cc.forHost(h.host)
+		check := b.cert.forHost(h.host)
 		if check == "" {
-			b.caHosts = append(b.caHosts, h)
+			caHosts = append(caHosts, h)
 		} else if first == "" {
 			first = check
 		}
 	}
-	if len(b.caHosts) > 0 {
-		b.ca = fingerprint(ca)
+	if len(caHosts) > 0 {
+		first = ""
 	}
-	if len(b.keyHosts) == 0 && len(b.caHosts) == 0 && first != "" {
-		return ReasonCertInvalid, first
-	}
-	return "", ""
+	return keyHosts, caHosts, false, first
 }
 
-// sign checks a sign request. b is the payload after the type byte.
-func (c *Conn) sign(b []byte) Decision {
+// sign checks a sign request on the allowlist a. b is the payload after
+// the type byte. The hosts of every bind come from a, so a bind accepted
+// before a change counts only for hosts that are allowed now.
+func (c *Conn) sign(a *Allowlist, b []byte) Decision {
 	d := Decision{Kind: "sign"}
-	// The host is known from the binds, so a sign line names it when there is a bind.
+	// The host is known from the binds, so a sign line names it when
+	// there is a bind. gone is set when a bind of the chain belongs to no
+	// allowed host now.
 	var last bind
-	if len(c.binds) > 0 {
-		last = c.binds[len(c.binds)-1]
-		d.Host = last.host
-		for _, h := range c.binds[:len(c.binds)-1] {
-			d.Via = append(d.Via, h.host)
+	var keyHosts, caHosts []*allowedHost
+	gone := false
+	for i := range c.binds {
+		kh, ch, _, _ := a.hostsOf(&c.binds[i])
+		name := a.firstName(kh, ch)
+		if name == "" {
+			gone = true
+			name = c.binds[i].host
 		}
+		if i < len(c.binds)-1 {
+			d.Via = append(d.Via, name)
+			continue
+		}
+		last, keyHosts, caHosts = c.binds[i], kh, ch
+		d.Host = name
 	}
 
 	r := newReader(b)
@@ -200,7 +222,12 @@ func (c *Conn) sign(b []byte) Decision {
 			return d
 		}
 	}
-	if r, missing := last.userCheck(u.user); r != "" {
+	// Every hop and the last bind must belong to an allowed host now.
+	if gone {
+		d.Reason = ReasonHostUnknown
+		return d
+	}
+	if r, missing := userCheck(keyHosts, caHosts, u.user); r != "" {
 		d.Reason, d.Missing = r, missing
 		return d
 	}
@@ -208,26 +235,26 @@ func (c *Conn) sign(b []byte) Decision {
 	return d
 }
 
-// userCheck says whether user may log in on the hosts of b. The user
-// must be allowed on one key host, or on every CA host. When the user is
-// allowed on some CA hosts but not on all, it returns
-// ReasonUserNotOnAll and the CA hosts where the user is missing.
-func (b *bind) userCheck(user string) (Reason, []string) {
-	for _, h := range b.keyHosts {
+// userCheck says whether user may log in on a bind with these key hosts
+// and CA hosts. The user must be allowed on one key host, or on every CA
+// host. When the user is allowed on some CA hosts but not on all, it
+// returns ReasonUserNotOnAll and the CA hosts where the user is missing.
+func userCheck(keyHosts, caHosts []*allowedHost, user string) (Reason, []string) {
+	for _, h := range keyHosts {
 		if h.users[user] {
 			return "", nil
 		}
 	}
 	var missing []string
-	for _, h := range b.caHosts {
+	for _, h := range caHosts {
 		if !h.users[user] {
 			missing = append(missing, h.name)
 		}
 	}
 	switch {
-	case len(b.caHosts) > 0 && len(missing) == 0:
+	case len(caHosts) > 0 && len(missing) == 0:
 		return "", nil
-	case len(missing) < len(b.caHosts):
+	case len(missing) < len(caHosts):
 		return ReasonUserNotOnAll, missing
 	}
 	return ReasonUserNotAllowed, nil

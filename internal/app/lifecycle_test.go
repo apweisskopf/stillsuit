@@ -244,7 +244,7 @@ func TestPreflight(t *testing.T) {
 		sshG: func(context.Context, string, ...string) (string, string, error) {
 			panic("ssh -G without SSH hosts")
 		},
-		loadHostKeys: func([]sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
+		loadHostKeys: func([]sshagent.HostFiles, []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys without SSH hosts")
 		},
 		// Without a gitlab section glab is never called.

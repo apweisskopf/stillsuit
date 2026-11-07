@@ -36,6 +36,12 @@ func (h SSHHost) key() string {
 	return h.User + "@" + strings.ToLower(h.Host) + ":" + strconv.Itoa(port)
 }
 
+// Same reports whether h and o are duplicates: the same user, the same
+// host without case and the same port, with a missing port as 22.
+func (h SSHHost) Same(o SSHHost) bool {
+	return h.key() == o.key()
+}
+
 // ParseSSHHost parses "user@host" or "user@host:port". The error does not
 // name the whole value, the caller adds it with the config key or the flag.
 func ParseSSHHost(s string) (SSHHost, error) {

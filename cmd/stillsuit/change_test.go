@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"stillsuit/internal/control"
 )
 
 func TestList(t *testing.T) {
@@ -248,5 +250,18 @@ func TestRemoveWithoutTerminal(t *testing.T) {
 	}
 	if len(s.Kinds["aws"].Items()) != 1 {
 		t.Error("changed")
+	}
+}
+
+// The real kinds return an error for an answer they cannot read, so
+// the command prints the fallback line.
+func TestDoneUnreadableAnswer(t *testing.T) {
+	for _, k := range []string{"aws", "github", "ssh"} {
+		for _, op := range []string{control.OpAdd, control.OpRemove} {
+			var b strings.Builder
+			if err := kindCmds[k].Done(&b, op, json.RawMessage(`"bad"`)); err == nil {
+				t.Errorf("%s %s: no error", op, k)
+			}
+		}
 	}
 }

@@ -39,7 +39,7 @@ type env struct {
 	sshG sshGFunc
 	// loadHostKeys looks up the SSH hosts in their known_hosts files, see
 	// sshagent.LoadKnownHosts.
-	loadHostKeys func(entries []sshagent.HostFiles) ([]sshagent.HostKeys, []ssh.PublicKey, []error)
+	loadHostKeys func(entries []sshagent.HostFiles, known []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error)
 	// glabToken reads the GitLab host token from glab, see
 	// gitlab.HostToken.
 	glabToken func(ctx context.Context, g config.GitLab, home string) (string, error)
@@ -129,30 +129,91 @@ func preflight(ctx context.Context, e env, o Options, writable []string) (sshSet
 	if len(o.SSHHosts) > 0 {
 		if ssh.agentSocket == "" {
 			add("SSH hosts are set but SSH_AUTH_SOCK is unset or empty, start an ssh-agent on the host")
-		} else if n, err := e.checkAgent(ssh.agentSocket); err != nil {
-			errs = append(errs, err)
-		} else if n == 0 {
-			ssh.warnings = append(ssh.warnings, fmt.Sprintf("the ssh-agent at %s holds no keys, add one with ssh-add on the host", ssh.agentSocket))
 		}
-		paths, fileErrs := resolveKnownHostsFiles(ctx, e.sshG, e.lookPath, o.Home, writable, o.SSHHosts)
-		errs = append(errs, fileErrs...)
-		// An entry whose files could not be found already has its error.
-		var entries []sshagent.HostFiles
-		for i, h := range o.SSHHosts {
-			if paths[i] != nil {
-				entries = append(entries, sshagent.HostFiles{Host: h, Paths: paths[i]})
-			}
-		}
-		if len(entries) > 0 {
-			var keyErrs []error
-			ssh.hostKeys, ssh.revoked, keyErrs = e.loadHostKeys(entries)
-			errs = append(errs, keyErrs...)
-		}
+		c := sshChecks(ctx, e, o.Home, writable, ssh.agentSocket, o.SSHHosts, nil)
+		errs = append(errs, c.errs...)
+		ssh.hostKeys, ssh.revoked, ssh.warnings = c.hostKeys, c.revoked, c.warnings
 	}
 	if err := errors.Join(errs...); err != nil {
 		return sshSetup{}, "", err
 	}
 	return ssh, gitlabToken, nil
+}
+
+// sshResult is what sshChecks found. reason names the first group of
+// checks that failed, for the fail line of add ssh.
+type sshResult struct {
+	hostKeys []sshagent.HostKeys
+	revoked  []ssh.PublicKey
+	warnings []string
+	errs     []error
+	reason   string
+}
+
+// sshChecks runs the checks for SSH entries, at start and at add ssh: the
+// host agent at socket when it is set, ssh -G, the known_hosts paths and
+// files, and a usable key for each entry. An empty socket is left to the
+// caller. known are revoked keys the session already has. Each problem
+// gets its own error.
+func sshChecks(ctx context.Context, e env, home string, writable []string, socket string, hosts []config.SSHHost, known []ssh.PublicKey) sshResult {
+	var r sshResult
+	fail := func(reason string, errs ...error) {
+		r.errs = append(r.errs, errs...)
+		if r.reason == "" && len(errs) > 0 {
+			r.reason = reason
+		}
+	}
+	if socket != "" {
+		if n, err := e.checkAgent(socket); err != nil {
+			fail("agent", err)
+		} else if n == 0 {
+			r.warnings = append(r.warnings, fmt.Sprintf("the ssh-agent at %s holds no keys, add one with ssh-add on the host", socket))
+		}
+	}
+	paths, fileErrs := resolveKnownHostsFiles(ctx, e.sshG, e.lookPath, home, writable, hosts)
+	fail("known-hosts", fileErrs...)
+	// An entry whose files could not be found already has its error.
+	var entries []sshagent.HostFiles
+	for i, h := range hosts {
+		if paths[i] != nil {
+			entries = append(entries, sshagent.HostFiles{Host: h, Paths: paths[i]})
+		}
+	}
+	if len(entries) > 0 {
+		var keyErrs []error
+		r.hostKeys, r.revoked, keyErrs = e.loadHostKeys(entries, known)
+		var noKey *sshagent.NoUsableKeyError
+		for _, err := range keyErrs {
+			if errors.As(err, &noKey) {
+				fail("no-usable-key", err)
+			} else {
+				fail("known-hosts", err)
+			}
+		}
+	}
+	return r
+}
+
+// sshAddCheck returns the checks of add ssh: the same as at start, with
+// the agent socket of the start. An agent socket that was unset at start
+// fails every add.
+func sshAddCheck(e env, home, socket string, writable []string) sshagent.Checker {
+	return func(ctx context.Context, hosts []config.SSHHost, known []ssh.PublicKey) (sshagent.Checked, error) {
+		if socket == "" {
+			return sshagent.Checked{}, &sshagent.CheckError{
+				Reason: "no-agent",
+				Err:    errors.New("SSH_AUTH_SOCK was unset or empty when the session started, start a new session with an ssh-agent on the host"),
+			}
+		}
+		r := sshChecks(ctx, e, home, writable, socket, hosts, known)
+		if ctx.Err() != nil {
+			return sshagent.Checked{}, ctx.Err()
+		}
+		if len(r.errs) > 0 {
+			return sshagent.Checked{}, &sshagent.CheckError{Reason: r.reason, Err: errors.Join(r.errs...)}
+		}
+		return sshagent.Checked{Hosts: r.hostKeys, Revoked: r.revoked, Warnings: r.warnings}, nil
+	}
 }
 
 // lastLine returns the last non-empty line of out, or err if there is none.

@@ -109,6 +109,7 @@ type proxy interface {
 // sshFilter is the part of sshagent.Filter that app uses.
 type sshFilter interface {
 	Contribution() session.Contribution
+	Update(hosts []sshagent.HostKeys, revoked []ssh.PublicKey) error
 	Close() error
 }
 
@@ -148,6 +149,8 @@ type steps struct {
 	startProxy     func(ctx context.Context, c ghproxy.Config) (proxy, error)
 	sshDir         func(s *session.Session, hosts []sshagent.HostKeys, revoked []ssh.PublicKey) (session.Contribution, error)
 	startSSHFilter func(ctx context.Context, c sshagent.Config) (sshFilter, error)
+	// sshCheck returns the checks of add ssh, see sshAddCheck.
+	sshCheck func(home, socket string, writable []string) sshagent.Checker
 	// startControl returns an error that wraps control.ErrPathTooLong
 	// when the session dir is too deep for a unix socket.
 	startControl func(c control.Config) (controlServer, error)
@@ -193,6 +196,9 @@ func realSteps() steps {
 		sshDir: sshagent.WriteDir,
 		startSSHFilter: func(ctx context.Context, c sshagent.Config) (sshFilter, error) {
 			return sshagent.Start(ctx, c)
+		},
+		sshCheck: func(home, socket string, writable []string) sshagent.Checker {
+			return sshAddCheck(hostEnv(), home, socket, writable)
 		},
 		startControl: func(c control.Config) (controlServer, error) {
 			s, err := control.Start(c)
@@ -557,19 +563,32 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	cl.add("stop ssh agent filter", f.Close)
 	filterC := f.Contribution()
 
-	// Changes made before the container runs apply to it from the start.
-	// exec gets the container name only while the container runs. podman
-	// creates it some time after the run starts, so exec asks podman.
-	var execName atomic.Pointer[string]
+	// The kinds a command can change. add ssh runs the start checks with
+	// the agent socket and the writable dirs of the start.
 	kinds := control.NewRegistry()
-	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
-		return fail(fmt.Errorf("control channel: %w", err))
-	}
 	if awsKind != nil {
 		if err := kinds.Register(control.KindAWS, awsKind); err != nil {
 			return fail(fmt.Errorf("control channel: %w", err))
 		}
 	}
+	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
+	if err := kinds.Register(control.KindSSH, sshagent.NewKind(sshagent.KindConfig{
+		Hosts:      ssh.hostKeys,
+		Revoked:    ssh.revoked,
+		Update:     f.Update,
+		KnownHosts: sshagent.KnownHostsFile(s.Dir),
+		Check:      st.sshCheck(home, ssh.agentSocket, writable),
+		Log:        s.Log,
+	})); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
+
+	// Changes made before the container runs apply to it from the start.
+	// exec gets the container name only while the container runs. podman
+	// creates it some time after the run starts, so exec asks podman.
+	var execName atomic.Pointer[string]
 	ctl, err = st.startControl(control.Config{
 		Dir:     s.Dir,
 		Version: o.Version,

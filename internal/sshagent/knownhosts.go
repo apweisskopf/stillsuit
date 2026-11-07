@@ -62,10 +62,18 @@ type knownHostsFile struct {
 // file, other than /dev/null, and a file that cannot be read give one
 // error per file. Then follows one error per entry without a usable key
 // or CA key, which names every file of the entry and marks the missing
-// ones.
-func LoadKnownHosts(entries []HostFiles) ([]HostKeys, []ssh.PublicKey, []error) {
+// ones, see NoUsableKeyError.
+//
+// known are revoked keys from files read before, at the start or at an
+// earlier add. They never count as a key or CA key either. They are not
+// in the result unless a file read now has them too.
+func LoadKnownHosts(entries []HostFiles, known []ssh.PublicKey) ([]HostKeys, []ssh.PublicKey, []error) {
 	files := map[string]*knownHostsFile{}
 	revoked := map[string]bool{}
+	for _, k := range known {
+		revoked[string(k.Marshal())] = true
+	}
+	seenRevoked := map[string]bool{}
 	var revokedKeys []ssh.PublicKey
 	var errs []error
 	for _, e := range entries {
@@ -80,8 +88,10 @@ func LoadKnownHosts(entries []HostFiles) ([]HostKeys, []ssh.PublicKey, []error) 
 			}
 			files[c] = f
 			for _, k := range f.kh.revokedKeys {
-				if blob := string(k.Marshal()); !revoked[blob] {
-					revoked[blob] = true
+				blob := string(k.Marshal())
+				revoked[blob] = true
+				if !seenRevoked[blob] {
+					seenRevoked[blob] = true
 					revokedKeys = append(revokedKeys, k)
 				}
 			}
@@ -108,12 +118,24 @@ func LoadKnownHosts(entries []HostFiles) ([]HostKeys, []ssh.PublicKey, []error) 
 		name := KnownHostsName(e.Host)
 		keys, cas := kh.lookup(name, false), kh.lookup(name, true)
 		if len(keys) == 0 && len(cas) == 0 {
-			errs = append(errs, fmt.Errorf("ssh host %s: no usable host key or CA key in %s. Connect once on the host to add it", e.Host, strings.Join(names, ", ")))
+			errs = append(errs, &NoUsableKeyError{Host: e.Host, Files: names})
 			continue
 		}
 		out = append(out, HostKeys{Host: e.Host, Keys: keys, CAKeys: cas})
 	}
 	return out, revokedKeys, errs
+}
+
+// NoUsableKeyError is an entry without a usable key or CA key in its
+// files. Files are the paths read for it, a missing one marked
+// "(missing)".
+type NoUsableKeyError struct {
+	Host  config.SSHHost
+	Files []string
+}
+
+func (e *NoUsableKeyError) Error() string {
+	return fmt.Sprintf("ssh host %s: no usable host key or CA key in %s. Connect once on the host to add it", e.Host, strings.Join(e.Files, ", "))
 }
 
 // readKnownHostsFile reads and parses the file at path. A missing file and

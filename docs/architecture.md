@@ -67,7 +67,7 @@ See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
 ### An SSH login
 
-The private key stays in the host agent. The filter knows the target by its host key, or by the CA key that signed its host certificate. Both come at start from the known_hosts files that `ssh -G` resolves on the host for each allowed entry.
+The private key stays in the host agent. The filter knows the target by its host key, or by the CA key that signed its host certificate. Both come from the known_hosts files that `ssh -G` resolves on the host for each allowed entry, at start or at `add ssh`. The filter checks each request against the list as it is when the request arrives.
 
 ```
 container                       agent filter (host)              host ssh-agent
@@ -261,7 +261,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/ghproxy` | GitHub proxy |
 | `internal/ghproxy/rules` | request rules, no I/O |
 | `internal/ghproxy/fakegithub` | fake GitHub for tests |
-| `internal/sshagent` | SSH agent filter, host agent connection, known_hosts lookup |
+| `internal/sshagent` | SSH agent filter, host agent connection, known_hosts lookup, the `ssh` kind of the control channel |
 | `internal/sshagent/rules` | bind and sign checks, no I/O |
 | `internal/ca` | stillsuit CA |
 | `internal/image` | image build and embedded files |
@@ -287,10 +287,10 @@ Import rules:
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the tests import `internal/config` for the test helper `HostProxyCA`.
 - `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy`. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
-- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types.
+- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types.
 - `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
-- `internal/sshagent` imports `internal/config` for the `ssh_hosts` list. `internal/sshagent/rules` imports no other stillsuit package.
+- `internal/sshagent` imports `internal/config` for the `ssh_hosts` list and `internal/control` for the `ssh` kind. `internal/app` injects the checks of `add ssh`, which reuse the preflight checks. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.
 - `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.
 - `session.EnvGitLabHost` and `session.EnvGitLabRoot` are the contract between `internal/gitlab` and the `glab` wrapper in the image.
