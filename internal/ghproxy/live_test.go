@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"stillsuit/internal/control"
+	"stillsuit/internal/currentrepo"
 	"stillsuit/internal/ghproxy/rules"
 )
 
@@ -359,5 +360,187 @@ func TestLiveLongRequestRunsToEnd(t *testing.T) {
 	}
 	if code, _ := c.get("/repos/o/r/releases"); code != 403 {
 		t.Errorf("next request: %d", code)
+	}
+}
+
+// liveDefaults are the default grants of the tests below.
+var liveDefaults = []rules.DefaultGrant{
+	{Repo: "me/app", Permission: rules.PermWrite, Remote: "origin"},
+	{Repo: "up/app", Permission: rules.PermRead, Remote: "upstream"},
+}
+
+// Removing every rule never removes a default grant. The repos behind
+// the remotes and the account-level reads stay open on a connection that
+// was open before the remove. Other repos are denied.
+func TestLiveRemoveKeepsDefault(t *testing.T) {
+	h := newHarness(t, withRules(rules.Config{
+		HasSection: true,
+		Rules: []rules.Rule{
+			{Match: "o/r", Permission: rules.PermRead},
+			{Match: "up/app", Permission: rules.PermWrite},
+		},
+		Defaults: liveDefaults,
+	}))
+	c := h.openConn(hostAPI)
+	res, err := h.remove("o/r", "up/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Left != 0 {
+		t.Errorf("remove: %+v", res)
+	}
+	for _, p := range []string{"/user", "/repos/me/app/releases", "/repos/up/app/releases"} {
+		if code, body := c.get(p); code != 200 {
+			t.Errorf("%s: got %d %q", p, code, body)
+		}
+	}
+	if code, body := c.get("/repos/o/r/releases"); code != 403 || body != denyPre+"GET /repos/o/r/releases, no github rule matches o/r\n" {
+		t.Errorf("o/r: got %d %q", code, body)
+	}
+	code, body := h.send("POST", "https://api.github.com/repos/me/app/releases", "application/json", "{}")
+	if code != 200 {
+		t.Errorf("default write: got %d %q", code, body)
+	}
+	code, body = h.send("POST", "https://api.github.com/repos/up/app/releases", "application/json", "{}")
+	if want := denyPre + "POST /repos/up/app/releases needs permission write, the default for remote upstream grants read\n"; code != 403 || body != want {
+		t.Errorf("default read: got %d %q", code, body)
+	}
+	h.wantLog(
+		"control: github rules none",
+		"ghproxy: allow GET api.github.com /repos/me/app/releases rule=rest-read cfg=default",
+		"ghproxy: allow POST api.github.com /repos/me/app/releases rule=rest-write-releases cfg=default",
+		"ghproxy: deny GET api.github.com /repos/o/r/releases rule=rest-read cfg=none",
+	)
+	if got := h.list(); !got.Section || len(got.Rules) != 0 {
+		t.Errorf("list: %+v", got)
+	}
+}
+
+// A rule added at runtime counts as an explicit rule. It wins over the
+// default grant of its repo and can lower it. Removing it brings the
+// default back. An added rule for another repo leaves the default alone.
+func TestLiveAddLowersDefault(t *testing.T) {
+	h := newHarness(t, withRules(rules.Config{Defaults: liveDefaults}))
+	h.up.setNode("R_1", "Repository", "me/app")
+	if code, body := h.send("GET", "https://api.github.com/user", "", ""); code != 200 {
+		t.Fatalf("account-level read before: got %d %q", code, body)
+	}
+
+	if res := h.add("o/r", "read", false); !res.Started {
+		t.Errorf("add o/r: %+v", res)
+	}
+	if code, body := h.send("POST", "https://api.github.com/repos/me/app/releases", "application/json", "{}"); code != 200 {
+		t.Errorf("default write after another add: got %d %q", code, body)
+	}
+
+	h.add("ME/*", "read", true)
+	code, body := h.send("POST", "https://api.github.com/repos/me/app/releases", "application/json", "{}")
+	if want := denyPre + "POST /repos/me/app/releases needs permission write, rule 2 (ME/*) grants read\n"; code != 403 || body != want {
+		t.Errorf("lowered write: got %d %q", code, body)
+	}
+	// The mutation pre-check sees no write grant left, so it denies
+	// before the node lookup.
+	code, body = h.send("POST", gqlURL, "application/json", mutation("createIssue", "repositoryId", "R_1"))
+	if code != 403 || !strings.Contains(body, "no rule grants write") {
+		t.Errorf("lowered mutation: got %d %q", code, body)
+	}
+	if code, body := h.send("GET", "https://api.github.com/repos/me/app/pulls", "", ""); code != 200 {
+		t.Errorf("lowered read: got %d %q", code, body)
+	}
+	h.wantLog("ghproxy: deny POST api.github.com /repos/me/app/releases rule=rest-write-releases need=write cfg=2")
+
+	if _, err := h.remove("me/*"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.send("POST", "https://api.github.com/repos/me/app/releases", "application/json", "{}"); code != 200 {
+		t.Errorf("default write after remove: got %d %q", code, body)
+	}
+	if code, body := h.send("POST", gqlURL, "application/json", mutation("createIssue", "repositoryId", "R_1")); code != 200 {
+		t.Errorf("mutation after remove: got %d %q", code, body)
+	}
+}
+
+// The proxy keeps its own copy of the default grants. A caller that
+// changes its slice after the start changes nothing.
+func TestLiveDefaultsCopied(t *testing.T) {
+	defs := []rules.DefaultGrant{{Repo: "me/app", Permission: rules.PermRead, Remote: "origin"}}
+	h := newHarness(t, withRules(rules.Config{Defaults: defs}))
+	defs[0].Repo = "x/y"
+	if code, body := h.send("GET", "https://api.github.com/repos/me/app/pulls", "", ""); code != 200 {
+		t.Errorf("me/app: got %d %q", code, body)
+	}
+	h.add("o/r", "read", false)
+	if code, _ := h.send("GET", "https://api.github.com/repos/x/y/pulls", "", ""); code != 403 {
+		t.Errorf("x/y: got %d", code)
+	}
+}
+
+func defaultCount(h *harness) int {
+	return h.p.Kind().(control.Defaulter).DefaultCount()
+}
+
+// list and ps show the active default grants. A rule that lowers a default
+// does not hide it. A level of no is not shown.
+func TestLiveListShowsDefaults(t *testing.T) {
+	want := []ListDefault{
+		{Repo: "me/app", Permissions: "write", Remote: "origin"},
+		{Repo: "up/app", Permissions: "read", Remote: "upstream"},
+	}
+	// Default grants only, no section.
+	h := newHarness(t, withRules(rules.Config{Defaults: liveDefaults}))
+	if got := h.list(); got.Section || len(got.Rules) != 0 || !reflect.DeepEqual(got.Defaults, want) {
+		t.Errorf("default only: %+v", got)
+	}
+	if n, ok := h.p.Kind().Count(); ok || n != 0 || defaultCount(h) != 2 {
+		t.Errorf("default only count: %d %v %d", n, ok, defaultCount(h))
+	}
+	// Rules plus defaults, and a rule that lowers a default.
+	h.add("me/app", "read", false)
+	got := h.list()
+	if len(got.Rules) != 1 || got.Rules[0].Match != "me/app" || !reflect.DeepEqual(got.Defaults, want) {
+		t.Errorf("rule lowers default: %+v", got)
+	}
+	if n, ok := h.p.Kind().Count(); !ok || n != 1 || defaultCount(h) != 2 {
+		t.Errorf("count: %d %v %d", n, ok, defaultCount(h))
+	}
+	// Every level no: nothing to show.
+	h = newHarness(t, withRules(rules.Config{Defaults: []rules.DefaultGrant{
+		{Repo: "me/app", Permission: "no", Remote: "origin"},
+	}}))
+	if got := h.list(); len(got.Defaults) != 0 || defaultCount(h) != 0 {
+		t.Errorf("no: %+v %d", got, defaultCount(h))
+	}
+}
+
+// A cut remote name of odd bytes keeps its closing quote and marker.
+func TestLiveListLongRemote(t *testing.T) {
+	name := currentrepo.EscapeName(strings.Repeat("\xff", 70))
+	h := newHarness(t, withRules(rules.Config{Defaults: []rules.DefaultGrant{
+		{Repo: "me/app", Permission: rules.PermRead, Remote: name},
+	}}))
+	got := h.list()
+	if len(got.Defaults) != 1 || got.Defaults[0].Remote != name {
+		t.Fatalf("remote cut: %+v", got.Defaults)
+	}
+	if r := got.Defaults[0].Remote; !strings.HasSuffix(r, `"...`) || len(r) < 200 {
+		t.Errorf("remote %q", r)
+	}
+}
+
+// The remove result says whether a default grant stays.
+func TestLiveRemoveLastRuleDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		defs []rules.DefaultGrant
+		want int
+	}{{liveDefaults, 2}, {nil, 0}} {
+		h := newHarness(t, withRules(rules.Config{
+			HasSection: true,
+			Rules:      []rules.Rule{{Match: "o/r", Permission: rules.PermRead}},
+			Defaults:   tc.defs,
+		}))
+		res, err := h.remove("o/r")
+		if err != nil || res.Left != 0 || res.Defaults != tc.want {
+			t.Errorf("%d defaults: %+v %v", len(tc.defs), res, err)
+		}
 	}
 }

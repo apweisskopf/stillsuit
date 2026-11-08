@@ -2,7 +2,7 @@
 
 The proxy runs inside `stillsuit` on the host. It holds the GitHub token and adds it to allowed requests. The token never enters the container. The proxy stops when `stillsuit` exits.
 
-Which repos the agent can reach, and whether it can write, comes from the `github` section of the config file, see [Access rules](#access-rules). Without that section, all GitHub access is denied. The developer can change the rules of a running session, see [Changes during a session](#changes-during-a-session).
+Which repos the agent can reach, and whether it can write, comes from the `github` section of the config file and from the default grant for the current repo, see [Access rules](#access-rules). Without either, all GitHub access is denied. The developer can change the rules of a running session, see [Changes during a session](#changes-during-a-session). The default grant stays.
 
 The agent uses normal `git` and `gh`. Their GitHub traffic goes through the proxy. Everything else keeps its normal path. A request that skips the proxy reaches GitHub without a token. It fails or stays anonymous. Nothing leaks, so egress needs no lockdown. The one exception is an `ssh_hosts` entry for GitHub, which lets ssh use the developer's own key, see [ssh.md](ssh.md#allowlist).
 
@@ -24,7 +24,7 @@ The agent uses normal `git` and `gh`. Their GitHub traffic goes through the prox
 
 ## Token
 
-- Read once at start with `gh auth token --hostname github.com`. This also happens when the config has no `github` section, and a missing `gh` login is still fatal. This keeps the start the same for every config.
+- Read once at start with `gh auth token --hostname github.com`. This also happens when the session has no GitHub access at all, and a missing `gh` login is still fatal. This keeps the start the same for every config.
 - Kept in memory only. Never written, never logged. The log writer also scrubs the token and its Basic form from every line.
 - A token with a space or a character outside printable ASCII is refused.
 - Header on allowed requests:
@@ -52,8 +52,8 @@ The `github` section of the config file (`~/.config/stillsuit/config.json`, or t
 - `match` is `owner/repo`. A `*` stands for any run of characters, also none, inside one name. It never crosses the `/`. Matching ignores case.
 - A `match` with a `.` in the owner part is a config error, because owner names have no dots, see [cli.md](cli.md).
 - The first rule that matches the repo wins. Later rules are not looked at, even if they grant more. So a narrow rule can sit in front of a wide one.
-- A repo that matches no rule is denied entirely, reads included. Read access must be written explicitly.
-- No `github` section, or an empty list, denies all GitHub access.
+- A repo that matches no rule gets the default grant when it is the current repo, see [Default grant](#default-grant). Any other repo is denied entirely, reads included.
+- No `github` section, or an empty list, denies every repo except the default grant.
 
 Permission sets:
 
@@ -64,6 +64,16 @@ Permission sets:
 
 Rules and permission sets are two separate concepts on purpose. A rule says which repos. A permission set says what is allowed. This is the extension point for later: custom permission sets and finer rules can be added without changing the shape of the config. See [../roadmap.md](../roadmap.md).
 
+### Default grant
+
+When the current dir is a git repo with remotes on `github.com`, those repos get a default level, see [current-repo.md](current-repo.md). The levels and repos are fixed at start.
+
+- The default grant is checked after the rules. It applies only when no rule matches the repo. A matching rule decides, even when it grants less.
+- A level of `read` or `write` works like a rule with that permission set. `no` grants nothing.
+- The default grant is not a rule. It has no number and does not shift the rule numbers.
+- In deny messages it shows as `the default for remote <name>`. The remote name is escaped and chosen as in [current-repo.md](current-repo.md#remotes). In log lines it shows as `cfg=default`.
+- A repo whose only default is `no` counts as a repo with no default grant. Its requests log `cfg=none` and are denied with `no github rule matches` or `no github section`, as if the repo had no remote.
+
 ### Changes during a session
 
 `stillsuit add github`, `remove github` and `list github` change and show the rules of a running session, see [control.md](control.md#github).
@@ -71,6 +81,8 @@ Rules and permission sets are two separate concepts on purpose. A rule says whic
 - The proxy checks each request against the rules as they are when the request arrives. This holds for every request on an open connection too.
 - A request that was allowed runs to its end. A change never closes a connection.
 - The first rule added to a session without a `github` section starts the list. Denials then say `no github rule matches`.
+- An added rule counts like a rule from the config. It wins over the default grant for its repos, also when it grants less.
+- A remove never removes the default grant. Removing the last rule leaves the default grant in place.
 - Rule numbers in deny messages and in `cfg=<n>` log lines refer to the list at the time of the request. The log shows the whole list after each change.
 - The node lookup cache stays. It holds repo names, not decisions.
 - Nothing is written back to the config file.
@@ -89,7 +101,7 @@ Rules and permission sets are two separate concepts on purpose. A rule says whic
 
 The repo-less read list is closed. It holds `GET` and `HEAD` on paths whose first segment is one of `user`, `users`, `orgs`, `search`, `rate_limit`, `notifications`, `meta` and `licenses`, plus exactly `GET /` (`gh auth status` reads the token scopes there). Gists, emojis and octocat are not in the list. Nothing in the agent flow needs them. The first three segments of every REST path must have no `%`, and the `repos` segment is compared ignoring case. A path that is neither under `/repos/{owner}/{repo}` nor in this list is denied. So an escape like `/%72epos` or a repo-scoped path outside `/repos/` cannot slip past the repo check.
 
-A request with no repo is allowed when it is a read and at least one rule exists. Writes with no repo are always denied. This keeps `gh auth status`, `gh search` and most `gh` commands working. Accepted risk: the agent can read repos that no rule matches, through these account-level paths and through GraphQL queries. The rules limit git, repo REST paths and writes. They do not limit these reads. See [overview.md](overview.md).
+A request with no repo is allowed when it is a read and at least one rule exists or the default grant gives `read` or `write` to at least one repo. Writes with no repo are always denied. This keeps `gh auth status`, `gh search` and most `gh` commands working. Accepted risk: the agent can read every repo the host token can read, file contents included, through these account-level paths and through GraphQL queries. The rules and the default grant limit git, repo REST paths and writes. They do not limit these reads. A default grant alone opens them, so with the default levels an empty config started in a GitHub repo opens them too. See [overview.md](overview.md) and [current-repo.md](current-repo.md#accepted-risks).
 
 A renamed or transferred repo is matched under the name in the request. The proxy does not follow redirects. GitHub answers an old name with a 301 to `/repositories/{id}/...`. That path is denied with `repo-unknown`, so the client fails. Use the new name.
 
@@ -97,7 +109,7 @@ A renamed or transferred repo is matched under the name in the request. The prox
 
 These rules apply to requests inside an intercepted `CONNECT` to `github.com:443`, `api.github.com:443` or `uploads.github.com:443`. Every other `CONNECT` target is a plain tunnel with no token, see [Interception and tunnels](#interception-and-tunnels). Inside an intercepted connection, everything not listed here is denied. The decision uses the host, the method, the path, the query and, for GraphQL and git push, the body.
 
-Every allow below also needs a matching [access rule](#access-rules) with the permission shown. Rows marked write need the `write` permission, all others need `read`.
+Every allow below also needs a matching [access rule](#access-rules), or the [default grant](#default-grant), with the permission shown. Rows marked write need the `write` permission, all others need `read`.
 
 | Host | Request | Permission | Rule name |
 | --- | --- | --- | --- |
@@ -220,9 +232,9 @@ The real guard against bad pushes, for example to the default branch, is branch 
 - no fragment spread or inline fragment appears in the root selection set, and a `__typename` sibling counts as a second root field, so it is denied
 - fragment definitions elsewhere in the document are denied, because the checked operation does not need them
 - the root field takes exactly one argument, `input: $input`, and `variables.input` is an object with a string in the id field named below. Inline input literals are denied. `variables` may hold the key `input` only. The declared type of `$input` is not checked, the GitHub server validates it.
-- the repo behind that id matches a rule with `write`
+- the repo behind that id matches a rule with `write`, or has no matching rule and a default grant of `write`
 
-The checks above run first. When no rule at all grants `write`, the mutation is denied before any lookup.
+The checks above run first. When no rule at all grants `write`, and the default grant gives `write` to no repo, the mutation is denied before any lookup.
 
 The proxy finds the repo itself. It sends a fixed GraphQL query for that node id with the host token. The query asks for the repo name with owner. The answer is cached for the session, keyed by id and type, for Repository and PullRequest ids only. A repo rename can make a cached name stale. This is an accepted risk, see [overview.md](overview.md). Issue and IssueComment ids can move to another repo by transfer, so they are looked up on every request. If the lookup fails, or the node is not of the expected type, the mutation is denied.
 
@@ -251,6 +263,7 @@ A denied request gets status 403, `text/plain`, and a body that says which rule 
 
 ```
 stillsuit: denied by GitHub proxy: POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read
+stillsuit: denied by GitHub proxy: POST /repos/up/r/releases needs permission write, the default for remote upstream grants read
 stillsuit: denied by GitHub proxy: GET /repos/o/r/releases, no github rule matches o/r
 stillsuit: denied by GitHub proxy: GET /repos/o/r/releases, no github section in the config
 stillsuit: denied by GitHub proxy: DELETE /repos/o/r/issues/1 is never allowed
@@ -261,15 +274,15 @@ stillsuit: denied by GitHub proxy: POST /o/r.git/git-receive-pack is never allow
 
 - Rules are counted from 1 in the order of the session list. It starts as the config list and changes with `stillsuit add github` and `remove github`. The text shows the number and the `match` value.
 - The last form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
-- The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule matched with too little.
+- The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule or the default grant matched with too little. `no github rule matches` and `no github section` mean that neither a rule nor the default grant covers the repo.
 - A request with no repo, such as `GET /user`, leaves the repo out: `GET /user, no github section in the config` or `GET /user, no github rule matches`.
 - All denial bodies start with `stillsuit: denied by GitHub proxy`.
 - Decision order, for table tests:
   1. request checks (host, path, headers)
   2. `never` (`is never allowed`)
   3. the table lookup (`no rule allows`)
-  4. for a GraphQL mutation, the node lookup. When no rule at all grants `write`, the mutation is denied here before any lookup, with `no rule grants write`.
-  5. the config rule (`no github rule matches`, `no github section`)
+  4. for a GraphQL mutation, the node lookup. When no rule at all grants `write` and no default grant gives `write`, the mutation is denied here before any lookup, with `no rule grants write`.
+  5. the config rule, then the default grant (`no github rule matches`, `no github section`)
   6. the permission (`needs permission`)
   7. body checks of a push (`is never allowed: <reason>`), because the body is read last
 
@@ -345,7 +358,7 @@ When the host is behind an upstream proxy, the GitHub proxy sends its outbound t
 
 ## Logging
 
-One line per request goes to the session log, see [session.md](session.md). It holds the decision, the method, the host, the path and the matched rule. The path has no query. For a request tied to a repo it also holds `cfg=<n>`, the number of the matching config rule, or `cfg=none`. A deny for a missing permission holds `need=<permission>`. The token is never logged.
+One line per request goes to the session log, see [session.md](session.md). It holds the decision, the method, the host, the path and the matched rule. The path has no query. For a request tied to a repo it also holds `cfg=<n>`, the number of the matching config rule, `cfg=default` for the default grant, or `cfg=none`. A default of `no` logs `cfg=none`. A deny for a missing permission holds `need=<permission>`. The token is never logged.
 
 ```
 ghproxy: allow GET api.github.com /user rule=rest-read

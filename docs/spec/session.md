@@ -9,18 +9,19 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 1. Refuse to run as root.
 2. Check the project dir and the added dirs, see [cli.md](cli.md).
 3. Open the session log.
-4. Preflight, see [cli.md](cli.md). Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
-5. Remove containers and session dirs left by crashed runs (sweep, below).
-6. Create the session dir and write the session record `session.json`, see [control.md](control.md#session-record). Check that the project, added dir and home paths can be mounted.
-7. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
-8. Load or create the CA, then make sure the image exists, see [image.md](image.md).
-9. Write the AWS files, empty with no profile, and the credentials for each profile.
-10. Prepare the Claude dir, see [container.md](container.md).
-11. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
-12. Write the session `ssh/` dir and start the SSH agent filter, also with no SSH host, see [ssh.md](ssh.md).
-13. Start the control channel, see [control.md](control.md#control-channel).
-14. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error. On Linux and NFS, check that each nested mount can reach its target, see [container.md](container.md#nfs).
-15. Start the container and wait for it.
+4. Preflight, see [cli.md](cli.md). Read the remotes of the current repo and compare them with `pins.json`, see [current-repo.md](current-repo.md#pins). This check runs first, and a pin error ends the start alone, before the other preflight checks. Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
+5. On the first start in the dir, write its entry to `pins.json` and print the pinned remotes. Print the GitHub default grants and, without a `gitlab` section, the GitLab hint. See [current-repo.md](current-repo.md#output).
+6. Remove containers and session dirs left by crashed runs (sweep, below).
+7. Create the session dir and write the session record `session.json`, see [control.md](control.md#session-record). Check that the project, added dir and home paths can be mounted.
+8. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). The GitLab default grants are printed after the project list. Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
+9. Load or create the CA, then make sure the image exists, see [image.md](image.md).
+10. Write the AWS files, empty with no profile, and the credentials for each profile.
+11. Prepare the Claude dir, see [container.md](container.md).
+12. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
+13. Write the session `ssh/` dir and start the SSH agent filter, also with no SSH host, see [ssh.md](ssh.md).
+14. Start the control channel, see [control.md](control.md#control-channel).
+15. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error. On Linux and NFS, check that each nested mount can reach its target, see [container.md](container.md#nfs).
+16. Start the container and wait for it.
 
 ## Stop
 
@@ -87,6 +88,6 @@ If a run crashes (for example `kill -9`), the next run removes the leftover dir 
 - `~/.local/state/stillsuit/logs/<time>-<random>.log`, mode 0600, in a dir with mode 0700. One file per run.
 - It is outside the session dir, so it survives the cleanup.
 - On an error stillsuit prints the log path.
-- It holds the session steps, the GitLab token id, name and projects (see [gitlab.md](gitlab.md#logging)), the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the changes made through the control channel (see [control.md](control.md#logging)), the Claude dir notes, and the container start and exit.
+- It holds the session steps, the default grants and ignored remotes of the current repo (see [current-repo.md](current-repo.md#output)), the GitLab token id, name and projects (see [gitlab.md](gitlab.md#logging)), the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the changes made through the control channel (see [control.md](control.md#logging)), the Claude dir notes, and the container start and exit.
 - It never holds a token, the proxy password, the agent filter password, SSH sign data or AWS secrets.
 - Logs are not rotated.

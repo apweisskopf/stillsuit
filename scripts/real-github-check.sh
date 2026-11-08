@@ -5,9 +5,11 @@
 #
 # This script contacts real GitHub. It never runs in CI or in go test.
 #
-# It writes a temporary config with one github rule for the repo and starts
-# a session with `stillsuit --config <file>`, once with a read rule and once
-# with a write rule. In each session it runs the cases of that mode through
+# It writes a temporary config with one github rule for the repo and both
+# GitHub levels of current_repo set to no, so no default grant for the
+# checkout can change a result. It starts a session with
+# `stillsuit --config <file>`, once with a read rule and once with a write
+# rule. In each session it runs the cases of that mode through
 # scripts/in-session.sh. No other stillsuit session may run in this dir, and
 # the script must lie inside the project dir, so the session can read it.
 # Run stillsuit once by hand first, so the Claude token exists and the image
@@ -123,7 +125,9 @@ if [ -z "${REAL_GH_MODE:-}" ]; then
 
     failed=0
     for mode in read write; do
-        printf '{"github": [{"match": "%s", "permissions": "%s"}]}\n' "$repo" "$mode" > "$tmp/$mode.json"
+        # Both GitHub levels of current_repo are no, so the checkout of this
+        # repo gets no default grant and no pin. Only the rule counts.
+        printf '{"github": [{"match": "%s", "permissions": "%s"}], "current_repo": {"github": {"origin": "no", "other_remotes": "no"}}}\n' "$repo" "$mode" > "$tmp/$mode.json"
         echo "== $mode rule: starting a session"
         # claude needs a terminal to stay up, so script gives it one. The
         # sleep keeps stdin open through a fifo. stop_session hangs up

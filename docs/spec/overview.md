@@ -6,7 +6,8 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 
 ## Goals
 
-- GitHub: access per repo, set in the config. `read` or `write` for each matching repo, nothing for the rest. No config means no access.
+- GitHub: access per repo, set in the config. `read` or `write` for each matching repo, nothing for the rest.
+- Current repo: the repo in the current dir gets access on GitHub and GitLab without a rule. The level is a global setting per forge, `read` by default. So an empty config gives read access to the current repo, see [current-repo.md](current-repo.md).
 - GitLab: git over HTTPS and `glab` for one self-hosted host, `read` or `write` per project. `write` adds push and merge request creation, edits and comments. GitLab enforces it through a fine-grained token minted per session, see [gitlab.md](gitlab.md).
 - AWS: role credentials for chosen profiles
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
@@ -29,7 +30,7 @@ One Go binary on the host does everything. It starts the container and serves it
 
 The host needs podman, gh, the `claude` CLI, for AWS profiles AWS CLI v2 and, with a `gitlab` section, glab.
 
-Details are in [cli.md](cli.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [gitlab.md](gitlab.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
+Details are in [cli.md](cli.md), [current-repo.md](current-repo.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [gitlab.md](gitlab.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
 
 ## Threat model
 
@@ -57,7 +58,7 @@ Rule: nothing long-lived goes into the container, except the Claude token. Short
 
 | Requirement | GitHub | GitLab | AWS | SSH | Claude |
 | --- | --- | --- | --- | --- | --- |
-| Narrow | partly. Git and REST are limited to the repos in the session rules. GraphQL queries and account-level reads are not tied to a repo. | yes, git only, the projects in the config as of session start | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
+| Narrow | partly. Git and REST are limited to the repos in the session rules and the current repo. GraphQL queries and account-level reads are not tied to a repo. | yes, git only, the projects in the config and the current repo as of session start | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
 | Short-lived | yes, no credential in the container | revoked at exit, at most 48 hours after a crash or a failed revoke | until the credentials expire (1 to 12 hours) | yes, no key in the container. Changes made on the remote host can last. | no, the token lives 1 year |
 | Not extractable | yes | no, readable and copyable | no, readable and copyable | yes | no, readable and copyable |
 | Universal | yes | needs GitLab 19.2 or later | yes | yes, needs only the host agent and `known_hosts` | yes |
@@ -75,7 +76,7 @@ These are project decisions. Do not raise them again without new facts.
 | Readable private data. The token cannot leak, but anything it can read can be read and sent out. | Network restrictions are out of scope for now. A narrowly scoped token limits the damage. Later: a network allowlist. |
 | Host loopback and instance metadata. The container reaches every service on the host loopback and, on cloud VMs, the metadata service. | This comes from gvproxy (macOS) and pasta (Linux). On Linux stillsuit maps the host loopback on purpose, see [container.md](container.md). With old pasta the container gets IPv4 only, so the host `::1` stays out of reach. The proxy tunnel itself refuses loopback targets. Binding the proxy to a non-loopback address is ruled out. |
 | GitHub `write` is only as safe as the server. The proxy narrows what the host token can do. It cannot inspect a push, so a force push or a workflow file in a push passes. Branch protection on the server is the real guard for the default branch. | Pushes cannot be checked for content or for non-fast-forward. Use branch protection and give `write` only to repos where that is acceptable. |
-| The agent can read repos that no `github` rule matches. Account-level REST reads (`/user`, `/search`, `/orgs`) and all GraphQL queries are not tied to a repo, so they are allowed whenever any `github` rule exists. | gh needs them for most commands. Later: allow only the queries gh sends, see [../roadmap.md](../roadmap.md). |
+| The agent can read repos that no `github` rule matches. Account-level REST reads (`/user`, `/search`, `/orgs`) and all GraphQL queries are not tied to a repo, so they are allowed whenever any `github` rule or default grant exists. They reach every repo the host token can read, file contents included. With the default levels, an empty config started in a dir with a GitHub remote opens them too. | gh needs them for most commands. Later: check every GraphQL query and search per repo, see [../roadmap.md](../roadmap.md). |
 | A repo rename can make a cached node-id lookup stale for the rest of the session. | The cache holds Repository and PullRequest ids only. A new session starts clean. |
 | Any process in the container can use the GitHub proxy. | The rules are the limit, not the choice of `git` and `gh`. The proxy password only keeps out host processes and other containers. |
 | Proxy URLs with a user name and password are passed into the container as they are. | Proxy credentials in the URL are a user choice. The README tells users to keep them out of the URL. |
@@ -93,7 +94,9 @@ These are project decisions. Do not raise them again without new facts.
 | A remove during a session does not take back what already happened. Copied AWS credentials stay valid until they expire. Clones, pushes and reads stay done. Open ssh connections stay open, and connection sharing can reuse them. | Remove narrows what comes next. Pick narrow profiles and rules from the start. See [control.md](control.md). |
 | Every process of the developer's user on the host can use the control channel of a session, also code the agent planted in the project dir. | The file system is the boundary. With `--userns=keep-id` the container runs under the developer's uid, but the socket is outside every mount, so the container cannot reach it. Code that runs on the host as the developer can do more harm directly. |
 | A remove from two AWS profiles to one makes the last one the default. The agent then reaches that account without `--profile`. | One profile is always the default, see [credentials.md](credentials.md#aws). The developer chose the profile for the session. |
-| Races between two first runs. | The CA file is created with `O_EXCL`, so one start wins. |
+| Races between two first runs. | The CA file is created with `O_EXCL`, so one start wins. The pins file is written under a lock, see [current-repo.md](current-repo.md#concurrent-starts). |
+| The current repo gets a default grant from whatever remotes exist at the first start with no pin entry for its dir. That also covers dirs where earlier sessions ran without a pin. An agent that edited `.git/config` before that start gets the default for the repo it chose. Later remote changes fail the start. | There is nothing to compare against at the first start. It prints every pinned remote with its URLs. See [current-repo.md](current-repo.md#accepted-risks). |
+| A default grant cannot be removed in a running session. An added rule can only lower it. | Set the level to `no` in the config and start again. See [current-repo.md](current-repo.md#order-versus-rules). |
 | Root on an SSH forwarding hop can use the forwarded agent while the connection is open. | It only gets signatures for allowed `user@host` pairs. Every hop in the chain is checked, see [ssh.md](ssh.md#agent-forwarding-and-jump-hosts). |
 | An allowed SSH login can make changes that outlive the session, for example a new key in the remote `authorized_keys`. | The remote account is the limit, like the server is for GitHub `write`. Allow only accounts where that is acceptable. |
 | An `ssh_hosts` entry for GitHub, by name, by IP or by any name with GitHub's host key, lets ssh reach GitHub with the developer's own key. That skips the `github` rules of the GitHub proxy. | Adding it is the developer's explicit choice. stillsuit does not refuse it. |
@@ -119,6 +122,7 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Fine-grained personal access tokens | Manual browser creation, org admins can block them, and they cannot contribute to public repos you are not a member of. |
 | GitHub App installation tokens | An org owner or the maintainers must install the App. Actions show up as the App, not as you. |
 | Token minting tools and secret engines | None fits: no per-token scoping, CI-only, an OIDC identity needed, or a server needed. |
+| Pins in the config file, defaults limited to `no` and `read`, a `--repin` flag | See [current-repo.md](current-repo.md#rejected-ideas). |
 | GitLab classic tokens, project and group tokens, impersonation tokens, a proxy that injects the GitLab token, a request-parsing GitLab proxy, GitLab issue support, `read_user` at the instance boundary | See [gitlab.md](gitlab.md#rejected-ideas). |
 | GitHub MCP server on the host | No repo scoping, no `git fetch`, and the agent would use MCP tools instead of `gh` and `git`. |
 | Route all container traffic through the GitHub proxy | If the proxy breaks, everything breaks. Behind an upstream proxy it adds a second proxy to every request. |

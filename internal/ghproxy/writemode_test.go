@@ -499,6 +499,46 @@ func TestDenyTextsFromProxy(t *testing.T) {
 	}
 }
 
+// TestDefaultGrantInProxy checks that the proxy passes the default
+// grants to the rules and logs cfg=default.
+func TestDefaultGrantInProxy(t *testing.T) {
+	h := newHarness(t, withRules(rules.Config{
+		HasSection: true,
+		Rules:      []rules.Rule{{Match: "o/*", Permission: rules.PermRead}},
+		Defaults: []rules.DefaultGrant{
+			{Repo: "me/app", Permission: rules.PermWrite, Remote: "origin"},
+			{Repo: "up/app", Permission: rules.PermRead, Remote: "upstream"},
+			{Repo: "no/app", Permission: "no", Remote: "other"},
+		},
+	}))
+	h.up.setNode("R_1", "Repository", "me/app")
+	const pre = "stillsuit: denied by GitHub proxy: "
+	if code, body := h.send("POST", "https://api.github.com/repos/me/app/releases", "application/json", "{}"); code != 200 {
+		t.Errorf("default write: got %d %q", code, body)
+	}
+	if code, body := h.send("POST", gqlURL, "application/json", mutation("createIssue", "repositoryId", "R_1")); code != 200 {
+		t.Errorf("mutation: got %d %q", code, body)
+	}
+	if code, body := h.send("GET", "https://api.github.com/repos/up/app/pulls", "", ""); code != 200 {
+		t.Errorf("default read: got %d %q", code, body)
+	}
+	code, body := h.send("POST", "https://api.github.com/repos/up/app/releases", "application/json", "{}")
+	if want := pre + "POST /repos/up/app/releases needs permission write, the default for remote upstream grants read\n"; code != 403 || body != want {
+		t.Errorf("default read write: got %d %q", code, body)
+	}
+	code, body = h.send("GET", "https://api.github.com/repos/no/app/pulls", "", "")
+	if want := pre + "GET /repos/no/app/pulls, no github rule matches no/app\n"; code != 403 || body != want {
+		t.Errorf("default no: got %d %q", code, body)
+	}
+	h.wantLog(
+		"ghproxy: allow POST api.github.com /repos/me/app/releases rule=rest-write-releases cfg=default",
+		"ghproxy: allow POST api.github.com /graphql rule=graphql-mutation cfg=default",
+		"ghproxy: allow GET api.github.com /repos/up/app/pulls rule=rest-read cfg=default",
+		"ghproxy: deny POST api.github.com /repos/up/app/releases rule=rest-write-releases need=write cfg=default",
+		"ghproxy: deny GET api.github.com /repos/no/app/pulls rule=rest-read cfg=none",
+	)
+}
+
 func TestRulesFromConfig(t *testing.T) {
 	got := RulesFromConfig(config.Config{HasGitHub: true, GitHub: []config.GitHubRule{
 		{Match: "o/ro", Permissions: config.PermRead},

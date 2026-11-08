@@ -42,6 +42,9 @@ type recorder struct {
 	home    string
 	// claudeDirArgs are the claude args the claudeDir step got.
 	claudeDirArgs []string
+	// repo and repoErr are returned by the repo check.
+	repo    repoResult
+	repoErr error
 	// ssh is returned by preflight.
 	ssh sshSetup
 	// writable are the dirs preflight got.
@@ -159,6 +162,12 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 				return nil, "", err
 			}
 			return fakeLog{&r.log, r}, "/fake/log", nil
+		},
+		repoCheck: func(context.Context, Options) (repoResult, error) {
+			if err := r.step("repo check"); err != nil {
+				return repoResult{}, err
+			}
+			return r.repo, r.repoErr
 		},
 		preflight: func(_ context.Context, o Options, writable []string) (sshSetup, string, error) {
 			r.writable = writable
@@ -314,7 +323,7 @@ func TestRunOrderAndCleanup(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	want := []string{
-		"open log", "preflight", "container sweep", "sweep", "session", "record",
+		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
 		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run",
 		"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
 	}
@@ -346,6 +355,7 @@ func TestFailingStepCleansUpWhatWasSetUp(t *testing.T) {
 		cleanup []string
 	}{
 		{"open log", nil},
+		{"repo check", []string{"close log"}},
 		{"preflight", []string{"close log"}},
 		{"container sweep", nil}, // sweep errors are not fatal, see below
 		{"sweep", nil},
@@ -602,7 +612,7 @@ func TestRunGitLabOrderAndCleanup(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	want := []string{
-		"open log", "preflight", "container sweep", "sweep", "session", "record",
+		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
 		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run",
 		"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log",
 	}

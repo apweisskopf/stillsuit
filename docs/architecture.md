@@ -9,7 +9,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Component | What it does | Runs on |
 | --- | --- | --- |
 | GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to allowed ones. See [github-proxy.md](spec/github-proxy.md). | host |
-| GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules into project ids, mints the session token, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git and `glab` in the container, and sets `STILLSUIT_GITLAB_HOST`. With a context root it also sets `STILLSUIT_GITLAB_ROOT`. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
+| GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules and the default grant of the current repo into project ids, mints the session token, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git and `glab` in the container, and sets `STILLSUIT_GITLAB_HOST`. With a context root it also sets `STILLSUIT_GITLAB_ROOT`. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
 | SSH agent filter | Serves a filtered ssh-agent to the container over TCP. Checks binds and sign requests against the `user@host` allowlist and passes allowed ones to the host agent. See [ssh.md](spec/ssh.md). | host |
 | CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
 | Image build | Builds the image from an embedded Containerfile. Bakes in the stillsuit CA, the optional upstream proxy CA, the `gh` wrapper and the `glab` wrapper. Installs `glab` from its release `.deb` with a checksum check. See [image.md](spec/image.md). | host (podman build) |
@@ -26,7 +26,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 
 ### A git or gh request
 
-The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules start as the `github` section of the config and change with `stillsuit add github` and `remove github`. Each request is checked against the rules as they are when it arrives. Without a section and an added rule, every GitHub request is denied.
+The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules start as the `github` section of the config and change with `stillsuit add github` and `remove github`. The default grant for the current repo comes after the rules and stays for the whole session. Each request is checked against the rules as they are when it arrives. With no rule and no default grant, every GitHub request is denied.
 
 ```
 container                      GitHub proxy (host)                 GitHub
@@ -41,7 +41,8 @@ git / gh
  <---- TLS (stillsuit CA) ---->
  GET /owner/repo/info/refs --> check the rules: host,
                                method, path, query, body,
-                               then the repo rule and
+                               then the repo rule or
+                               the default grant and
                                its permission
                                  deny:  403 to the container
                                  allow: drop client auth,
@@ -57,11 +58,11 @@ git / gh
 
 ### A write
 
-Writes take the same path. They need a repo rule with `write`.
+Writes take the same path. They need a repo rule with `write`, or the default grant `write` when no rule matches the repo.
 
 - git push: the proxy reads the ref commands at the start of the receive-pack body. It refuses ref deletes, moved tags and refs outside branches and tags, then streams the pack. A force push of a branch cannot be detected and passes.
 - Release: `gh release create` creates the release on `api.github.com` and uploads assets to `uploads.github.com`.
-- GraphQL mutation: the body names a node id, not a repo. The proxy asks GitHub which repo the node belongs to, then checks the rule for that repo. It caches the answer only for Repository and PullRequest ids.
+- GraphQL mutation: the body names a node id, not a repo. The proxy asks GitHub which repo the node belongs to, then checks the rule or the default grant for that repo. It caches the answer only for Repository and PullRequest ids.
 
 See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
@@ -97,7 +98,9 @@ start                                       stop (also after a failed start)
 -----                                       ----
 1. checks: not root, project dir            1. create `stopping`, finish or undo a running
 2. open the log                                change, close the control channel
-3. preflight (GitLab host token from glab), 2. remove the container
+3. read the remotes and check the pins,    2. remove the container
+   preflight (GitLab host token from glab),
+   write the pin, print the default grants,
    sweep dead sessions                      3. stop the GitHub proxy and the SSH agent filter
 4. create the session dir,                  4. revoke the GitLab session token
    write `session.json`                     5. delete the session dir, `stopping` last
@@ -235,6 +238,7 @@ session log                             shared Claude config (ro mounts)
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
 - Writes: the project dir, the transcripts of this project and its own tmpfs `HOME`. Shared Claude config and the AWS dir are read-only.
 - Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
+- Read by the host: host git reads the remotes from the `.git/config` of the current dir, which the agent can write. git runs no hook or filter there. The pins file on the host catches a changed remote. Remote names and URLs are escaped before they are printed. See [current-repo.md](spec/current-repo.md).
 - Stays on the host: the GitHub token, the GitLab host token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
 
 The control channel has its own boundary, the file system:
@@ -254,12 +258,13 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | Package | Component |
 | --- | --- |
 | `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove` and `exec`. A `kindCmd` per kind holds the values and the output of that kind |
-| `internal/app` | start and stop order, preflight, project and added dir guard, finding the known_hosts files with `ssh -G` |
-| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) |
+| `internal/app` | start and stop order, preflight, the pin check and the default grants of the current repo (read once, converted to the types of `ghproxy/rules` and `gitlab`), project and added dir guard, finding the known_hosts files with `ssh -G` |
+| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) and the `current_repo` levels |
+| `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the default level per repo, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
 | `internal/session` | session dir, lock, log, sweep, shared types |
 | `internal/control` | control channel: server, client transport, session record, kind registry |
 | `internal/ghproxy` | GitHub proxy |
-| `internal/ghproxy/rules` | request rules, no I/O |
+| `internal/ghproxy/rules` | request rules and the GitHub name rules, no I/O |
 | `internal/ghproxy/fakegithub` | fake GitHub for tests |
 | `internal/sshagent` | SSH agent filter, host agent connection, known_hosts lookup, the `ssh` kind of the control channel |
 | `internal/sshagent/rules` | bind and sign checks, no I/O |
@@ -269,7 +274,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
 | `internal/claudetoken` | Claude token |
 | `internal/awscreds` | AWS credential writer and the `aws` kind of the control channel |
-| `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint, revoke, the `gitlab/` dir and the git config |
+| `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint with the default grants, revoke, the `gitlab/` dir and the git config |
 | `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
 | `internal/container` | container run |
 | `internal/proxyenv` | proxy helpers shared by `container`, `image`, `ghproxy` and `gitlab`: the loopback rewrite and the safe upstream proxy lookup |
@@ -282,14 +287,16 @@ Import rules:
 - `internal/app` owns the start and stop order. `cmd/stillsuit` only calls it.
 - `internal/ghproxy` may import `internal/ca`, `internal/proxyenv` and `internal/control`. It implements the `github` kind of the control channel.
 - `internal/ghproxy` imports `internal/config` for the rule list and its checks, and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
+- The default grants reach `internal/ghproxy/rules` in its own `rules.Config`, as a plain list of repo, level and escaped remote name. `internal/ghproxy` passes them through and keeps them when the rules change during the session. Neither imports `internal/currentrepo`.
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation it returns "needs lookup" with the node id and type. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the tests import `internal/config` for the test helper `HostProxyCA`.
-- `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy`. `internal/gitlab/rules` imports no other stillsuit package.
+- `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy` or `internal/currentrepo`. It takes the default grants as its own `DefaultGrant` list. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
 - `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types.
 - `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
+- `internal/currentrepo` imports `internal/config` for the `current_repo` levels and the `gitlab` host, and `internal/ghproxy/rules` for the GitHub owner and repo name rules (`ValidOwner`, `ValidRepo`), so the URL parser and the proxy apply the same rules. `rules` stays pure and imports no other stillsuit package. `internal/ghproxy/rules`, `internal/gitlab` and `internal/gitlab/rules` do not import `currentrepo`. They take default grants in their own types, and `internal/app` converts. `internal/app` reads the remotes once and builds both lists from that read, it never runs git a second time.
 - `internal/sshagent` imports `internal/config` for the `ssh_hosts` list and `internal/control` for the `ssh` kind. `internal/app` injects the checks of `add ssh`, which reuse the preflight checks. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.
 - `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.

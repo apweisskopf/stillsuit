@@ -332,6 +332,12 @@ func (s *Server) dispatch(req Request) (json.RawMessage, error) {
 			} else {
 				res.Counts[n] = nil
 			}
+			if d, ok := k.(Defaulter); ok && d.DefaultCount() > 0 {
+				if res.Defaults == nil {
+					res.Defaults = map[string]int{}
+				}
+				res.Defaults[n] = d.DefaultCount()
+			}
 		}
 		return json.Marshal(res)
 	case OpExec:

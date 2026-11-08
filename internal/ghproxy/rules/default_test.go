@@ -1,0 +1,226 @@
+package rules
+
+import (
+	"strings"
+	"testing"
+)
+
+const pre = "stillsuit: denied by GitHub proxy: "
+
+// def builds a config with no section and the given default grants.
+func def(grants ...DefaultGrant) Config {
+	return Config{Defaults: grants}
+}
+
+var (
+	defWrite = DefaultGrant{Repo: "me/app", Permission: PermWrite, Remote: "origin"}
+	defRead  = DefaultGrant{Repo: "up/app", Permission: PermRead, Remote: "upstream"}
+	defNo    = DefaultGrant{Repo: "no/app", Permission: "no", Remote: "other"}
+)
+
+// TestDefaultGrantLikeRule checks that read and write defaults behave
+// like a rule with that permission set, and no like no remote.
+func TestDefaultGrantLikeRule(t *testing.T) {
+	cfg := def(defWrite, defRead, defNo)
+	runDecide(t, []decideCase{
+		{"write clone", cfg, r("GET", gh, "/me/app.git/info/refs", up), true, "git-upload-pack-refs", Done},
+		{"write push refs", cfg, r("GET", gh, "/me/app.git/info/refs", rp), true, "git-receive-pack", Done},
+		{"write push body", cfg, r("POST", gh, "/me/app.git/git-receive-pack", ""), false, "git-receive-pack", NeedPush},
+		{"write release", cfg, r("POST", api, "/repos/me/app/releases", ""), true, "rest-write-releases", Done},
+		{"write upload", cfg, r("POST", upl, "/repos/me/app/releases/1/assets", "name=a"), true, "rest-write-release-asset-upload", Done},
+		{"write never", cfg, r("DELETE", api, "/repos/me/app/issues/1", ""), false, "never", Done},
+		{"write unlisted", cfg, r("PUT", api, "/repos/me/app/pulls/1/merge", ""), false, "rest-write", Done},
+		{"read clone", cfg, r("GET", gh, "/up/app.git/info/refs", up), true, "git-upload-pack-refs", Done},
+		{"read rest", cfg, r("GET", api, "/repos/up/app/pulls", ""), true, "rest-read", Done},
+		{"read push", cfg, r("GET", gh, "/up/app.git/info/refs", rp), false, "git-receive-pack", Done},
+		{"read release", cfg, r("POST", api, "/repos/up/app/releases", ""), false, "rest-write-releases", Done},
+		{"no clone", cfg, r("GET", gh, "/no/app.git/info/refs", up), false, "git-upload-pack-refs", Done},
+		{"other repo", cfg, r("GET", gh, "/me/other.git/info/refs", up), false, "git-upload-pack-refs", Done},
+		{"case repo", cfg, r("GET", gh, "/ME/App.git/info/refs", rp), true, "git-receive-pack", Done},
+		{"case rest", cfg, r("POST", api, "/repos/Me/APP/releases", ""), true, "rest-write-releases", Done},
+	})
+
+	// Push body checks still apply.
+	push := Request{Method: "POST", Host: gh, Path: "/me/app.git/git-receive-pack",
+		Push: &Push{Commands: []PushCommand{{Old: oidA, New: oidB, Ref: "refs/heads/x"}}}}
+	if d := Decide(push, cfg); !d.Allow || !d.Default || d.Cfg != 0 || d.Repo != "me/app" {
+		t.Errorf("push: %+v", d)
+	}
+	push.Push.Commands[0].New = zeroOID
+	d := Decide(push, cfg)
+	if want := pre + "POST /me/app.git/git-receive-pack is never allowed: deletes refs/heads/x"; d.Allow || d.Reason != want || !d.Default {
+		t.Errorf("push delete: %+v", d)
+	}
+
+	// Decision fields.
+	d = Decide(r("GET", api, "/repos/up/app/pulls", ""), cfg)
+	if !d.Allow || !d.Default || d.Cfg != 0 || d.Repo != "up/app" {
+		t.Errorf("read fields: %+v", d)
+	}
+	d = Decide(r("GET", api, "/repos/no/app/pulls", ""), cfg)
+	if d.Allow || d.Default || d.Cfg != 0 || d.Repo != "no/app" {
+		t.Errorf("no fields: %+v", d)
+	}
+}
+
+// TestDefaultGrantNoIsNoRemote checks that a default of no gives the
+// same texts as a repo with no remote.
+func TestDefaultGrantNoIsNoRemote(t *testing.T) {
+	req := r("GET", api, "/repos/no/app/pulls", "")
+	for _, c := range []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"no section", def(defNo), "GET /repos/no/app/pulls, no github section in the config"},
+		{"empty list", Config{HasSection: true, Defaults: []DefaultGrant{defNo}}, "GET /repos/no/app/pulls, no github rule matches no/app"},
+		{"other rule", Config{HasSection: true, Rules: []Rule{{Match: "x/*", Permission: PermWrite}}, Defaults: []DefaultGrant{defNo}},
+			"GET /repos/no/app/pulls, no github rule matches no/app"},
+		{"unknown level", def(DefaultGrant{Repo: "no/app", Permission: "admin", Remote: "x"}), "GET /repos/no/app/pulls, no github section in the config"},
+		{"empty level", def(DefaultGrant{Repo: "no/app", Remote: "x"}), "GET /repos/no/app/pulls, no github section in the config"},
+		// The first entry for a repo decides, so a later write does not
+		// lift a no.
+		{"duplicate", def(defNo, DefaultGrant{Repo: "No/App", Permission: PermWrite, Remote: "x"}), "GET /repos/no/app/pulls, no github section in the config"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := Decide(req, c.cfg)
+			if d.Allow || d.Default || d.Reason != pre+c.want {
+				t.Errorf("got %+v, want %q", d, c.want)
+			}
+		})
+	}
+
+	// A default of no takes nothing away from a rule.
+	cfg := Config{HasSection: true, Rules: []Rule{{Match: "no/app", Permission: PermWrite}}, Defaults: []DefaultGrant{defNo}}
+	if d := Decide(r("POST", api, "/repos/no/app/releases", ""), cfg); !d.Allow || d.Cfg != 1 || d.Default {
+		t.Errorf("rule with no default: %+v", d)
+	}
+}
+
+// TestDefaultGrantRuleWins checks that a matching rule decides, also
+// when it grants less than the default.
+func TestDefaultGrantRuleWins(t *testing.T) {
+	cfg := Config{HasSection: true,
+		Rules: []Rule{
+			{Match: "x/y", Permission: PermWrite},
+			{Match: "me/*", Permission: PermRead},
+		},
+		Defaults: []DefaultGrant{defWrite, defRead}}
+
+	// The rule grants less: write is denied with the rule text.
+	d := Decide(r("POST", api, "/repos/me/app/releases", ""), cfg)
+	if want := pre + "POST /repos/me/app/releases needs permission write, rule 2 (me/*) grants read"; d.Allow || d.Reason != want || d.Cfg != 2 || d.Default {
+		t.Errorf("rule grants less: %+v", d)
+	}
+	d = Decide(r("GET", api, "/repos/me/app/pulls", ""), cfg)
+	if !d.Allow || d.Cfg != 2 || d.Default {
+		t.Errorf("rule read: %+v", d)
+	}
+
+	// The rule grants more than the default.
+	more := Config{HasSection: true, Rules: []Rule{{Match: "up/*", Permission: PermWrite}}, Defaults: []DefaultGrant{defRead}}
+	if d := Decide(r("POST", api, "/repos/up/app/releases", ""), more); !d.Allow || d.Cfg != 1 || d.Default {
+		t.Errorf("rule grants more: %+v", d)
+	}
+
+	// No rule matches up/app, so the default applies.
+	d = Decide(r("GET", api, "/repos/up/app/pulls", ""), cfg)
+	if !d.Allow || d.Cfg != 0 || !d.Default {
+		t.Errorf("default after rules: %+v", d)
+	}
+}
+
+// TestDefaultGrantAddedRule checks that a rule added to the list lowers
+// a default grant but does not remove it.
+func TestDefaultGrantAddedRule(t *testing.T) {
+	cfg := Config{HasSection: true, Defaults: []DefaultGrant{defWrite}}
+	write := r("POST", api, "/repos/me/app/releases", "")
+	read := r("GET", gh, "/me/app.git/info/refs", up)
+	if d := Decide(write, cfg); !d.Allow || !d.Default {
+		t.Fatalf("before: %+v", d)
+	}
+	cfg.Rules = append(cfg.Rules, Rule{Match: "me/app", Permission: PermRead})
+	d := Decide(write, cfg)
+	if want := pre + "POST /repos/me/app/releases needs permission write, rule 1 (me/app) grants read"; d.Allow || d.Reason != want {
+		t.Errorf("lowered: %+v", d)
+	}
+	if d := Decide(read, cfg); !d.Allow || d.Cfg != 1 {
+		t.Errorf("read after lowering: %+v", d)
+	}
+}
+
+// TestDefaultGrantRepoLess checks that a default grant alone opens the
+// account-level reads and GraphQL queries, but no repo-less write.
+func TestDefaultGrantRepoLess(t *testing.T) {
+	gqlq := Request{Method: "POST", Host: api, Path: "/graphql", Body: []byte(`{"query":"{ viewer { login } }"}`), ContentType: jsonCT}
+	reads := []Request{r("GET", api, "/", ""), r("GET", api, "/user", ""), r("GET", api, "/search/code", "q=x"), gqlq}
+	for _, cfg := range []Config{def(defRead), def(defWrite), {HasSection: true, Defaults: []DefaultGrant{defRead}}} {
+		for _, req := range reads {
+			if d := Decide(req, cfg); !d.Allow || d.Repo != "" || d.Default {
+				t.Errorf("%s %s: %+v", req.Method, req.Path, d)
+			}
+		}
+		if d := Decide(r("POST", api, "/user", ""), cfg); d.Allow || d.Rule != "rest-write" {
+			t.Errorf("repo-less write: %+v", d)
+		}
+	}
+
+	// A default of no or a bad repo opens nothing.
+	for name, c := range map[string]struct {
+		cfg  Config
+		want string
+	}{
+		"no":          {def(defNo), "GET /user, no github section in the config"},
+		"no in list":  {Config{HasSection: true, Defaults: []DefaultGrant{defNo}}, "GET /user, no github rule matches"},
+		"bad repo":    {def(DefaultGrant{Repo: "a.b/c", Permission: PermRead}), "GET /user, no github section in the config"},
+		"no repo":     {def(DefaultGrant{Permission: PermRead}), "GET /user, no github section in the config"},
+		"duplicate":   {def(defNo, DefaultGrant{Repo: "no/app", Permission: PermRead}), "GET /user, no github section in the config"},
+		"glob repo":   {def(DefaultGrant{Repo: "*/*", Permission: PermRead}), "GET /user, no github section in the config"},
+		"kelvin repo": {def(DefaultGrant{Repo: "K/app", Permission: PermRead}), "GET /user, no github section in the config"},
+	} {
+		if d := Decide(r("GET", api, "/user", ""), c.cfg); d.Allow || d.Reason != pre+c.want {
+			t.Errorf("%s: %+v", name, d)
+		}
+	}
+
+	// A default never matches by glob or by Unicode case folding.
+	for _, g := range []DefaultGrant{{Repo: "*/*", Permission: PermWrite}, {Repo: "K/app", Permission: PermWrite}} {
+		if d := Decide(r("GET", api, "/repos/k/app/pulls", ""), def(g)); d.Allow {
+			t.Errorf("%q matched k/app: %+v", g.Repo, d)
+		}
+	}
+}
+
+// TestDefaultGrantDenyText checks the deny text and that the rule
+// numbers do not shift.
+func TestDefaultGrantDenyText(t *testing.T) {
+	cfg := Config{HasSection: true,
+		Rules: []Rule{
+			{Match: "x/*", Permission: PermRead},
+			{Match: "o/*", Permission: PermRead},
+		},
+		Defaults: []DefaultGrant{defRead}}
+	d := Decide(r("POST", api, "/repos/up/app/releases", ""), cfg)
+	if want := pre + "POST /repos/up/app/releases needs permission write, the default for remote upstream grants read"; d.Allow || d.Reason != want {
+		t.Errorf("got %q, want %q", d.Reason, want)
+	}
+	if !d.Default || d.Cfg != 0 || d.Need != PermWrite || d.Repo != "up/app" {
+		t.Errorf("fields: %+v", d)
+	}
+	d = Decide(r("POST", api, "/repos/o/r/releases", ""), cfg)
+	if want := pre + "POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read"; d.Reason != want || d.Default {
+		t.Errorf("rule number shifted: %q", d.Reason)
+	}
+
+	// The escaped remote name is shown whole, also when long. Bytes
+	// outside printable ASCII never get through.
+	long := `"` + strings.Repeat(`\x41`, 64) + `"...`
+	d = Decide(r("POST", api, "/repos/up/app/releases", ""), def(DefaultGrant{Repo: "up/app", Permission: PermRead, Remote: long}))
+	if want := pre + "POST /repos/up/app/releases needs permission write, the default for remote " + long + " grants read"; d.Reason != want {
+		t.Errorf("long remote: %q", d.Reason)
+	}
+	d = Decide(r("POST", api, "/repos/up/app/releases", ""), def(DefaultGrant{Repo: "up/app", Permission: PermRead, Remote: "a\r\nb"}))
+	if strings.ContainsAny(d.Reason, "\r\n") {
+		t.Errorf("control bytes in %q", d.Reason)
+	}
+}

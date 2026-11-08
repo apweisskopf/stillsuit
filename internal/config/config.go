@@ -35,6 +35,9 @@ type Config struct {
 	// GitLab is the gitlab section. It is nil when the file has none. It is
 	// only parsed and checked here. The matching lives in internal/gitlab/rules.
 	GitLab *GitLab `json:"-"`
+	// CurrentRepo holds the default grant levels for the repo in the current
+	// dir. Load fills every missing level with PermRead.
+	CurrentRepo CurrentRepo `json:"-"`
 }
 
 // GitHubRule is one entry of the github section.
@@ -59,6 +62,7 @@ type file struct {
 	ProxyCAFile string          `json:"proxy_ca_file"`
 	GitHub      json.RawMessage `json:"github"`
 	GitLab      json.RawMessage `json:"gitlab"`
+	CurrentRepo json.RawMessage `json:"current_repo"`
 }
 
 // rawRule uses pointers so a missing key can be told apart from an empty one.
@@ -85,10 +89,11 @@ func Path(dir string) string {
 // the defaults. With required true, a missing or unreadable file is an
 // error. Unknown fields, empty or duplicate profiles, a bad or duplicate
 // ssh_hosts entry, a relative proxy_ca_file, a bad github rule and a bad
-// gitlab section are errors. Errors name the file. A leading ~ in
-// proxy_ca_file is expanded.
+// gitlab section or a bad current_repo section are errors. Errors name the
+// file. A leading ~ in proxy_ca_file is expanded. Every current_repo level
+// that the file does not set is PermRead.
 func Load(path string, required bool) (Config, error) {
-	var c Config
+	c := Config{CurrentRepo: DefaultCurrentRepo()}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) && !required {
 		return c, nil
@@ -131,6 +136,13 @@ func Load(path string, required bool) (Config, error) {
 			return Config{}, fmt.Errorf("config %s: %w", path, err)
 		}
 		c.GitLab = gl
+	}
+	if f.CurrentRepo != nil {
+		cr, err := parseCurrentRepo(f.CurrentRepo)
+		if err != nil {
+			return Config{}, fmt.Errorf("config %s: %w", path, err)
+		}
+		c.CurrentRepo = cr
 	}
 	if err := c.normalize(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)

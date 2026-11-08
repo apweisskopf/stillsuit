@@ -6,7 +6,7 @@ stillsuit gives the agent git over HTTPS and `glab` for one self-hosted GitLab h
 - `glab` reads of projects, merge requests, pipelines and jobs
 - `glab` creates, edits and comments on merge requests
 
-GitLab enforces the rules itself. At session start stillsuit mints a fine-grained personal access token for exactly the projects in the config. The token goes into the container, like the AWS credentials. git and `glab` use it for the GitLab host only. stillsuit revokes it when the session ends.
+GitLab enforces the rules itself. At session start stillsuit mints a fine-grained personal access token for exactly the projects in the config, plus the default grant for the current repo, see [current-repo.md](current-repo.md). The token goes into the container, like the AWS credentials. git and `glab` use it for the GitLab host only. stillsuit revokes it when the session ends.
 
 The model is a short-lived, scoped credential in the container plus the filesystem limits. It is not about hiding the token from the agent. There is no GitLab proxy. This differs from GitHub, where the proxy holds the token and enforces the rules, see [github-proxy.md](github-proxy.md).
 
@@ -34,10 +34,10 @@ The `gitlab` object of the config file holds the host and an ordered list of rul
 }
 ```
 
-- No `gitlab` section means GitLab support is off. stillsuit does not call `glab` on the host, mints nothing and sets no GitLab config in the container.
+- No `gitlab` section means GitLab support is off. stillsuit does not call `glab` on the host, mints nothing and sets no GitLab config in the container. The GitLab levels in `current_repo` grant nothing then. Both at `no` turn off the hint.
 - With a section, `host` is required and `glab` must have a token for it, see [Host token](#host-token).
 - The host name in `host` is lowercased when the config is loaded. stillsuit uses the lowercase form everywhere, also in the git config keys.
-- An empty `rules` list is valid. No project matches, so nothing is minted.
+- An empty or missing `rules` list is valid. Only the default grant for the current repo then counts. Without it, nothing is minted.
 
 ### Context root
 
@@ -69,7 +69,7 @@ The context root keeps its case. git and `glab` compare it with case, so a remot
 - `**` must be a whole segment. `a**` or `**b` is a config error.
 - Matching ignores case. GitLab paths are case-insensitive.
 - The first rule that matches a project wins. Later rules are not looked at, even if they grant more.
-- A project that matches no rule gets no access.
+- A project that matches no rule gets the default level when the current repo has a remote for it, see [current-repo.md](current-repo.md). Any other project gets no access.
 
 Permission sets:
 
@@ -132,7 +132,7 @@ The session id is the random part of the session dir name, see [session.md](sess
 At start, after the [cleanup](#cleanup):
 
 1. List the projects the developer is a member of. Membership through a group counts. stillsuit builds each page URL itself: `GET /api/v4/projects?membership=true&simple=true&order_by=id&sort=asc&per_page=100&id_after=<n>`. The first page has no `id_after`. Each next page uses the highest id of the page before. The list ends with a page of fewer than 100 projects. A page with an id not above `id_after` is an error.
-2. Match each project's `path_with_namespace` against the rules. The first match gives `read` or `write`. A project with no match is left out.
+2. Match each project's `path_with_namespace` against the rules. The first match gives `read` or `write`. A project with no match gets the default level of the current repo when its path equals a default grant, compared without case. A level of `no`, or no default grant, leaves it out.
 3. Write the pending [token record](#token-record).
 4. Mint the token with `POST /api/v4/user/personal_access_tokens`, `Content-Type: application/json`.
 
@@ -168,7 +168,7 @@ The request body, verbatim apart from the values in angle brackets:
 - A project entry with no projects is left out. If no project matched at all, nothing is minted and no record is written, see [Failures](#failures). The `read_user` entry alone is never minted.
 - The GitLab docs give no limit on the number of project ids per entry or per token. This is not verified. A mint that GitLab refuses fails the start with GitLab's status and message.
 
-The rules become project ids once, at start. A project created or renamed during the session is not covered until the next start. A project that the developer can see but is not a member of, for example an `internal` project, is not covered.
+The rules and the default grant become project ids once, at start. A project created or renamed during the session is not covered until the next start. A project that the developer can see but is not a member of, for example an `internal` project, is not covered. This holds for the default grant too.
 
 Token facts:
 
@@ -347,7 +347,8 @@ Basic auth works with user `oauth2` and the token. Not verified: whether the tok
 | the project list fails | start error, exit 1 |
 | the first project list page answers 404 or a redirect (3xx) | the project list fails. The message says to check the context root in `gitlab.host` |
 | a rule matches no project | one warning line per rule, with its number and `match`. The start goes on |
-| no project matches any rule | one warning line. Nothing is minted and no GitLab git config is set |
+| a default grant of `read` or `write` names a project that is not in the project list | one warning line with the project path and the remote. The start goes on |
+| no project matches any rule or default grant | one warning line, only when the config has rules or a default grant names a project. Nothing is minted and no GitLab git config is set |
 | the pending record cannot be written | start error, exit 1. Nothing is minted |
 | the token record or `gitlab/token` cannot be written after the mint | start error, exit 1. The token is revoked as at exit |
 | the mint fails or times out | start error, exit 1, with the GitLab status and message. The pending record is handled as at exit |
@@ -363,6 +364,7 @@ The session log gets:
 
 - one `gitlab: token minted id=<id> name=<name> expires=<date> read=<n> write=<n>` line, with the number of projects per set
 - one `gitlab: rule <n> (<match>) matches no project` line per such rule
+- one `gitlab: default <level> for <path> (remote <name>)` line per project that got the default grant, or `not in project list` in place of the level
 - the project paths per set, one line each
 - one line per revoke and per cleanup record, with the name, the id and the result
 

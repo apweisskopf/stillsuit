@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,9 @@ type RemoveResult struct {
 	Removed []ListRule `json:"removed"`
 	// Left is the number of rules after the remove.
 	Left int `json:"left"`
+	// Defaults is the number of active default grants, which a remove
+	// never takes.
+	Defaults int `json:"defaults,omitempty"`
 }
 
 // ListItems is the list of github. Rules are in order, so rule n is
@@ -64,6 +68,17 @@ type ListItems struct {
 	// was added.
 	Section bool       `json:"section"`
 	Rules   []ListRule `json:"rules"`
+	// Defaults are the active default grants for the current repo. They
+	// have no number.
+	Defaults []ListDefault `json:"defaults,omitempty"`
+}
+
+// ListDefault is one active default grant.
+type ListDefault struct {
+	Repo        string `json:"repo"`
+	Permissions string `json:"permissions"`
+	// Remote is the remote name, already escaped.
+	Remote string `json:"remote"`
 }
 
 // ListRule is one rule of the session list.
@@ -75,7 +90,9 @@ type ListRule struct {
 }
 
 // ruleSet is one state of the session rules. It never changes once it is
-// stored, so a request can keep it for its whole run.
+// stored, so a request can keep it for its whole run. cfg.Defaults holds
+// the default grants of the current repo. They are fixed at start, and
+// every change carries them over.
 type ruleSet struct {
 	cfg rules.Config
 	// src holds the source of each rule, same length as cfg.Rules.
@@ -90,7 +107,7 @@ type liveRules struct {
 }
 
 func newLiveRules(start rules.Config) *liveRules {
-	rs := &ruleSet{cfg: rules.Config{HasSection: start.HasSection}}
+	rs := &ruleSet{cfg: rules.Config{HasSection: start.HasSection, Defaults: slices.Clone(start.Defaults)}}
 	for _, r := range start.Rules {
 		rs.cfg.Rules = append(rs.cfg.Rules, r)
 		rs.src = append(rs.src, SourceConfig)
@@ -149,7 +166,7 @@ func (k *githubKind) Add(ctx context.Context, raw json.RawMessage) (json.RawMess
 	defer l.mu.Unlock()
 	old := l.load()
 	nr := rules.Rule{Match: a.Match, Permission: rules.Permission(a.Permissions)}
-	next := &ruleSet{cfg: rules.Config{HasSection: true}}
+	next := &ruleSet{cfg: rules.Config{HasSection: true, Defaults: old.cfg.Defaults}}
 	var res AddResult
 	res.Started = !old.cfg.HasSection
 	if !a.Last {
@@ -216,7 +233,7 @@ func (k *githubKind) Remove(ctx context.Context, raw json.RawMessage) (json.RawM
 			return nil, control.UsageError("the session has no github rule %s", m)
 		}
 	}
-	next := &ruleSet{cfg: rules.Config{HasSection: true}}
+	next := &ruleSet{cfg: rules.Config{HasSection: true, Defaults: old.cfg.Defaults}}
 	var res RemoveResult
 	for i, r := range old.cfg.Rules {
 		if taken(r) {
@@ -226,6 +243,7 @@ func (k *githubKind) Remove(ctx context.Context, raw json.RawMessage) (json.RawM
 		next.add(r, old.src[i])
 	}
 	res.Left = len(next.cfg.Rules)
+	res.Defaults = len(next.defaults())
 	l.cur.Store(next)
 	var words []string
 	for _, m := range a.Matches {
@@ -242,12 +260,29 @@ func (k *githubKind) List() (json.RawMessage, error) {
 	for i, r := range rs.cfg.Rules {
 		out.Rules = append(out.Rules, listRule(r, rs.src[i]))
 	}
+	out.Defaults = rs.defaults()
 	return json.Marshal(out)
 }
 
 func (k *githubKind) Count() (int, bool) {
 	rs := k.p.rules.load()
 	return len(rs.cfg.Rules), rs.cfg.HasSection
+}
+
+// DefaultCount is the number of active default grants for ps.
+func (k *githubKind) DefaultCount() int { return len(k.p.rules.load().defaults()) }
+
+// defaults lists the default grants that grant something. A level of no
+// grants nothing and is not shown.
+func (rs *ruleSet) defaults() []ListDefault {
+	var out []ListDefault
+	for _, d := range rs.cfg.Defaults {
+		if d.Permission != rules.PermRead && d.Permission != rules.PermWrite {
+			continue
+		}
+		out = append(out, ListDefault{Repo: clean(d.Repo), Permissions: string(d.Permission), Remote: rules.ToPrintable(d.Remote)})
+	}
+	return out
 }
 
 func (rs *ruleSet) add(r rules.Rule, src string) {

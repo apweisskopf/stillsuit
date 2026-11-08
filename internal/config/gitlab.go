@@ -55,9 +55,6 @@ func parseGitLab(raw json.RawMessage) (*GitLab, error) {
 	if r.Host == nil {
 		return nil, errors.New("gitlab: missing host")
 	}
-	if r.Rules == nil {
-		return nil, errors.New("gitlab: missing rules")
-	}
 	if strings.Contains(*r.Host, "://") {
 		return nil, fmt.Errorf("gitlab: host %q has a scheme, want a host name with an optional context root", *r.Host)
 	}
@@ -71,6 +68,10 @@ func parseGitLab(raw json.RawMessage) (*GitLab, error) {
 		}
 	}
 	host = strings.ToLower(host)
+	if r.Rules == nil {
+		// A missing rules list counts as an empty list.
+		return &GitLab{Host: host, Root: root, Rules: []GitLabRule{}}, nil
+	}
 	if string(r.Rules) == "null" {
 		return nil, errors.New("gitlab: rules must be a list of rules, not null")
 	}

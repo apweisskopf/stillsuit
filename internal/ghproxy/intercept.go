@@ -176,7 +176,8 @@ func (p *Proxy) decide(r *http.Request, req *rules.Request, rc rules.Config) (ru
 }
 
 // decisionFields are the cfg= and need= fields of a log line. cfg is
-// set for a request tied to a repo, need for a deny on a missing
+// set for a request tied to a repo: the rule number, "default" for the
+// default grant or "none". need is set for a deny on a missing
 // permission.
 func decisionFields(d rules.Decision) string {
 	var s string
@@ -184,9 +185,12 @@ func decisionFields(d rules.Decision) string {
 		s += " need=" + clean(string(d.Need))
 	}
 	if d.Repo != "" {
-		if d.Cfg > 0 {
+		switch {
+		case d.Cfg > 0:
 			s += " cfg=" + strconv.Itoa(d.Cfg)
-		} else {
+		case d.Default:
+			s += " cfg=default"
+		default:
 			s += " cfg=none"
 		}
 	}

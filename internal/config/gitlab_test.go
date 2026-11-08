@@ -31,6 +31,20 @@ func TestLoadGitLabNone(t *testing.T) {
 	}
 }
 
+func TestLoadGitLabMissingRules(t *testing.T) {
+	c, err := loadString(t, `{"gitlab":{"host":"GitLab.example.com/Git"}}`)
+	if err != nil || c.GitLab == nil || c.GitLab.Rules == nil || len(c.GitLab.Rules) != 0 {
+		t.Fatalf("got %+v, %v", c.GitLab, err)
+	}
+	if c.GitLab.Host != "gitlab.example.com" || c.GitLab.Root != "Git" {
+		t.Fatalf("got %+v", c.GitLab)
+	}
+	// A missing list still gets the host checks.
+	if _, err := loadString(t, `{"gitlab":{"host":"github.com"}}`); err == nil {
+		t.Fatal("github.com accepted without rules")
+	}
+}
+
 func TestLoadGitLabEmptyRules(t *testing.T) {
 	c, err := loadString(t, `{"gitlab":{"host":"gitlab.example.com","rules":[]}}`)
 	if err != nil || c.GitLab == nil || len(c.GitLab.Rules) != 0 {
@@ -52,7 +66,6 @@ func TestLoadGitLabRejects(t *testing.T) {
 		"unknown key":       {`{"gitlab":{"host":"h.example","rules":[],"token":"x"}}`, "unknown field"},
 		"unknown rule key":  {`{"gitlab":{"host":"h.example","rules":[{"match":"a/b","permissions":"read","x":1}]}}`, "unknown field"},
 		"missing host":      {`{"gitlab":{"rules":[]}}`, "missing host"},
-		"missing rules":     {`{"gitlab":{"host":"h.example"}}`, "missing rules"},
 		"null rules":        {`{"gitlab":{"host":"h.example","rules":null}}`, "not null"},
 		"rules not list":    {`{"gitlab":{"host":"h.example","rules":{}}}`, "list of rules"},
 		"null rule":         {`{"gitlab":{"host":"h.example","rules":[null]}}`, "not null"},
