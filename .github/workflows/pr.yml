@@ -20,7 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-15]
+        # macOS minutes count 10x against the Actions quota. PRs run
+        # Linux only, push to main adds macOS.
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-26.04", "macos-15"]') || fromJSON('["ubuntu-26.04"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

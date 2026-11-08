@@ -227,7 +227,7 @@ Run the unit and integration commands on a Linux host, for example in a VM with 
 
 `.github/workflows/pr.yml` runs on every pull request and every push to `main`:
 
-- `check`, on Linux and macOS: vet, unit tests and build
+- `check`: vet, unit tests and build. On Linux for pull requests, on Linux and macOS for push to `main`. macOS minutes count 10x against the Actions quota.
 - `lint workflows`: zizmor
 - `integration`, on Linux: `mise run test-integration`
 
