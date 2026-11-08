@@ -5,6 +5,8 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 ## Follow-ups
 
 - GitHub: check every GraphQL query and search per repo, so a rule or a default grant for one repo no longer opens reads of all repos the token can read, see [spec/current-repo.md](spec/current-repo.md#accepted-risks).
+- Show GitLab in the `list` and `ps` control commands. A session can hold a GitLab grant that neither shows today. The kind `gitlab` is reserved in [spec/control.md](spec/control.md).
+- Show mounted dirs in `list`. The kind `dir` is reserved in [spec/control.md](spec/control.md).
 - Pin the base image by digest.
 - Pin the apt key fingerprints and verify the AWS CLI signature.
 - Remove old `stillsuit:*` image tags after a rebuild.
