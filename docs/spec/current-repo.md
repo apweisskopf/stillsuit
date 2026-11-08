@@ -4,7 +4,7 @@ When the current dir is a git repo with a remote on GitHub or on the configured 
 
 Explicit rules win. The default grant applies only to a repo that no rule matches.
 
-On GitHub a default grant also opens the reads that are not tied to a repo, like any rule does. These reach every repo the host token can read, file contents included, see [Accepted risks](#accepted-risks).
+On GitHub a default grant also opens the few reads that are not tied to a repo, such as `GET /user`, like any rule does. Searches and GraphQL queries on the current repo work as with a rule. Other repos stay denied, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
 
 The project dir is mounted, so the agent can edit `.git/config` and point a remote at another repo. A pins file on the host guards against this, see [Pins](#pins).
 
@@ -240,7 +240,6 @@ Remote names and URLs come from `.git/config`, which the agent can write. Every 
 | Risk | Why accepted |
 | --- | --- |
 | The first start with no entry trusts the remotes as they are, also when earlier sessions ran in that dir without a pin. An agent that changed `.git/config` before that start gets the default for the repo it chose. See [First start](#first-start) for the cases. | There is nothing to compare against. The first start prints every pinned remote with its URLs, so the developer can check them. |
-| An empty config started in a dir with a GitHub remote can read every repo the host token can read, private repos and file contents included. The default `read` grant opens the reads that are not tied to a repo, like any rule: GraphQL queries, `/search`, `/orgs` and `/users`, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo). This holds in any such dir, also in a clone of a public project. | gh needs these reads for most commands, `pr` and `issue` included. The same gap exists with any rule. Set both GitHub levels to `no` for a session without GitHub access. Later: check every GraphQL query and search per repo, see [../roadmap.md](../roadmap.md). |
 | A level of `write` lets the agent push to the current repo with no rule written. | That is the point of the feature. The guards of `write` still apply, see [github-proxy.md](github-proxy.md#write-rules) and [gitlab.md](gitlab.md#accepted-risks). |
 | A default grant cannot be removed in a running session. An added rule can only lower it to `read`. | Set the level to `no` in the config and start again. |
 | Without working file locks, a pin of one dir can get lost when two first starts in different dirs write at the same time. | Rare. The lost dir is pinned at its next start. |

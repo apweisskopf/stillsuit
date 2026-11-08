@@ -4,7 +4,6 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 
 ## Follow-ups
 
-- GitHub: check every GraphQL query and search per repo, so a rule or a default grant for one repo no longer opens reads of all repos the token can read, see [spec/current-repo.md](spec/current-repo.md#accepted-risks).
 - Show GitLab in the `list` and `ps` control commands. A session can hold a GitLab grant that neither shows today. The kind `gitlab` is reserved in [spec/control.md](spec/control.md).
 - Show mounted dirs in `list`. The kind `dir` is reserved in [spec/control.md](spec/control.md).
 - Pin the base image by digest.
@@ -32,8 +31,12 @@ GitHub:
   - review comment replies (`POST .../pulls/{n}/comments/{id}/replies`)
   - API-created branches and tags (`POST .../git/refs`, body limited to `refs/heads/` and `refs/tags/`)
 - a more flexible rule model: custom permission sets and finer rules, for example per branch or per operation. The config shape already separates rules from permission sets.
-- for GraphQL, allow only the queries `gh` sends for PRs, issues and comments, and tie queries to a repo
+- allow reads of public repos by default, for ease of use. Today a public repo needs a rule like a private one. Idea: forward reads that match no rule without the token, so GitHub itself limits them to public data. Open points:
+  - it works for git and REST, not for GraphQL, which needs a token
+  - unauthenticated REST is limited to 60 requests per hour and has no code search
+- commands that list repos across an owner, such as `gh repo list` and `gh org list`, are denied, because the reads are not tied to a repo. Find a way to allow them that shows only repos the rules match, if users need them.
 - other git hosting services, with the same pattern. GitLab git and `glab` are done, see [spec/gitlab.md](spec/gitlab.md).
+- parse quotes in search text, so that quoted phrases inside groups work. Today `gh search issues --repo o/r "fix crash"` is denied, because `gh` puts the phrase in a group. Also verify how GitHub treats `'`. Today a `'` at depth zero denies the search, so `don't` fails. If GitHub reads `'` as plain text, allow it.
 - git LFS, `raw.githubusercontent.com` for private repos and GitHub Enterprise hosts
 
 GitLab:

@@ -94,16 +94,117 @@ When the current dir is a git repo with remotes on `github.com`, those repos get
 | --- | --- |
 | git on `github.com` | `/{owner}/{repo}[.git]/...` in the path |
 | REST on `api.github.com` and `uploads.github.com` | `/repos/{owner}/{repo}/...` in the path |
+| REST search | the one `repo:` qualifier in the search text, see [Search](#search) |
 | REST path in the repo-less read list below | none, see below |
-| any other REST path, for example `/repositories/{id}/...` or `/networks/{o}/{r}/...` | not possible, denied with rule `repo-unknown` |
-| GraphQL query | none, see below |
+| any other REST path, for example `/repositories/{id}/...`, `/orgs/{o}/repos` or `/notifications` | not possible, denied with rule `repo-unknown` |
+| GraphQL query | each root field, see [GraphQL queries](#graphql-queries) |
 | GraphQL mutation | the node id in the input, resolved by the proxy, see [GraphQL mutations](#graphql-mutations) |
 
-The repo-less read list is closed. It holds `GET` and `HEAD` on paths whose first segment is one of `user`, `users`, `orgs`, `search`, `rate_limit`, `notifications`, `meta` and `licenses`, plus exactly `GET /` (`gh auth status` reads the token scopes there). Gists, emojis and octocat are not in the list. Nothing in the agent flow needs them. The first three segments of every REST path must have no `%`, and the `repos` segment is compared ignoring case. A path that is neither under `/repos/{owner}/{repo}` nor in this list is denied. So an escape like `/%72epos` or a repo-scoped path outside `/repos/` cannot slip past the repo check.
+A session reads only the repos its rules match, plus the repos the [default grant](#default-grant) covers. This holds for git, REST and GraphQL alike. A public repo needs a rule or the default grant, like a private one. A read that would show repo data without naming the repo is denied.
 
-A request with no repo is allowed when it is a read and at least one rule exists or the default grant gives `read` or `write` to at least one repo. Writes with no repo are always denied. This keeps `gh auth status`, `gh search` and most `gh` commands working. Accepted risk: the agent can read every repo the host token can read, file contents included, through these account-level paths and through GraphQL queries. The rules and the default grant limit git, repo REST paths and writes. They do not limit these reads. A default grant alone opens them, so with the default levels an empty config started in a GitHub repo opens them too. See [overview.md](overview.md) and [current-repo.md](current-repo.md#accepted-risks).
+In every repo check below, search and GraphQL roots included, a repo that no rule matches and that the default grant covers with `read` or `write` counts as matched. Its default level then decides the permission, as for git and REST.
+
+The repo-less read list is closed. It holds `GET` and `HEAD` on exactly these paths:
+
+| Path | Used for |
+| --- | --- |
+| `/` | `gh auth status` reads the token scopes there |
+| `/user` | the developer's own profile |
+| `/users/{login}` | a plain profile read |
+| `/rate_limit` | the rate limit |
+| `/meta` | GitHub's public metadata |
+| `/licenses` and `/licenses/{key}` | the license list |
+
+Everything else at account level is denied, because it lists or shows repos outside the rules. Examples are `/notifications`, every path under `/orgs`, `/user/repos`, `/users/{login}/repos` and other repo lists. So `gh repo list`, `gh org list` and notification reads fail. Gists, emojis and octocat are not in the list either. Nothing in the agent flow needs them.
+
+The first three segments of every REST path must have no `%`, and the `repos` segment is compared ignoring case. A path that is neither under `/repos/{owner}/{repo}`, nor a search, nor in this list is denied. So an escape like `/%72epos` or a repo-scoped path outside `/repos/` cannot slip past the repo check.
+
+A repo-less read is allowed when at least one rule exists or the default grant gives `read` or `write` to at least one repo. Writes with no repo are always denied.
 
 A renamed or transferred repo is matched under the name in the request. The proxy does not follow redirects. GitHub answers an old name with a 301 to `/repositories/{id}/...`. That path is denied with `repo-unknown`, so the client fails. Use the new name.
+
+### Links into other repos
+
+Some reads of an allowed repo show data of other repos. Titles and states of linked issues and pull requests may be read. Bodies, comments and code of other repos may not. Names and basic fields of a related repo, such as the parent of a fork, may be read too.
+
+These REST reads under `/repos/{owner}/{repo}` are denied with rule `cross-repo`, in the `no rule allows` form. Segment names are compared ignoring case. Each row also covers every path below it and a trailing slash.
+
+| Path under `/repos/{o}/{r}` | Why |
+| --- | --- |
+| `/forks` | lists other repos |
+| `/compare/{basehead}` where `{basehead}` holds a `:`, also as `%3A` | the `owner:branch` form compares with a branch of another repo. Branch names never hold a `:`. |
+| `/issues/{n}/timeline` | cross-reference events hold the full issue of the other repo, body included |
+| `/issues/{n}/sub_issues`, `/issues/{n}/parent`, `/issues/{n}/dependencies` | full issues, body included, which can be in other repos |
+| `/commits/{ref}/pulls` | pull requests of the commit, which can be in other repos, like `associatedPullRequests` in GraphQL |
+
+`gh` uses none of these reads. It reads parent, sub-issues and blockers through GraphQL.
+
+REST answers that hold a repo object of another repo stay allowed. Examples are `head.repo` of a pull request from a fork and `parent` and `source` of a fork. They hold the repo name and metadata, not bodies or code.
+
+GraphQL limits the same links through the [field allowlist](#graphql-queries).
+
+Commits of other repos in the same fork network can still be read by a known SHA, through git and through REST reads such as `/commits/{sha}`. GitHub keeps one object store per fork network, so the proxy cannot tell where a commit came from. This is an accepted risk, see [overview.md](overview.md).
+
+### Search
+
+A search is tied to the one repo its search text names. This holds for REST search and for the GraphQL `search` field. It keeps `gh pr list`, `gh issue list --search`, `gh pr status` and `gh search` with `--repo` working.
+
+- REST search is `GET` or `HEAD` on `/search/issues`, `/search/code`, `/search/commits` and `/search/repositories`. Other search paths, such as `/search/users`, are denied.
+- The URL query of a REST search has exactly one `q`. It may also hold `page`, `per_page`, `sort`, `order`, `advanced_search` and `search_type`, each at most once. Any other key, or a duplicate, is denied. The proxy does not check their values.
+- The URL query is decoded like a form: `+` is a space, then `%` escapes are decoded. So `repo:a/b+OR+repo:c/d` holds the word `OR`, and `%2B` is a plain `+`.
+- Whitespace separates words in the search text: space, tab, carriage return, newline and any other Unicode space. Any other control byte denies the search. Whitespace inside a quote at depth zero does not separate words, see Quotes below.
+
+The search text names exactly one repo, and that repo sits outside every group. Groups and the words `OR`, `AND` and `NOT` are allowed only inside groups. At depth zero, words are joined by an implicit AND only, so the `repo:` qualifier limits the whole search, whatever the groups hold. `gh` needs this, because it wraps the search words in a group: `( fix crash ) repo:o/r state:open type:pr`.
+
+Groups:
+
+- Each `(` opens a group and each `)` closes the last open one. This holds wherever the parenthesis sits, also inside a word. A parenthesis inside a quote denies the search, see Quotes below.
+- For the group checks, a parenthesis also ends a word and is a word of its own. So `(a)OR` is the four words `(`, `a`, `)` and `OR`.
+- The depth of a word is the number of groups open where it starts. A word at depth zero is outside every group.
+- A `)` with no open group denies the search, and so does a group still open at the end of the text.
+
+The `repo:` qualifier:
+
+- A word that holds `repo:` anywhere, in any case, counts as a `repo:` qualifier. So `-repo:a/b`, `(repo:a/b` and `-label:"x repo:a/b y"` count.
+- The search text has exactly one such word. It is `repo:owner/name`, at depth zero, outside quotes, with whitespace or the start or end of the text on both sides.
+- The value runs up to the next whitespace. So in `repo:a/b,c/d` the value is `a/b,c/d`, and in `repo:a/b)` it is `a/b)`. Both fail the name rules.
+- The name follows the [name rules](#path-rules). It has no wildcard.
+- The repo needs a rule with `read`, or the default grant, like any other read. A public repo with neither is denied.
+
+Other words:
+
+- No word at depth zero is `OR`, `AND` or `NOT`, in any case. So a bare `not` or `or` outside groups denies the search, even when the developer meant a plain word.
+- No word inside a group holds a `"`, a `'` or a `\`. A quote or an escape could hide a parenthesis from the proxy and move the `repo:` into a group.
+- No word at depth zero holds a `\`. `gh` quotes a value that holds a `"` as `\"`, and the proxy does not read escapes.
+- No word holds `org:`, `user:` or `owner:`, in any case, at any depth.
+
+Quotes:
+
+GitHub reads a quoted phrase as plain text. So a quote can hide a `repo:` from GitHub, as in `-label:"x repo:a/b y" secret`. The proxy reads quotes at depth zero the same way, so it sees what GitHub sees:
+
+- A `"` at depth zero opens a quote, and the next `"` closes it. A quote can start and end inside a word, as in `label:"good first"`.
+- A quoted phrase is part of one word. Whitespace inside it does not separate words. So `label:"good first"` is one word.
+- An odd number of `"` in the search text denies the search.
+- A `repo:` inside a quote makes its word count as a `repo:` qualifier. That word is not `repo:owner/name`, so the search is denied.
+- A `(` or `)` inside a quote denies the search, and so does `OR`, `AND` or `NOT` in any case as a whitespace-separated part of the phrase. If GitHub ever reads the quote differently, the phrase still holds no group and no operator.
+- Only `"` is a quote. A `'` at depth zero denies the search. GitHub documents only `"` as a quote. If GitHub also read `'` as one, a `repo:` inside `'...'` would hide from GitHub. So searches like `don't` fail for now.
+
+Shapes `gh` sends:
+
+| `gh` call | Search text | Result |
+| --- | --- | --- |
+| `gh pr list --search "fix crash"` | `( fix crash ) repo:o/r state:open type:pr` | allowed |
+| `gh issue list --label "good first"` | `label:"good first" repo:o/r state:open type:issue` | allowed, the quote is at depth zero |
+| `gh search issues --repo o/r crash` | `( crash ) repo:o/r type:issue` | allowed |
+| `gh search issues --repo o/r "fix crash"` | `( "fix crash" ) repo:o/r type:issue` | denied, quote inside a group |
+| `gh api` on `search/issues` with this `q` | `-label:"x repo:a/b y" secret` | denied, `repo:` inside a quote |
+| `gh api` on `search/issues` with this `q` | `-label:'x repo:a/b y' secret` | denied, `'` at depth zero |
+| `gh search issues --repo a/b --repo c/d x` | `( x ) (repo:a/b OR repo:c/d) type:issue` | denied, two `repo:` words inside a group |
+| `gh search code --repo o/r not found` | `not found repo:o/r` | denied, `not` at depth zero |
+
+`gh` combines several values of `is:` and `in:` into a group with `OR`, for example `(is:private OR is:public)`. Such a group holds no `repo:` and no quote, so it passes. Code, commit and repo searches, and hosts without advanced issue search, get the words without a group. There a bare `OR`, `AND` or `NOT` in any case denies.
+
+A search that breaks these rules is denied with rule `search`, in the `no rule allows` form with the reason. The proxy never adds or rewrites a qualifier.
 
 ## Rules
 
@@ -118,10 +219,14 @@ Every allow below also needs a matching [access rule](#access-rules), or the [de
 | `github.com` | `info/refs` with `service=git-receive-pack`, or `POST git-receive-pack` | write, see [Git push](#git-push) | `git-receive-pack` |
 | `github.com` | any other path or method | deny | `git`, `git-info-refs`, `git-upload-pack` |
 | `api.github.com` | `GET` or `HEAD` on `/repos/{owner}/{repo}/...` or on a path in the repo-less read list | read | `rest-read` |
+| `api.github.com` | `GET` or `HEAD` on a path in [Links into other repos](#links-into-other-repos) | deny, `no rule allows` form | `cross-repo` |
+| `api.github.com` | `GET` or `HEAD` on a search path with a search text that passes [Search](#search) | read | `rest-read` |
+| `api.github.com` | `GET` or `HEAD` on a search path with any other search text | deny, `no rule allows` form | `search` |
 | `api.github.com` | writes in the [Write rules](#write-rules) table | write | `rest-write-releases` |
 | `api.github.com` | any other write, for example pull request, issue or comment routes | deny | `rest-write` |
 | `api.github.com` | the requests in [Never allowed](#never-allowed) | deny | `never` |
-| `api.github.com` | `POST /graphql` where every operation is a `query` | read | `graphql-query` |
+| `api.github.com` | `POST /graphql` where every operation is a `query` that passes [GraphQL queries](#graphql-queries) | read | `graphql-query` |
+| `api.github.com` | `POST /graphql` with a `query` that does not pass [GraphQL queries](#graphql-queries) | deny, `no rule allows` form | `graphql`, `search` for the search text |
 | `api.github.com` | `POST /graphql` with an allowed mutation | write, see [GraphQL mutations](#graphql-mutations) | `graphql-mutation` |
 | `api.github.com` | `POST /graphql` with any other mutation, a `subscription`, or a document that does not parse | deny, `no rule allows` form | `graphql` |
 | `api.github.com` | `GET /graphql`, or any path variant of it | deny | `graphql` |
@@ -156,8 +261,69 @@ The inner `Host` header must equal the `CONNECT` host, case-insensitive, with an
 - Keys are compared exactly and case-sensitively after unescaping. `QUERY` is an unknown field, it never stands in for `query`.
 - `operationName`, if present, is a string or null.
 - `query` is a non-empty string that parses and has at least one operation.
-- A document where every operation is a `query` is a read. A document with several queries is allowed.
+- A document where every operation is a `query` is a read. A document with several queries is allowed. Each query is checked as described in [GraphQL queries](#graphql-queries).
 - A document with a `mutation` is checked as described in [GraphQL mutations](#graphql-mutations). A `subscription` is denied.
+
+### GraphQL queries
+
+A query is tied to repos through its root fields. The proxy checks the whole document against a closed list of root fields and a field allowlist per type. Anything it cannot tie to a repo, or does not know, denies the whole document. The proxy has no copy of GitHub's schema. It does not filter responses.
+
+Root fields:
+
+| Root field | Repo comes from |
+| --- | --- |
+| `repository(owner, name)` | the `owner` and `name` arguments |
+| `node(id)` | the repo of the node, resolved by the node lookup |
+| `nodes(ids)` | the repo of each node, resolved by the node lookup |
+| `search(query)` | the one `repo:` qualifier, see [Search](#search) |
+| `viewer` | none, a repo-less read like `GET /user` |
+| `__type(name)` | none, a repo-less read like `viewer` |
+
+- Any other root field is denied, for example `organization`, `user`, `repositoryOwner`, `relay`, `resource` and `__schema`. `__typename` is allowed anywhere.
+- `__type` is the only introspection root. `gh` uses it to check which features the server has, for example before every search on `github.com`: `SearchType: __type(name: "SearchType") { enumValues(includeDeprecated: true) { name } }`. The rules:
+  - `name` is a string literal, not a variable
+  - the selection holds only `name`, `enumValues` and `fields`
+  - `enumValues` and `fields` take only the argument `includeDeprecated` and select only `name`
+- Aliases are fine. Several roots in one document are fine, also for different repos. Each repo needs a rule with `read`, or the default grant. The first repo that fails decides the denial.
+- Arguments that name a repo or a node are string literals or variables that hold strings. The `ids` argument of `nodes` is a list of strings, as a literal or in a variable. Owner and repo names follow the [name rules](#path-rules).
+- `node` and `nodes` take Issue and PullRequest ids only. An id that cannot be resolved, or a node of another type, denies the document with rule `repo-unknown`. So `gh discussion` commands that read a comment through `node` with a DiscussionComment id fail.
+- A document holds at most 100 node ids, counting literal ids and the ids in variables. The lookup works as for [mutations](#graphql-mutations), with the same cache, but it is one upstream call per document:
+  - PullRequest ids come from the cache when they are in it
+  - all other ids go upstream together in one fixed `nodes(ids)` query
+  - the call has the timeouts of a forwarded request, see [Timeouts](#timeouts)
+  - each id writes its own `lookup` line
+- `viewer` is the developer's user. Its allowed fields are in the field allowlist below. Connections such as `repositories` or `organizations` are not in it.
+- When no rule exists at all and no default grant gives `read` or `write`, a query is denied before any lookup.
+
+Field allowlist:
+
+- A hand-written table lists the allowed fields at each place in a query that `gh` reads, and the type each field returns. It is tested against queries captured from `gh`.
+- A place is the path of fields from the root. The allowed fields depend on the place, not only on the type. For example, an Issue under `closingIssuesReferences` is not an Issue under `repository.issue`, and can allow fewer fields.
+- A field that is not in the table for its place is denied. So is a place that is not in the table. A new field or place is added by hand.
+- Fragments and inline fragments are allowed. Their type condition must be a type the table knows for that place.
+- A fragment is checked again at every place it is used. Passing at one place says nothing about another.
+- These deny the whole document:
+  - a fragment that spreads itself, directly or through other fragments
+  - a spread of a fragment that is not defined
+  - a fragment that is defined but never used
+  - two fragments with the same name
+- Fields nest at most 25 deep, counted from the root field after fragments are expanded. Fragments and inline fragments add no level. After expansion a document has at most 10000 fields. Deeper or larger documents are denied. The deepest `gh` queries are about half as deep.
+- Fields that reach data of other repos are left out of the table. Examples:
+  - `owner { repositories }`, `author { repositories }` and other repo lists on users and organizations
+  - `forks`
+  - `associatedPullRequests` on a commit
+- Linked issues and pull requests can be in other repos. Examples are `parent`, `subIssues`, `blockedBy`, `blocking`, `closingIssuesReferences`, `closedByPullRequestsReferences` and the `source` of a timeline cross-reference. Below them the table allows only:
+  - `id`, `number`, `title`, `state`, `url` and `__typename`
+  - `repository` with `id`, `name`, `nameWithOwner` and `owner { id login }`
+  - the connection fields `nodes`, `totalCount` and `pageInfo { hasNextPage endCursor }`
+- A related repo can be another repo too. Examples are `parent` of a fork, `templateRepository`, and `headRepository` of a pull request from a fork. Below them the table allows only the naming and basic fields `gh` reads:
+  - `id`, `databaseId`, `name`, `nameWithOwner`, `url`, `sshUrl` and `__typename`
+  - `owner { id login }`
+  - `description`, `isPrivate`, `hasIssuesEnabled`, `hasWikiEnabled`, `viewerPermission` and `defaultBranchRef { name }`
+- `headRepositoryOwner` of a pull request allows only `id`, `login` and `name`.
+- So `gh issue view` with its default fields and the `RepositoryInfo` and `RepositoryNetwork` queries of `gh` keep working. Bodies, comments, files and commits of the linked items stay denied.
+
+A query that `gh` sends with a field the table does not have fails with a visible deny. Update the table when a new `gh` version needs a new field.
 
 ## Write rules
 
@@ -231,6 +397,7 @@ The real guard against bad pushes, for example to the default branch, is branch 
 - the root field is in the list below, aliases are fine
 - no fragment spread or inline fragment appears in the root selection set, and a `__typename` sibling counts as a second root field, so it is denied
 - fragment definitions elsewhere in the document are denied, because the checked operation does not need them
+- the selection under the root field passes the field allowlist and the limits of [GraphQL queries](#graphql-queries). Its first place is the payload type of the mutation, for example `AddCommentPayload`. So a mutation reads back no more than a query could. `addComment` cannot reach other repos through `subject`.
 - the root field takes exactly one argument, `input: $input`, and `variables.input` is an object with a string in the id field named below. Inline input literals are denied. `variables` may hold the key `input` only. The declared type of `$input` is not checked, the GitHub server validates it.
 - the repo behind that id matches a rule with `write`, or has no matching rule and a default grant of `write`
 
@@ -259,7 +426,7 @@ The list is the minimum for creating and editing PRs, issues and comments. The "
 
 ## Deny messages
 
-A denied request gets status 403, `text/plain`, and a body that says which rule or missing permission caused the denial. The upstream is not contacted. The one exception is the node lookup for a GraphQL mutation, see [GraphQL mutations](#graphql-mutations). It is the only upstream call made before a deny. The formats:
+A denied request gets status 403, `text/plain`, and a body that says which rule or missing permission caused the denial. The upstream is not contacted. The one exception is the node lookup for a GraphQL mutation or a `node` or `nodes` root of a query, see [GraphQL mutations](#graphql-mutations). It is the only upstream call made before a deny. The formats:
 
 ```
 stillsuit: denied by GitHub proxy: POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read
@@ -270,18 +437,24 @@ stillsuit: denied by GitHub proxy: DELETE /repos/o/r/issues/1 is never allowed
 stillsuit: denied by GitHub proxy: no rule allows PUT /repos/o/r/pulls/1/merge
 stillsuit: denied by GitHub proxy: POST /graphql createIssue needs permission write, no rule grants write
 stillsuit: denied by GitHub proxy: POST /o/r.git/git-receive-pack is never allowed: deletes refs/heads/x
+stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches o/other
+stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Repository.forks is not allowed
+stillsuit: denied by GitHub proxy: no rule allows GET /search/issues: search needs exactly one repo: qualifier
+stillsuit: denied by GitHub proxy: no rule allows GET /repos/o/r/forks: reads other repos
+stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request to a repo
 ```
 
 - Rules are counted from 1 in the order of the session list. It starts as the config list and changes with `stillsuit add github` and `remove github`. The text shows the number and the `match` value.
 - The last form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
 - The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule or the default grant matched with too little. `no github rule matches` and `no github section` mean that neither a rule nor the default grant covers the repo.
+- A GraphQL query names the repo of the root that failed.
 - A request with no repo, such as `GET /user`, leaves the repo out: `GET /user, no github section in the config` or `GET /user, no github rule matches`.
 - All denial bodies start with `stillsuit: denied by GitHub proxy`.
 - Decision order, for table tests:
   1. request checks (host, path, headers)
   2. `never` (`is never allowed`)
   3. the table lookup (`no rule allows`)
-  4. for a GraphQL mutation, the node lookup. When no rule at all grants `write` and no default grant gives `write`, the mutation is denied here before any lookup, with `no rule grants write`.
+  4. for a GraphQL mutation, or a query with a `node` or `nodes` root, the node lookup. When no rule at all grants `write` and no default grant gives `write`, the mutation is denied here before any lookup, with `no rule grants write`. When no rule exists at all and no default grant gives `read` or `write`, the query is denied here before any lookup, with the text of step 5.
   5. the config rule, then the default grant (`no github rule matches`, `no github section`)
   6. the permission (`needs permission`)
   7. body checks of a push (`is never allowed: <reason>`), because the body is read last
@@ -297,7 +470,7 @@ Other denials have their own text and rule name. They get 403 unless noted:
 | --- | --- |
 | `request-target` | the inner request target is an absolute URL, not a path |
 | `host` | the inner `Host` header differs from the `CONNECT` host |
-| `repo-unknown` | the request names a repo by id, a REST repo name breaks the name rules, or a mutation id cannot be resolved. The text says `could not tie the request to a repo` |
+| `repo-unknown` | the request names a repo by id, is an account-level REST read outside the repo-less read list, a REST repo name breaks the name rules, or a node id of a mutation or query cannot be resolved. The text says `could not tie the request to a repo` |
 | `upgrade` | an `Upgrade` header is present |
 | `method-override` | a header like `X-HTTP-Method-Override`, `X-HTTP-Method` or `X-Method-Override` is present. A `_` in the name counts as `-` |
 | `sni` | the client sends a TLS server name that differs from the `CONNECT` host. The connection closes |
@@ -358,7 +531,7 @@ When the host is behind an upstream proxy, the GitHub proxy sends its outbound t
 
 ## Logging
 
-One line per request goes to the session log, see [session.md](session.md). It holds the decision, the method, the host, the path and the matched rule. The path has no query. For a request tied to a repo it also holds `cfg=<n>`, the number of the matching config rule, `cfg=default` for the default grant, or `cfg=none`. A default of `no` logs `cfg=none`. A deny for a missing permission holds `need=<permission>`. The token is never logged.
+One line per request goes to the session log, see [session.md](session.md). It holds the decision, the method, the host, the path and the matched rule. The path has no query. For a request tied to a repo it also holds `cfg=<n>`, the number of the matching config rule, `cfg=default` for the default grant, or `cfg=none`. A default of `no` logs `cfg=none`. A GraphQL query tied to several repos holds one value per root, joined by commas, for example `cfg=2,default`. A deny for a missing permission holds `need=<permission>`. The token is never logged.
 
 ```
 ghproxy: allow GET api.github.com /user rule=rest-read
