@@ -297,7 +297,7 @@ func TestGitHubListAndPSDefaults(t *testing.T) {
 		}
 		lines := strings.Split(strings.TrimRight(h.out.String(), "\n"), "\n")
 		f := strings.Fields(lines[len(lines)-1])
-		if len(f) < 3 || f[len(f)-3] != "-" || f[len(f)-2] != tc.ps {
+		if len(f) < 5 || f[len(f)-5] != "-" || f[len(f)-4] != tc.ps {
 			t.Errorf("%s: ps %q, want GITHUB %s", tc.name, lines[len(lines)-1], tc.ps)
 		}
 	}

@@ -68,6 +68,11 @@ type Config struct {
 	// discards. Warnings also go to Log.
 	Stderr io.Writer
 
+	// OnDefaults, when set, gets the default grants whose project is in
+	// the project list, also when no token is minted. It runs before the
+	// mint. See NewKind.
+	OnDefaults func([]ListDefault)
+
 	// Test hooks.
 	//
 	// dialOverride maps "<host>:443" to the address that is dialed
@@ -173,6 +178,9 @@ func Start(ctx context.Context, cfg Config) (*Token, error) {
 	granted, err := applyDefaults(cfg, rs, projects, sets)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.OnDefaults != nil {
+		cfg.OnDefaults(listDefaults(cfg.Defaults, projects))
 	}
 	if len(sets[rules.Read]) == 0 && len(sets[rules.Write]) == 0 {
 		if len(rs) > 0 || hasDefault(cfg.Defaults) {
@@ -403,26 +411,40 @@ func hasDefault(ds []DefaultGrant) bool {
 	return false
 }
 
+// firstDefaults returns the defaults with a level other than no. The first
+// default of a project wins. Later ones are ignored.
+func firstDefaults(ds []DefaultGrant) []DefaultGrant {
+	var out []DefaultGrant
+	var seen []string
+	for _, d := range ds {
+		if d.Level == "no" {
+			continue
+		}
+		if slices.ContainsFunc(seen, func(s string) bool { return strings.EqualFold(s, d.Path) }) {
+			continue
+		}
+		seen = append(seen, d.Path)
+		out = append(out, d)
+	}
+	return out
+}
+
+// projectIndex is the index of the project with this path, or -1.
+func projectIndex(projects []project, path string) int {
+	return slices.IndexFunc(projects, func(p project) bool { return strings.EqualFold(p.Path, path) })
+}
+
 // applyDefaults adds the projects of the default grants that no rule
 // matches to sets, keeping each set sorted by project id. A default that
 // names no project of the list gets a warning. It returns the defaults
 // that were applied. Each gets one log line.
 func applyDefaults(cfg Config, rs []rules.Rule, projects []project, sets map[string][]project) ([]DefaultGrant, error) {
 	var granted []DefaultGrant
-	var seen []string
-	for _, d := range cfg.Defaults {
-		if d.Level == "no" {
-			continue
-		}
-		// The first default of a project wins. Later ones are ignored.
-		if slices.ContainsFunc(seen, func(s string) bool { return strings.EqualFold(s, d.Path) }) {
-			continue
-		}
-		seen = append(seen, d.Path)
+	for _, d := range firstDefaults(cfg.Defaults) {
 		if _, ok := rules.TokenPermissions(d.Level); !ok {
 			return nil, fmt.Errorf("gitlab: default grant for %s has unknown level %q", clean(d.Path), d.Level)
 		}
-		i := slices.IndexFunc(projects, func(p project) bool { return strings.EqualFold(p.Path, d.Path) })
+		i := projectIndex(projects, d.Path)
 		if i < 0 {
 			warn(cfg, fmt.Sprintf("gitlab: default not in project list for %s (remote %s)", clean(d.Path), d.Remote))
 			continue

@@ -78,7 +78,7 @@ func (e *cmdEnv) sessionRows(ctx context.Context, infos []control.Info) []psRow 
 // psLines formats the rows of ps. The header is separate, a menu needs it
 // apart from the numbered lines.
 func (e *cmdEnv) psLines(rows []psRow) (string, []string) {
-	table := [][]string{{"ID", "STARTED", "PROJECT", "AWS", "GITHUB", "SSH"}}
+	table := [][]string{{"ID", "STARTED", "PROJECT", "AWS", "GITHUB", "GITLAB", "SSH", "DIRS"}}
 	for _, r := range rows {
 		cells := []string{
 			r.Info.Record.ID,
@@ -88,15 +88,15 @@ func (e *cmdEnv) psLines(rows []psRow) (string, []string) {
 		if r.State != "" {
 			cells = append(cells, r.State)
 		} else {
-			for _, k := range kindWords {
+			for _, k := range listKinds {
 				cells = append(cells, countWithDefaults(r.Counts[k], r.Defaults[k]))
 			}
 		}
 		table = append(table, cells)
 	}
-	// A state stands in place of the three counts. It must not widen the
+	// A state stands in place of the five counts. It must not widen the
 	// AWS column, so the widths are made by hand.
-	var widths [6]int
+	var widths [8]int
 	for i, cells := range table {
 		for j, c := range cells {
 			if i > 0 && j >= 3 && len(cells) == 4 {

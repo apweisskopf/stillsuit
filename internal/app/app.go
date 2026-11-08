@@ -509,6 +509,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// Nothing GitLab-related without a gitlab section, and nothing in the
 	// container when no project matched.
 	var gitlabC session.Contribution
+	var gitlabDefaults []gitlab.ListDefault
 	if o.GitLab != nil {
 		tok, err := st.gitlabStart(startCtx, gitlab.Config{
 			GitLab:      o.GitLab,
@@ -519,6 +520,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			ExtraCAFile: o.ProxyCAFile,
 			Log:         log,
 			Stderr:      o.Stderr,
+			OnDefaults:  func(d []gitlab.ListDefault) { gitlabDefaults = d },
 		})
 		// Registered after the session dir, so the revoke runs before the
 		// dir is deleted. A token that comes with an error has a pending
@@ -632,6 +634,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
+	if err := kinds.Register(control.KindGitLab, gitlab.NewKind(o.GitLab, gitlabDefaults)); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
 	if err := kinds.Register(control.KindSSH, sshagent.NewKind(sshagent.KindConfig{
 		Hosts:      ssh.hostKeys,
 		Revoked:    ssh.revoked,
@@ -640,6 +645,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		Check:      st.sshCheck(home, ssh.agentSocket, writable),
 		Log:        s.Log,
 	})); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
+	if err := kinds.Register(control.KindDir, newDirKind(s.ProjectPath, home, added)); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
 

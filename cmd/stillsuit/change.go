@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"stillsuit/internal/control"
@@ -129,7 +130,7 @@ func (e *cmdEnv) chooseRemove(ctx context.Context, info control.Info, kind strin
 	var labels []string
 	for _, l := range lists {
 		k, ok := kindCmds[l.Kind]
-		if !ok {
+		if !ok || !slices.Contains(kindWords, l.Kind) {
 			continue
 		}
 		choices, err := k.RemoveChoices(l.Items)

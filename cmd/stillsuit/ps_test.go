@@ -14,10 +14,14 @@ func TestPSColumns(t *testing.T) {
 	k1 := allKinds()
 	k1["aws"].items = []string{"a", "b"}
 	k1["github"].items = []string{"r", "s", "t"}
+	k1["gitlab"].items = []string{"x", "y"}
 	k1["ssh"].items = []string{"h"}
+	k1["dir"].items = []string{"d1", "d2"}
 	k2 := allKinds()
 	k2["aws"].noCount = true
+	k2["gitlab"].noCount = true
 	k2["ssh"].noCount = true
+	k2["dir"].noCount = true
 	a := h.startSession(sessionOpts{project: h.home + "/src/app", started: t1, kinds: k1})
 	b := h.startSession(sessionOpts{project: h.home + "/src/infra", started: t2, kinds: k2})
 	// Older than both, so it is the last line. Its project is outside the
@@ -44,18 +48,18 @@ func TestPSColumns(t *testing.T) {
 		line int
 		want []string
 	}{
-		{0, []string{"ID", "STARTED", "PROJECT", "AWS", "GITHUB", "SSH"}},
-		{1, []string{a.ID, "2026-11-03", "09:12", "~/src/app", "2", "3", "1"}},
-		{2, []string{b.ID, "2026-11-03", "08:40", "~/src/infra", "-", "0", "-"}},
-		{3, []string{c.ID, "2026-11-03", "07:40", "/srv/x", "-", "-", "-"}},
+		{0, []string{"ID", "STARTED", "PROJECT", "AWS", "GITHUB", "GITLAB", "SSH", "DIRS"}},
+		{1, []string{a.ID, "2026-11-03", "09:12", "~/src/app", "2", "3", "2", "1", "2"}},
+		{2, []string{b.ID, "2026-11-03", "08:40", "~/src/infra", "-", "0", "-", "-", "-"}},
+		{3, []string{c.ID, "2026-11-03", "07:40", "/srv/x", "-", "-", "-", "-", "-"}},
 	}
 	for _, ck := range checks {
 		if got := strings.Fields(lines[ck.line]); strings.Join(got, "|") != strings.Join(ck.want, "|") {
 			t.Errorf("line %d: %q", ck.line, lines[ck.line])
 		}
 	}
-	// GITHUB and SSH align too.
-	for _, name := range []string{"GITHUB", "SSH"} {
+	// The other columns align too.
+	for _, name := range []string{"GITHUB", "GITLAB", "SSH", "DIRS"} {
 		i := strings.Index(lines[0], name)
 		for _, l := range lines[1:] {
 			if len(l) <= i || l[i] == ' ' {
@@ -110,7 +114,7 @@ func TestPSStates(t *testing.T) {
 		t.Fatalf("output %q", h.out.String())
 	}
 	want := map[string]string{
-		ok.ID:        "0 0 0",
+		ok.ID:        "0 0 0 0 0",
 		noAnswer.ID:  "no answer",
 		other.ID:     "other version",
 		starting.ID:  "starting",

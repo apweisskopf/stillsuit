@@ -169,12 +169,12 @@ func (f fakeCmd) Done(w io.Writer, op string, result json.RawMessage) error {
 	return nil
 }
 
-// useFakeCmds registers fake command sides for the three kinds.
+// useFakeCmds registers fake command sides for all five kinds.
 func useFakeCmds(t *testing.T) {
 	t.Helper()
 	old := kindCmds
 	kindCmds = map[string]kindCmd{}
-	for _, k := range kindWords {
+	for _, k := range listKinds {
 		kindCmds[k] = fakeCmd{k}
 	}
 	t.Cleanup(func() { kindCmds = old })
@@ -302,7 +302,7 @@ func (h *harness) startSession(o sessionOpts) *testSession {
 		return ts
 	}
 	reg := control.NewRegistry()
-	for _, k := range kindWords {
+	for _, k := range listKinds {
 		if sk := o.kinds[k]; sk != nil {
 			if err := reg.Register(k, sk); err != nil {
 				h.t.Fatal(err)
@@ -318,10 +318,10 @@ func (h *harness) startSession(o sessionOpts) *testSession {
 	return ts
 }
 
-// allKinds returns three empty fake kinds.
+// allKinds returns five empty fake kinds.
 func allKinds() map[string]*sessionKind {
 	m := map[string]*sessionKind{}
-	for _, k := range kindWords {
+	for _, k := range listKinds {
 		m[k] = &sessionKind{}
 	}
 	return m
