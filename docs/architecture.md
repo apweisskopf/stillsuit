@@ -237,7 +237,7 @@ session log                             shared Claude config (ro mounts)
 ```
 
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
-- Writes: the project dir, the transcripts of this project and its own tmpfs `HOME`. Shared Claude config and the AWS dir are read-only.
+- Writes: the project dir, the transcripts of this project and its own `HOME` volume. Shared Claude config and the AWS dir are read-only.
 - Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
 - Read by the host: host git reads the remotes from the `.git/config` of the current dir, which the agent can write. git runs no hook or filter there. The pins file on the host catches a changed remote. Remote names and URLs are escaped before they are printed. See [current-repo.md](spec/current-repo.md).
 - Stays on the host: the GitHub token, the GitLab host token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.

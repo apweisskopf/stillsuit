@@ -14,7 +14,7 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 6. Remove containers and session dirs left by crashed runs (sweep, below).
 7. Create the session dir and write the session record `session.json`, see [control.md](control.md#session-record). Check that the project, added dir and home paths can be mounted.
 8. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). The GitLab default grants are printed after the project list. Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
-9. Load or create the CA, then make sure the image exists, see [image.md](image.md).
+9. Load or create the CA, then make sure the image exists, see [image.md](image.md). After a build, remove the old images that no container uses, see [image.md](image.md#old-images).
 10. Write the AWS files, empty with no profile, and the credentials for each profile.
 11. Prepare the Claude dir, see [container.md](container.md).
 12. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
@@ -28,7 +28,7 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
 1. Mark the session as ending: always create the empty file `stopping`. Then close the listener of the control channel if there is one, see [control.md](control.md#control-channel). A change that is still running is finished or undone first. Later requests fail.
-2. Remove the container (`podman rm -f --ignore`). It is registered before the container starts, so a container that podman left behind after an error is removed too. This also ends every `exec` process.
+2. Remove the container with its `HOME` volume (`podman rm -f -v --ignore`), see [container.md](container.md#home-dir). It is registered before the container starts, so a container that podman left behind after an error is removed too. This also ends every `exec` process.
 3. Stop the GitHub proxy and the SSH agent filter. Each closes its listener and all open connections.
 4. Revoke the GitLab session token, if a token record was written, also a pending one. A failed revoke keeps the token record for the next start, see [gitlab.md](gitlab.md#revoke-at-exit).
 5. Delete the session dir. The lock is released before the lock file is deleted, see [Session dir](#session-dir):
@@ -40,7 +40,7 @@ Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
 A failing step undoes only what was set up before it. A failing cleanup step does not stop the others. Its error is printed.
 
-Guarantee: after exit there is no container, no listening proxy, agent filter or control channel, no change made during the session, no active GitLab session token unless its revoke failed, and no session dir. This is checked by hand, see [../testing.md](../testing.md).
+Guarantee: after exit there is no container, no `HOME` volume, no listening proxy, agent filter or control channel, no change made during the session, no active GitLab session token unless its revoke failed, and no session dir. This is checked by hand, see [../testing.md](../testing.md).
 
 One exception on NFS: another stillsuit process can have `.lock` open in the short gap between steps 5.3 and 5.4. This can be a session start or the lock probe of any command, such as `ps` or `add`. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
 
@@ -76,12 +76,12 @@ If deleting some files fails, or another process still has `.lock` open on NFS, 
 
 At every start, before the new session exists:
 
-1. Remove containers that carry the label `stillsuit.session=<id>` where the session of that id is dead.
+1. Remove containers that carry the label `stillsuit.session=<id>` where the session of that id is dead. Their `HOME` volume goes with them (`podman rm -f -v`).
 2. Remove session dirs that are dead, in the same order as the stop step: everything except `.lock` while the sweep holds the lock, with `stopping` last, then release the lock, then delete `.lock` and the dir.
 
 A session is dead when its dir is gone, its lock is free, or the dir has no lock file and is older than 1 minute. A live session in another project is never touched, because its lock is held. Sweep errors are only logged. On systems without file locks the sweep does nothing.
 
-If a run crashes (for example `kill -9`), the next run removes the leftover dir and container. The GitLab token of a crashed session is revoked later in the start, from its token record, see [gitlab.md](gitlab.md#cleanup). The sweep itself does not call GitLab.
+If a run crashes (for example `kill -9`), the next run removes the leftover dir and container with its volume. The GitLab token of a crashed session is revoked later in the start, from its token record, see [gitlab.md](gitlab.md#cleanup). The sweep itself does not call GitLab.
 
 ## Logs
 

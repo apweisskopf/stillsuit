@@ -4,28 +4,17 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 
 ## Follow-ups
 
-- Show GitLab in the `list` and `ps` control commands. A session can hold a GitLab grant that neither shows today. The kind `gitlab` is reserved in [spec/control.md](spec/control.md).
-- Show mounted dirs in `list`. The kind `dir` is reserved in [spec/control.md](spec/control.md).
 - Pin the base image by digest.
 - Pin the apt key fingerprints and verify the AWS CLI signature.
-- Remove old `stillsuit:*` image tags after a rebuild.
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.
-- Run `mise install` at session start when the project has a `mise.toml`. Today a session does not run it, so tools pinned in the project are missing. For example the Claude Code LSP plugin needs gopls, and LSP fails with "gopls not found" until the agent runs `mise install`. The next LSP call then works, with no restart, so running it in the session is a workable manual fix. Open points:
-  - every start is slower and downloads the tools again, because tools are lost at exit
-  - the project file decides what gets installed, and the agent can write it
-  - mise asks to trust a project config, so decide how stillsuit handles that
-- Move the session `HOME` off the tmpfs. It is a tmpfs with no size (`--mount type=tmpfs,...,U=true` in `internal/container/args.go`), so podman's default of half the RAM applies. Tool caches such as the Go build and module caches land there. In practice it fills up (about 1.8G) and it uses RAM. It is a tmpfs today because `HOME` is the host home path, which the shared image cannot know. Podman would create that path root-owned, as the parent of the mounts under it. The tmpfs with `U=true` gives a home owned by the user. Nothing can chown it later, because the container runs as the user with all capabilities dropped. Options to check:
-  - a fixed home dir in the image, writable like `/opt/mise`, with `HOME` pointing there and the mounts moved under it. Writes go to the container layer on disk and are removed with the container. First find out why `HOME` is the host path today, for example absolute paths that Claude Code stores
-  - an anonymous volume at `HOME` with `U=true` and mode 0700. The cleanup `podman rm` needs `-v`
-  - move only the caches out of `HOME` with `XDG_CACHE_HOME`, `GOCACHE` and `GOMODCACHE`. This is cheap, but every tool needs its own variable
+- A persistent mise tool cache, so a start does not download the project tools again. Today every session installs them anew, see [spec/container.md](spec/container.md#mise-install). A plain volume for `/opt/mise` shared by all sessions is rejected: an agent could plant a binary there that a later session runs. Open point: how a cache keeps what one session writes from running in the next.
 
-  Test on macOS and Linux.
 ## Planned
 
 Session control comes in three features. The first is done, see [spec/control.md](spec/control.md).
 
-- Feature 2: GitLab rules and directories in a running session, with the reserved kinds `gitlab` and `dir`, for example `stillsuit add dir PATH`. Dirs are added and removed in the running container, without a restart.
+- Feature 2: GitLab rules and directories in a running session, with `add` and `remove` for the kinds `gitlab` and `dir`, for example `stillsuit add dir PATH`. `list` and `ps` already show them. Dirs are added and removed in the running container, without a restart.
 - Feature 3: guided setup on first start, with the reserved command word `init`.
 
 ## Later

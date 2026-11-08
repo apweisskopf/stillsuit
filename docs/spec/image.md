@@ -14,7 +14,7 @@ stillsuit builds its image locally from an embedded Containerfile. The first run
   - python3, python3-venv and python3-pip. Claude Code hooks and small scripts expect a system `python3`. Debian blocks `pip install` into the system Python, so pip is used inside a venv.
   - build-essential and pkg-config. Native npm and pip packages and some mise tools compile from source.
   - vim-tiny, as the editor for git and gh. `EDITOR=vi` is set, because gh does not use the `vi` alternative and would fall back to nano, which is not in the image.
-- mise, from the official mise apt repo. The agent uses it to install tools. Its data dir is `/opt/mise` (`MISE_DATA_DIR`), mode 0777, so any run user can write to it. `HOME` is a tmpfs with a host-specific path, so it cannot hold a fixed `PATH` entry. `/opt/mise/shims` is first in `PATH`, so installed tools work without a login shell. Tools and shims are lost when the container ends. mise self-update is disabled by the empty marker file `/usr/lib/mise/.disable-self-update`. The image does not update tools by itself. `MISE_DISABLE_UPDATE_WARNING=1` hides new version warnings. mise connects directly and does not use the GitHub proxy. So it is not subject to the proxy rules and has anonymous GitHub rate limits.
+- mise, from the official mise apt repo. The agent uses it to install tools. Its data dir is `/opt/mise` (`MISE_DATA_DIR`), mode 0777, so any run user can write to it. `HOME` has a host-specific path, so it cannot hold a fixed `PATH` entry. `/opt/mise/shims` is first in `PATH`, so installed tools work without a login shell. Tools and shims are lost when the container ends. At start the start script runs `mise install` for the project, see [container.md](container.md#mise-install). mise self-update is disabled by the empty marker file `/usr/lib/mise/.disable-self-update`. The image does not update tools by itself. `MISE_DISABLE_UPDATE_WARNING=1` hides new version warnings. mise connects directly and does not use the GitHub proxy. So it is not subject to the proxy rules and has anonymous GitHub rate limits.
 - AWS CLI v2 in `/usr/local`. The zip is picked by `uname -m` (x86_64 or aarch64).
 - The stillsuit CA certificate in the system trust store.
 - The upstream proxy CA in the system trust store, if `proxy_ca_file` is set.
@@ -55,7 +55,7 @@ ssh needs a unix socket for `SSH_AUTH_SOCK`. The SSH agent filter on the host li
 - openssh-client from Debian stays as it is. Debian stable ships OpenSSH 10, which sends `session-bind@openssh.com`. No other ssh change is needed.
 - Its `/etc/ssh/ssh_config` includes `/etc/ssh/ssh_config.d/*.conf` before its own `Host *` block. The first value ssh reads wins, so the stillsuit config mounted there wins over the Debian defaults, see [ssh.md](ssh.md#in-the-container).
 - The relay is a small script run with `/usr/bin/python3` by absolute path, so a `python3` installed with mise cannot replace it.
-- The start script `/usr/local/bin/stillsuit-ssh-start` is used in every session, also with no SSH host, see [container.md](container.md#command). Its first argument is `required` when the session has SSH hosts at start, and `optional` when it has none. stillsuit then passes `claude` and the claude args. The script starts the relay in the background, waits up to 5 seconds for the socket and then runs `claude` and the args in its place. If the socket does not show up with `required`, it prints a message and exits 122. stillsuit then reports that the SSH relay failed, see [cli.md](cli.md#exit-codes). With `optional`, it prints a warning and runs `claude` and the args, see [control.md](control.md#setup-at-start).
+- The start script `/usr/local/bin/stillsuit-ssh-start` is used in every session, also with no SSH host, see [container.md](container.md#command). Its first argument is `required` when the session has SSH hosts at start, and `optional` when it has none. stillsuit then passes `claude` and the claude args. The script sets `HOME` to mode 0700, starts the relay in the background and waits up to 5 seconds for the socket. Then it runs `mise install` when the project dir has a mise config, see [container.md](container.md#mise-install). Last it runs `claude` and the args in its place. If the socket does not show up with `required`, it prints a message and exits 122. stillsuit then reports that the SSH relay failed, see [cli.md](cli.md#exit-codes). With `optional`, it prints a warning and goes on, see [control.md](control.md#setup-at-start). If `mise install` fails, it exits 123, or with the mise exit code when that is above 128, see [container.md](container.md#mise-install).
 - The relay binds the socket under a temp name in the same dir, starts listening and then renames it to `agent.sock`. The start script never sees a socket that refuses connections.
 - The relay reads the filter address and the password from `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`.
 - The relay does not contact the filter at start. It dials the filter for each client connection. The filter is started before the container, so it is normally up. If a dial fails, the relay closes that client connection and ssh goes on without an agent. This is intended: the relay has no other way to report the error, and the filter log shows nothing for it.
@@ -65,7 +65,7 @@ ssh needs a unix socket for `SSH_AUTH_SOCK`. The SSH agent filter on the host li
 
 - The tag is `stillsuit:<12 hex>`. It is a sha256 over all embedded files (names and contents), the stillsuit CA certificate and the upstream proxy CA if there is one.
 - Without `proxy_ca_file` the hash is computed as if the option did not exist.
-- A change to any input gives a new tag and a rebuild. The old image stays.
+- A change to any input gives a new tag and a rebuild. The old image is removed when no container uses it, see [Old images](#old-images).
 - If the tag exists, nothing is built. A podman error other than "no such image" stops the start and shows the podman stderr.
 - Every build refreshes gh, glab, Claude Code and mise to the newest versions. The Debian packages and the AWS CLI come from the layer cache. So a new tag, for example after a new CA, never gets older tools than the image it replaces.
 - `stillsuit --rebuild` builds even if the tag exists, with `--pull=newer` and the layer cache. A newer base image redoes all layers anyway, since they build on it.
@@ -79,6 +79,23 @@ Build behind an upstream proxy:
 - The value travels in the environment of the podman process, so a proxy password is not in the command line or in `podman history`.
 - A loopback proxy host (`localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`) is rewritten to the host address as seen from the container. `NO_PROXY` is left alone.
 - The upstream proxy CA is copied in the first layer and trusted before the first download, so `apt`, `curl` and the AWS CLI download work behind an inspecting proxy. The stillsuit CA is copied in the last layers, so a new CA does not redo the downloads.
+
+### Old images
+
+After every successful build stillsuit removes the old stillsuit images that no container uses. This holds for a first build, `--rebuild` and `--rebuild-all`.
+
+- The cleanup is a step of the session start, right after the image check, see [session.md](session.md#start). The image build itself removes nothing.
+- Integration tests build their images under their own name, `stillsuit-test:<12 hex>`. So a test never replaces or removes an image of a real run. The cleanup is turned off in tests.
+
+- Old images are the images with a `stillsuit:` tag other than the tag just built.
+- A rebuild of the same tag leaves the image it replaces without a tag. stillsuit notes the id of the tagged image before the build. If the tag points at another image after the build, the noted image counts as old too.
+- stillsuit removes each old image with `podman rmi`, without `--force`. podman refuses to remove an image that a container uses, running or stopped. Such an image stays, for example the image of a running session of an older stillsuit version. A later build removes it.
+- An exception is the untagged image of a same-tag rebuild that a container uses. It stays until the user removes it, for example with `podman rmi <id>`. A later build does not know its id.
+- Other images without a tag and images of other names are not touched.
+- Each removed image gets one stderr line and one log line with its tag or id.
+- A removal that fails for another reason gets a warning line on stderr and in the log. It never fails the start.
+
+Accepted risk: a build can remove the image of a session that checked its image but has not started its container yet. This needs two starts with different image tags at the same time. That start then fails with a podman error, and the next start builds the image again.
 
 ## Layers
 

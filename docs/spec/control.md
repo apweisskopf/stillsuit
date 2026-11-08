@@ -23,7 +23,7 @@ Rules for every change:
 - A change never needs a restart of the container or of claude.
 - claude is not told about a change. Tell it yourself, for example "you can now push to myorg/app".
 
-Directories and GitLab are not in this feature. Neither is a guided setup on first start. Their words are reserved, see [Commands](#commands).
+GitLab rules and directories cannot be changed in a running session yet. `list` and `ps` show them, see [GitLab](#gitlab) and [Directories](#directories). A guided setup on first start is not in this feature either. Their words are reserved, see [Commands](#commands).
 
 ## Commands
 
@@ -53,9 +53,9 @@ Reserved command words: `add`, `list`, `remove`, `exec`, `ps` and `init`.
 - `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `-- ps`. This is the way to send a reserved word to claude as a prompt.
 - `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
 
-Kinds: `aws`, `github` and `ssh`. The kind is the first argument after the command word that is not a flag.
+Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag.
 
-- `gitlab` and `dir` are reserved kinds for a later feature. With any command they print a short message that the kind is not available yet and exit with code 2.
+- `gitlab` and `dir` work with `list` only. With `add` and `remove` they are reserved for a later feature. They print a short message that the kind is not available yet and exit with code 2.
 - An unknown kind is an error with exit code 2.
 
 Flags and arguments:
@@ -102,7 +102,7 @@ A missing value is asked for in a terminal:
 | `remove github` | a menu of the session rules |
 | `remove ssh` | a menu of the session entries |
 
-The kind menu shows `aws`, `github` and `ssh`. The `remove` menu shows the kind in front of each item:
+The kind menu shows `aws`, `github` and `ssh`. The `remove` menu holds the items of these three kinds only. It shows the kind in front of each item:
 
 ```
 1  aws     dev
@@ -129,9 +129,9 @@ The menu shows the same lines as `ps`, numbered. Scripts use `-s`, they never se
 `stillsuit ps` prints one line per running session on stdout, newest first:
 
 ```
-ID          STARTED           PROJECT          AWS  GITHUB  SSH
-4182736451  2026-11-03 09:12  ~/src/app        2    3       1
-93017245    2026-11-03 08:40  ~/src/infra      -    0       -
+ID          STARTED           PROJECT          AWS  GITHUB  GITLAB  SSH  DIRS
+4182736451  2026-11-03 09:12  ~/src/app        2    3       2+1     1    2
+93017245    2026-11-03 08:40  ~/src/infra      -    0       -       -    -
 ```
 
 | Column | Meaning |
@@ -141,9 +141,11 @@ ID          STARTED           PROJECT          AWS  GITHUB  SSH
 | PROJECT | the project dir, with the home dir written as `~` |
 | AWS | the number of AWS profiles, `-` for none |
 | GITHUB | the number of GitHub rules, `-` when the session has no `github` section, no rule was added and no default grant is active. With default grants for the current repo the count is `N+D`: `N` rules and `D` default grants, so `0+1` is one default grant and no rule. See [GitHub](#github). |
+| GITLAB | the number of rules in the `gitlab` section, `-` when the session has no `gitlab` section. With default grants for the current repo the count is `N+D`, as for GITHUB. See [GitLab](#gitlab). |
 | SSH | the number of SSH hosts, `-` for none |
+| DIRS | the number of added dirs, `-` for none. The project dir does not count. See [Directories](#directories). |
 
-- `ps` asks all sessions in parallel. Each gets 2 seconds. A session that does not answer in time shows `no answer` in place of the three counts.
+- `ps` asks all sessions in parallel. Each gets 2 seconds. A session that does not answer in time shows `no answer` in place of the counts.
 - A session of another stillsuit version shows `other version` in place of the counts. The version is read from `session.json`.
 - A session that has a record but whose socket does not listen yet shows `starting` in place of the counts.
 - A session that is stopping shows `ending` in place of the counts.
@@ -179,12 +181,19 @@ aws
 github
   1  myorg/app  write  added
   2  myorg/*    read   config
+gitlab
+  1  team/**  write  config
+  -  g/app    read   default for remote origin
 ssh
   deploy@build.example.com  config  keys=2 cas=0
+dir
+  ~/src/app     rw  project
+  ~/src/shared  rw  added
 ```
 
-- Each kind shows the lines described in [list aws](#list-aws), [list github](#list-github) and [list ssh](#list-ssh).
-- A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, unless a default grant is active, see [list github](#list-github).
+- The kinds come in this order: `aws`, `github`, `gitlab`, `ssh`, `dir`.
+- Each kind shows the lines described in [list aws](#list-aws), [list github](#list-github), [list gitlab](#list-gitlab), [list ssh](#list-ssh) and [list dir](#list-dir).
+- A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, unless a default grant is active, see [list github](#list-github). For `gitlab` without a `gitlab` section, it shows `no gitlab section`.
 - The output is for people. The layout may change.
 
 ## Control channel
@@ -396,6 +405,51 @@ One line per entry, as written, with `config` or `added` and the number of host 
 - The host keys and CA keys of a new entry come from its own files, read at the add. The keys of other entries do not change. They stay as read at start or at their add.
 - `@revoked` keys only grow. The revoked keys of every file read for an add apply to every allowed host from then on. A remove never drops a revoked key.
 - The session `ssh/known_hosts` is rewritten in place for every change. ssh in the container reads it on each connection. A connection during the rewrite can fail with a host key error. A retry works. This is accepted.
+
+## GitLab
+
+The GitLab rules and the default grants are fixed at start, see [gitlab.md](gitlab.md#mint). A running session cannot change them yet. `list gitlab` and `ps` show them.
+
+### list gitlab
+
+One line per rule of the `gitlab` section, numbered from 1: the match, the permission set and `config`. The numbers are the ones of the rule warnings at start, see [gitlab.md](gitlab.md#failures).
+
+After the rules come the default lines. A default line is a default grant whose project is in the project list. It has no number, a `-` stands in its place. The source column reads `default for remote <name>`, as in the start line, see [current-repo.md](current-repo.md#output). The project path and the remote name are escaped the same way.
+
+```
+gitlab
+  1  team/**  write  config
+  -  g/app    read   default for remote origin
+```
+
+- A rule that matches no project still has its line.
+- A default grant for a project that is not in the project list grants nothing and has no line.
+- Without a `gitlab` section the kind shows `no gitlab section`. Default grants need the section, see [current-repo.md](current-repo.md#levels).
+- With a section, no rule and no default grant, it shows `none`.
+- The lines are the same when nothing was minted.
+
+In `ps` the GITLAB column counts the rule lines as `N` and the default lines as `D`.
+
+## Directories
+
+The project dir and the added dirs are fixed at start, see [cli.md](cli.md#added-dirs). A running session cannot change them yet. `list dir` and `ps` show them.
+
+### list dir
+
+One line per dir: the path with the home dir written as `~`, the mode and `project` or `added`. The project dir comes first, then the added dirs in the order given. The path is escaped like the dir path in the start output: like a URL, but never cut, see [current-repo.md](current-repo.md#output).
+
+```
+dir
+  ~/src/app     rw  project
+  ~/src/shared  rw  added
+```
+
+- The mode is `rw`. Every dir is mounted read-write.
+- An added dir that equals the project dir has no line. An added dir given twice has one line.
+- An added dir inside the project dir or inside another added dir has a line. It has no mount of its own, but claude gets it as `--add-dir`.
+- The project dir has its line also when an added dir contains it and it has no mount of its own.
+
+In `ps` the DIRS column counts the `added` lines.
 
 ## Logging
 
