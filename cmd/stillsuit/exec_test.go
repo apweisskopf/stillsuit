@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -210,10 +211,13 @@ func TestExecSignals(t *testing.T) {
 	dir := t.TempDir()
 	rec := filepath.Join(dir, "signals")
 	ready := filepath.Join(dir, "ready")
+	// The test and the stub both append to the debug file, so it shows in
+	// which order signals were sent and received. It is printed on failure.
+	debug := filepath.Join(dir, "debug")
 	script := `#!/bin/sh
-trap 'echo INT >> "$FAKE_PODMAN_SIGNALS"' INT
-trap 'echo HUP >> "$FAKE_PODMAN_SIGNALS"' HUP
-trap 'echo TERM >> "$FAKE_PODMAN_SIGNALS"; exit 0' TERM
+trap 'echo INT >> "$FAKE_PODMAN_SIGNALS"; echo "stub: INT pid=$$" >> "$FAKE_PODMAN_DEBUG"' INT
+trap 'echo HUP >> "$FAKE_PODMAN_SIGNALS"; echo "stub: HUP pid=$$" >> "$FAKE_PODMAN_DEBUG"' HUP
+trap 'echo TERM >> "$FAKE_PODMAN_SIGNALS"; echo "stub: TERM pid=$$" >> "$FAKE_PODMAN_DEBUG"; exit 0' TERM
 : > "$FAKE_PODMAN_READY"
 while :; do sleep 0.05; done
 `
@@ -223,10 +227,20 @@ while :; do sleep 0.05; done
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_PODMAN_SIGNALS", rec)
 	t.Setenv("FAKE_PODMAN_READY", ready)
+	t.Setenv("FAKE_PODMAN_DEBUG", debug)
 	h := newHarness(t)
 	h.startSession(sessionOpts{exec: running("c1")})
 	code := make(chan int, 1)
 	go func() { code <- h.run("", "exec") }()
+
+	send := func(sig syscall.Signal) {
+		f, err := os.OpenFile(debug, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err == nil {
+			fmt.Fprintf(f, "test: send %v\n", sig)
+			f.Close()
+		}
+		syscall.Kill(syscall.Getpid(), sig)
+	}
 
 	waitFor := func(what string, ok func() bool) {
 		t.Helper()
@@ -244,12 +258,11 @@ while :; do sleep 0.05; done
 	}
 	// The stub runs, so stillsuit has started it and catches the signals.
 	waitFor("podman", func() bool { _, err := os.Stat(ready); return err == nil })
-	self := syscall.Getpid()
-	syscall.Kill(self, syscall.SIGINT)
+	send(syscall.SIGINT)
 	time.Sleep(200 * time.Millisecond)
-	syscall.Kill(self, syscall.SIGHUP)
+	send(syscall.SIGHUP)
 	waitFor("HUP", func() bool { return strings.Contains(signals(), "HUP") })
-	syscall.Kill(self, syscall.SIGTERM)
+	send(syscall.SIGTERM)
 	select {
 	case c := <-code:
 		if c != 0 {
@@ -259,6 +272,7 @@ while :; do sleep 0.05; done
 		t.Fatal("exec did not end")
 	}
 	if got := signals(); got != "HUP\nTERM\n" {
-		t.Errorf("podman got %q, want HUP and TERM only", got)
+		b, _ := os.ReadFile(debug)
+		t.Errorf("podman got %q, want HUP and TERM only\ndebug log:\n%s", got, b)
 	}
 }
