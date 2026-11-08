@@ -139,6 +139,10 @@ type Decision struct {
 	Cfg int
 	// Default is true when the default grant decided. Cfg is then 0.
 	Default bool
+	// Cfgs holds the config rule number of each root of an allowed
+	// GraphQL query tied to repos, in document order. 0 stands for the
+	// default grant. Cfg and Default are those of the first.
+	Cfgs []int
 	// Need is the missing permission when that caused the deny.
 	Need Permission
 	// Pending is Done for a final decision.
@@ -156,6 +160,9 @@ type target struct {
 	repo string
 	// what is the request in denial texts, like "GET /user".
 	what string
+	// roots is set for a GraphQL query: the repo of each root field,
+	// empty for a repo-less root.
+	roots []string
 	// mut is set for a GraphQL mutation.
 	mut *mutation
 	// push is set for POST git-receive-pack.
@@ -208,6 +215,11 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 			return denyRepoUnknown(t.what, why)
 		}
 		t.repo = repo
+	}
+
+	// 5 and 6 for each root of a GraphQL query
+	if len(t.roots) > 0 {
+		return decideRoots(req, cfg, t)
 	}
 
 	// 5. config rule, then the default grant

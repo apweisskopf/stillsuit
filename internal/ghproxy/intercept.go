@@ -179,8 +179,8 @@ func (p *Proxy) decide(r *http.Request, req *rules.Request, rc rules.Config) (ru
 
 // decisionFields are the cfg= and need= fields of a log line. cfg is
 // set for a request tied to a repo: the rule number, "default" for the
-// default grant or "none". need is set for a deny on a missing
-// permission.
+// default grant or "none". A GraphQL query gets one value per root,
+// joined by commas. need is set for a deny on a missing permission.
 func decisionFields(d rules.Decision) string {
 	var s string
 	if !d.Allow && d.Need != "" {
@@ -188,6 +188,16 @@ func decisionFields(d rules.Decision) string {
 	}
 	if d.Repo != "" {
 		switch {
+		case len(d.Cfgs) > 0:
+			nums := make([]string, len(d.Cfgs))
+			// 0 means the default grant: Cfgs holds only allowed repo roots, and an allowed repo root always has a rule number (1 or more) or the default.
+			for i, n := range d.Cfgs {
+				nums[i] = strconv.Itoa(n)
+				if n == 0 {
+					nums[i] = "default"
+				}
+			}
+			s += " cfg=" + strings.Join(nums, ",")
 		case d.Cfg > 0:
 			s += " cfg=" + strconv.Itoa(d.Cfg)
 		case d.Default:

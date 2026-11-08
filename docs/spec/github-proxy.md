@@ -292,6 +292,8 @@ Root fields:
   - `enumValues` and `fields` take only the argument `includeDeprecated` and select only `name`
 - Aliases are fine. Several roots in one document are fine, also for different repos. Each repo needs a rule with `read`, or the default grant. The first repo that fails decides the denial.
 - Arguments that name a repo or a node are string literals or variables that hold strings. The `ids` argument of `nodes` is a list of strings, as a literal or in a variable. Owner and repo names follow the [name rules](#path-rules).
+- `repository` takes only `owner` and `name`, each once. Any other argument is denied, also `followRenames`.
+- `repository` follows renames. An old name that a rule matches can return the renamed repo, even when no rule matches its new name. This is an accepted risk, see [overview.md](overview.md). The REST rule is stricter, see [How a request is tied to a repo](#how-a-request-is-tied-to-a-repo).
 - `node` and `nodes` take Issue and PullRequest ids only. An id that cannot be resolved, or a node of another type, denies the document with rule `repo-unknown`. So `gh discussion` commands that read a comment through `node` with a DiscussionComment id fail.
 - A document holds at most 100 node ids, counting literal ids and the ids in variables. The lookup works as for [mutations](#graphql-mutations), with the same cache, but it is one upstream call per document:
   - PullRequest ids come from the cache when they are in it
@@ -306,7 +308,9 @@ Field allowlist:
 - A hand-written table lists the allowed fields at each place in a query that `gh` reads, and the type each field returns. It is tested against queries captured from `gh`.
 - A place is the path of fields from the root. The allowed fields depend on the place, not only on the type. For example, an Issue under `closingIssuesReferences` is not an Issue under `repository.issue`, and can allow fewer fields.
 - A field that is not in the table for its place is denied. So is a place that is not in the table. A new field or place is added by hand.
+- Each field takes only the arguments the table lists for it at its place. A field with no list takes none. Any other argument denies the document, also under an alias or with a variable. The values are not checked, apart from the root rules above. No field below the root may take an argument that picks a repo or a node, for example `name` on `User.repository`.
 - Fragments and inline fragments are allowed. Their type condition must be a type the table knows for that place.
+- Only the directives `@include` and `@skip` are allowed, on fields, fragment spreads and inline fragments. They can only leave fields out. A directive on an operation, a fragment definition or a variable definition denies the document.
 - A fragment is checked again at every place it is used. Passing at one place says nothing about another.
 - These deny the whole document:
   - a fragment that spreads itself, directly or through other fragments
@@ -538,7 +542,7 @@ When the host is behind an upstream proxy, the GitHub proxy sends its outbound t
 
 ## Logging
 
-One line per request goes to the session log, see [session.md](session.md). It holds the decision, the method, the host, the path and the matched rule. The path has no query. For a request tied to a repo it also holds `cfg=<n>`, the number of the matching config rule, `cfg=default` for the default grant, or `cfg=none`. A default of `no` logs `cfg=none`. A GraphQL query tied to several repos holds one value per root, joined by commas, for example `cfg=2,default`. A deny for a missing permission holds `need=<permission>`. The token is never logged.
+One line per request goes to the session log, see [session.md](session.md). It holds the decision, the method, the host, the path and the matched rule. The path has no query. For a request tied to a repo it also holds `cfg=<n>`, the number of the matching config rule, `cfg=default` for the default grant, or `cfg=none`. A default of `no` logs `cfg=none`. An allowed GraphQL query tied to several repos holds one value per root tied to a repo, joined by commas, for example `cfg=2,default`. A deny for a missing permission holds `need=<permission>`. The token is never logged.
 
 ```
 ghproxy: allow GET api.github.com /user rule=rest-read

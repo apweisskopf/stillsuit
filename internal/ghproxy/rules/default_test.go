@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -284,5 +285,73 @@ func TestDefaultGrantScope(t *testing.T) {
 	d = Decide(r("GET", api, "/search/issues", "q=repo:me/app"), ruled)
 	if want := pre + "GET /search/issues needs permission read, rule 1 (me/app) grants no"; d.Allow || d.Default || d.Reason != want {
 		t.Errorf("rule wins search: %+v", d)
+	}
+}
+
+// TestDefaultGrantGraphQLQuery checks that each root of a GraphQL query
+// treats a default-granted repo like a repo a rule matches.
+func TestDefaultGrantGraphQLQuery(t *testing.T) {
+	repo := func(alias, owner, name string) string {
+		return alias + `: repository(owner: "` + owner + `", name: "` + name + `") { name } `
+	}
+	cfg := def(defWrite, defRead, defNo)
+	list := Config{HasSection: true, Rules: []Rule{{Match: "x/*", Permission: PermRead}, {Match: "o/*", Permission: PermRead}}, Defaults: []DefaultGrant{defRead}}
+	ruled := Config{HasSection: true, Rules: []Rule{{Match: "me/app", Permission: "no"}}, Defaults: []DefaultGrant{defWrite}}
+	tests := []struct {
+		name  string
+		cfg   Config
+		query string
+		allow bool
+		repo  string
+		cfgN  int
+		def   bool
+		cfgs  []int
+		want  string
+	}{
+		{"write default", cfg, "{ " + repo("a", "me", "app") + "}", true, "me/app", 0, true, []int{0}, ""},
+		{"read default", cfg, "{ " + repo("a", "up", "app") + "}", true, "up/app", 0, true, []int{0}, ""},
+		{"case", cfg, "{ " + repo("a", "UP", "App") + "}", true, "UP/App", 0, true, []int{0}, ""},
+		{"two defaults", cfg, "{ " + repo("a", "me", "app") + "viewer { login } " + repo("b", "up", "app") + "}", true, "me/app", 0, true, []int{0, 0}, ""},
+		{"rule and default", list, "{ " + repo("a", "o", "r") + repo("b", "up", "app") + "}", true, "o/r", 2, false, []int{2, 0}, ""},
+		{"default and rule", list, "{ " + repo("a", "up", "app") + repo("b", "o", "r") + "}", true, "up/app", 0, true, []int{0, 2}, ""},
+		{"other repo", cfg, "{ " + repo("a", "me", "other") + "}", false, "me/other", 0, false, nil,
+			"POST /graphql, no github section in the config"},
+		{"other next to default", cfg, "{ " + repo("a", "me", "app") + repo("b", "me", "other") + "}", false, "me/other", 0, false, nil,
+			"POST /graphql, no github section in the config"},
+		{"other in list", list, "{ " + repo("a", "up", "app") + repo("b", "me", "app") + "}", false, "me/app", 0, false, nil,
+			"POST /graphql, no github rule matches me/app"},
+		{"default no", cfg, "{ " + repo("a", "no", "app") + "}", false, "no/app", 0, false, nil,
+			"POST /graphql, no github section in the config"},
+		{"rule wins", ruled, "{ " + repo("a", "me", "app") + "}", false, "me/app", 1, false, nil,
+			"POST /graphql needs permission read, rule 1 (me/app) grants no"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Decide(mutReq(t, tt.query, nil), tt.cfg)
+			if d.Allow != tt.allow || d.Rule != "graphql-query" || d.Pending != Done || d.Repo != tt.repo ||
+				d.Cfg != tt.cfgN || d.Default != tt.def || !reflect.DeepEqual(d.Cfgs, tt.cfgs) {
+				t.Fatalf("got %+v", d)
+			}
+			if tt.want != "" && d.Reason != pre+tt.want {
+				t.Errorf("reason %q", d.Reason)
+			}
+		})
+	}
+
+	// A default of no alone opens no root, also no repo-less one.
+	for _, q := range []string{"{ viewer { login } }", "{ " + repo("a", "no", "app") + "}"} {
+		d := Decide(mutReq(t, q, nil), def(defNo))
+		if want := pre + "POST /graphql, no github section in the config"; d.Allow || d.Lookup != nil || d.Reason != want {
+			t.Errorf("%s: %+v", q, d)
+		}
+	}
+
+	// A mutation still needs write. A default read allows the query on
+	// the repo but not the mutation.
+	mut := mutReq(t, createIssue, input("repositoryId", "R_1"))
+	mut.Node = &Node{ID: "R_1", Type: NodeRepository, Repo: "up/app"}
+	d := Decide(mut, cfg)
+	if want := pre + "POST /graphql createIssue needs permission write, the default for remote upstream grants read"; d.Allow || d.Reason != want || d.Need != PermWrite {
+		t.Errorf("mutation on read default: %+v", d)
 	}
 }

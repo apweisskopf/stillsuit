@@ -174,7 +174,11 @@ func classifyGraphQL(req Request) (target, *Decision) {
 		}
 	}
 	if reads {
-		return target{rule: "graphql-query", need: PermRead, what: w}, nil
+		roots, why := checkQuery(doc, fields["variables"], gqlTable)
+		if why != "" {
+			return fail(why)
+		}
+		return target{rule: "graphql-query", need: PermRead, what: w, roots: roots}, nil
 	}
 	m, why := checkMutation(doc, fields["variables"])
 	if why != "" {
@@ -219,6 +223,9 @@ func checkMutation(doc *ast.QueryDocument, rawVars json.RawMessage) (*mutation, 
 		if v.Variable != "input" || v.DefaultValue != nil || len(v.Directives) > 0 {
 			return nil, "only the variable $input is allowed, with no default"
 		}
+	}
+	if why := checkPayload(doc, f, gqlTable); why != "" {
+		return nil, why
 	}
 	id, why := inputID(rawVars, spec.idField)
 	if why != "" {
