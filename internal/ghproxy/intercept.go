@@ -111,7 +111,9 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 	}
 
 	req := rules.Request{Method: r.Method, Host: host, Path: path, Query: r.URL.RawQuery,
-		ContentType: r.Header.Values("Content-Type"), ContentEncoding: r.Header.Values("Content-Encoding")}
+		ContentType: r.Header.Values("Content-Type"), ContentEncoding: r.Header.Values("Content-Encoding"),
+		// A chunked body has ContentLength -1.
+		HasBody: r.ContentLength != 0 || len(r.TransferEncoding) > 0}
 	var body []byte
 	if host == hostAPI && r.Method == http.MethodPost && path == "/graphql" {
 		// Read one byte more than the limit, so rules.Decide sees a body

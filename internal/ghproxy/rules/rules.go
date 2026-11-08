@@ -94,6 +94,9 @@ type Request struct {
 	Query string
 	// Body is the request body, needed for GraphQL. May be nil.
 	Body []byte
+	// HasBody is true when the request has a body or may have one: a
+	// Content-Length other than 0, or any Transfer-Encoding.
+	HasBody bool
 	// ContentType holds every Content-Type header value, needed for
 	// GraphQL. A missing header is nil.
 	ContentType []string

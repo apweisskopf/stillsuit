@@ -127,7 +127,7 @@ A renamed or transferred repo is matched under the name in the request. The prox
 
 Some reads of an allowed repo show data of other repos. Titles and states of linked issues and pull requests may be read. Bodies, comments and code of other repos may not. Names and basic fields of a related repo, such as the parent of a fork, may be read too.
 
-These REST reads under `/repos/{owner}/{repo}` are denied with rule `cross-repo`, in the `no rule allows` form. Segment names are compared ignoring case. Each row also covers every path below it and a trailing slash.
+These REST reads under `/repos/{owner}/{repo}` are denied with rule `cross-repo`, in the `no rule allows` form. Segment names are compared ignoring case. Each row also covers every path below it. A trailing slash, as in `/forks/`, is denied too, but with rule `rest`, because the [path rules](#path-rules) deny the empty segment first.
 
 | Path under `/repos/{o}/{r}` | Why |
 | --- | --- |
@@ -152,7 +152,11 @@ A search is tied to the one repo its search text names. This holds for REST sear
 - REST search is `GET` or `HEAD` on `/search/issues`, `/search/code`, `/search/commits` and `/search/repositories`. Other search paths, such as `/search/users`, are denied.
 - The URL query of a REST search has exactly one `q`. It may also hold `page`, `per_page`, `sort`, `order`, `advanced_search` and `search_type`, each at most once. Any other key, or a duplicate, is denied. The proxy does not check their values.
 - The URL query is decoded like a form: `+` is a space, then `%` escapes are decoded. So `repo:a/b+OR+repo:c/d` holds the word `OR`, and `%2B` is a plain `+`.
-- Whitespace separates words in the search text: space, tab, carriage return, newline and any other Unicode space. Any other control byte denies the search. Whitespace inside a quote at depth zero does not separate words, see Quotes below.
+- The search text must be valid UTF-8.
+- Whitespace separates words in the search text: space, tab, carriage return and newline. Any other Unicode space, such as a no-break space, denies the search, and so does any other control byte. GitHub might split words on these where the proxy does not, or the other way round.
+- A format character, such as a zero width space (U+200B), a word joiner (U+2060) or a soft hyphen, denies the search anywhere in the text. It is invisible, and GitHub might read it as whitespace.
+- Any other Unicode default ignorable rune (`Default_Ignorable_Code_Point`) denies the search too, for example a combining grapheme joiner (U+034F), a Hangul filler (U+115F, U+3164) or a variation selector (U+FE0F). These are invisible as well.
+- Whitespace inside a quote at depth zero does not separate words, see Quotes below.
 
 The search text names exactly one repo, and that repo sits outside every group. Groups and the words `OR`, `AND` and `NOT` are allowed only inside groups. At depth zero, words are joined by an implicit AND only, so the `repo:` qualifier limits the whole search, whatever the groups hold. `gh` needs this, because it wraps the search words in a group: `( fix crash ) repo:o/r state:open type:pr`.
 
@@ -167,6 +171,7 @@ The `repo:` qualifier:
 
 - A word that holds `repo:` anywhere, in any case, counts as a `repo:` qualifier. So `-repo:a/b`, `(repo:a/b` and `-label:"x repo:a/b y"` count.
 - The search text has exactly one such word. It is `repo:owner/name`, at depth zero, outside quotes, with whitespace or the start or end of the text on both sides.
+- The `repo:` of that word is lowercase. `REPO:o/r` and `Repo:o/r` count as `repo:` words but are denied, in case GitHub does not read them as a qualifier.
 - The value runs up to the next whitespace. So in `repo:a/b,c/d` the value is `a/b,c/d`, and in `repo:a/b)` it is `a/b)`. Both fail the name rules.
 - The name follows the [name rules](#path-rules). It has no wildcard.
 - The repo needs a rule with `read`, or the default grant, like any other read. A public repo with neither is denied.
@@ -208,7 +213,7 @@ A search that breaks these rules is denied with rule `search`, in the `no rule a
 
 ## Rules
 
-These rules apply to requests inside an intercepted `CONNECT` to `github.com:443`, `api.github.com:443` or `uploads.github.com:443`. Every other `CONNECT` target is a plain tunnel with no token, see [Interception and tunnels](#interception-and-tunnels). Inside an intercepted connection, everything not listed here is denied. The decision uses the host, the method, the path, the query and, for GraphQL and git push, the body.
+These rules apply to requests inside an intercepted `CONNECT` to `github.com:443`, `api.github.com:443` or `uploads.github.com:443`. Every other `CONNECT` target is a plain tunnel with no token, see [Interception and tunnels](#interception-and-tunnels). Inside an intercepted connection, everything not listed here is denied. The decision uses the host, the method, the path, the query and, for GraphQL and git push, the body. `gh` never sends a body with a REST read, so a `GET` or `HEAD` on `api.github.com` with a body is denied. This also holds for a chunked body of unknown length.
 
 Every allow below also needs a matching [access rule](#access-rules), or the [default grant](#default-grant), with the permission shown. Rows marked write need the `write` permission, all others need `read`.
 
@@ -231,6 +236,7 @@ Every allow below also needs a matching [access rule](#access-rules), or the [de
 | `api.github.com` | `POST /graphql` with any other mutation, a `subscription`, or a document that does not parse | deny, `no rule allows` form | `graphql` |
 | `api.github.com` | `GET /graphql`, or any path variant of it | deny | `graphql` |
 | `api.github.com` | any path whose first segment is `api` (any case, also decoded) | deny | `rest` |
+| `api.github.com` | `GET` or `HEAD` with a body, other than on a path variant of `/graphql` | deny, `no rule allows` form | `rest` |
 | `uploads.github.com` | `POST` release asset upload, see [Write rules](#write-rules) | write | `rest-write-release-asset-upload` |
 | `uploads.github.com` | anything else | deny | `uploads` |
 
@@ -441,6 +447,7 @@ stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches o/other
 stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Repository.forks is not allowed
 stillsuit: denied by GitHub proxy: no rule allows GET /search/issues: search needs exactly one repo: qualifier
 stillsuit: denied by GitHub proxy: no rule allows GET /repos/o/r/forks: reads other repos
+stillsuit: denied by GitHub proxy: no rule allows GET /search/issues: a read must not have a body
 stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request to a repo
 ```
 
@@ -451,7 +458,7 @@ stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request 
 - A request with no repo, such as `GET /user`, leaves the repo out: `GET /user, no github section in the config` or `GET /user, no github rule matches`.
 - All denial bodies start with `stillsuit: denied by GitHub proxy`.
 - Decision order, for table tests:
-  1. request checks (host, path, headers)
+  1. request checks (host, path, headers, a body on a REST read)
   2. `never` (`is never allowed`)
   3. the table lookup (`no rule allows`)
   4. for a GraphQL mutation, or a query with a `node` or `nodes` root, the node lookup. When no rule at all grants `write` and no default grant gives `write`, the mutation is denied here before any lookup, with `no rule grants write`. When no rule exists at all and no default grant gives `read` or `write`, the query is denied here before any lookup, with the text of step 5.

@@ -193,27 +193,126 @@ func restRepo(segs []string) (string, bool) {
 	return segs[1] + "/" + segs[2], true
 }
 
-// repoLessReads are the first segments of the repo-less read list.
-var repoLessReads = map[string]bool{
-	"user": true, "users": true, "orgs": true, "search": true,
-	"rate_limit": true, "notifications": true, "meta": true, "licenses": true,
+// repoLessRead reports whether a path is in the repo-less read list.
+// The list is closed. Other account-level paths list or show repos
+// outside the rules. "/" is handled before the path checks.
+func repoLessRead(segs []string) bool {
+	switch len(segs) {
+	case 1:
+		switch segs[0] {
+		case "user", "rate_limit", "meta", "licenses":
+			return true
+		}
+	case 2:
+		return segs[0] == "users" || segs[0] == "licenses"
+	}
+	return false
 }
+
+// crossRepo reports whether a read under /repos/{owner}/{repo} is in
+// the cross-repo table: it shows bodies or code of other repos. rest
+// is the path after the repo. Segment names are compared ignoring case
+// and after decoding, and each row covers every path below it.
+func crossRepo(rest []string) bool {
+	s := make([]string, len(rest))
+	for i, seg := range rest {
+		dec, err := url.PathUnescape(seg)
+		if err != nil {
+			dec = seg
+		}
+		s[i] = strings.ToLower(dec)
+	}
+	if len(s) == 0 {
+		return false
+	}
+	switch s[0] {
+	case "forks":
+		return true
+	case "compare":
+		// The owner:branch form compares with a branch of another repo.
+		// Branch names never hold a ":", but they can hold a "/", so
+		// the basehead can span several segments.
+		for _, seg := range s[1:] {
+			if strings.Contains(seg, ":") {
+				return true
+			}
+		}
+	case "issues":
+		if len(s) >= 3 {
+			switch s[2] {
+			case "timeline", "sub_issues", "parent", "dependencies":
+				return true
+			}
+		}
+	case "commits":
+		// A ref can hold a "/", so pulls may come after more than one
+		// segment.
+		for _, seg := range s[2:] {
+			if seg == "pulls" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// searchPaths are the REST search paths, as the second segment after
+// /search.
+var searchPaths = map[string]bool{
+	"issues": true, "code": true, "commits": true, "repositories": true,
+}
+
+// searchQueryKeys are the URL query keys a REST search may hold besides
+// q. Their values are not checked.
+var searchQueryKeys = map[string]bool{
+	"page": true, "per_page": true, "sort": true, "order": true,
+	"advanced_search": true, "search_type": true,
+}
+
+// restSearch ties a REST search to the repo its search text names. It
+// returns "owner/repo", or why the search is denied.
+func restSearch(segs []string, rawQuery string) (string, string) {
+	if len(segs) != 2 || !searchPaths[segs[1]] {
+		return "", "only issues, code, commits and repositories searches are allowed"
+	}
+	// ParseQuery decodes like a form: "+" is a space, then the escapes.
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", "bad query"
+	}
+	for k, v := range q {
+		if k != "q" && !searchQueryKeys[k] {
+			return "", "only the q, page, per_page, sort, order, advanced_search and search_type query parameters are allowed"
+		}
+		if len(v) != 1 {
+			// k is one of the keys above, so it is safe to show.
+			return "", "duplicate query parameter " + k
+		}
+	}
+	if len(q["q"]) != 1 {
+		return "", "search needs exactly one q query parameter"
+	}
+	return searchRepo(q["q"][0])
+}
+
+// readBody is the deny reason for a REST read with a body.
+const readBody = "a read must not have a body"
 
 // classifyAPI runs steps 1 to 3 for api.github.com.
 func classifyAPI(req Request) (target, *Decision) {
 	w := what(req)
 	fail := func(d Decision) (target, *Decision) { return target{}, &d }
 
-	// GET / is in the repo-less read list. gh auth status reads the
+	// "/" is in the repo-less read list. gh auth status reads the
 	// token scopes there.
 	if req.Path == "/" {
 		switch {
 		case req.Method == "DELETE":
 			return fail(denyNever(w, ""))
-		case req.Method == "GET":
-			return target{rule: "rest-read", need: PermRead, what: w}, nil
+		case isRead(req.Method) && req.HasBody:
+			return fail(denyNoRule("rest", w, readBody))
 		case isRead(req.Method):
-			return fail(denyRepoUnknown(w, ""))
+			return target{rule: "rest-read", need: PermRead, what: w}, nil
 		}
 		return fail(denyNoRule("rest-write", w, ""))
 	}
@@ -241,6 +340,11 @@ func classifyAPI(req Request) (target, *Decision) {
 	if !noEscapeInHead(segs) {
 		return fail(denyNoRule("rest", w, "escapes in the first three path segments are not allowed"))
 	}
+	// GitHub might read parameters from the body of a read, such as a
+	// second q of a search. The rules check only the path and the query.
+	if isRead(req.Method) && req.HasBody {
+		return fail(denyNoRule("rest", w, readBody))
+	}
 	repo, ok := restRepo(segs)
 	if !ok {
 		return fail(denyRepoUnknown(w, "bad owner or repo name"))
@@ -256,9 +360,19 @@ func classifyAPI(req Request) (target, *Decision) {
 	// 3. table
 	if isRead(req.Method) {
 		if repo != "" {
+			if crossRepo(segs[3:]) {
+				return fail(denyNoRule("cross-repo", w, "reads other repos"))
+			}
 			return target{rule: "rest-read", need: PermRead, repo: repo, what: w}, nil
 		}
-		if repoLessReads[segs[0]] {
+		if segs[0] == "search" {
+			repo, why := restSearch(segs, req.Query)
+			if why != "" {
+				return fail(denyNoRule("search", w, why))
+			}
+			return target{rule: "rest-read", need: PermRead, repo: repo, what: w}, nil
+		}
+		if repoLessRead(segs) {
 			return target{rule: "rest-read", need: PermRead, what: w}, nil
 		}
 		return fail(denyRepoUnknown(w, ""))

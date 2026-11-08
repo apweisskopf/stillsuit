@@ -153,7 +153,7 @@ func TestDefaultGrantAddedRule(t *testing.T) {
 // account-level reads and GraphQL queries, but no repo-less write.
 func TestDefaultGrantRepoLess(t *testing.T) {
 	gqlq := Request{Method: "POST", Host: api, Path: "/graphql", Body: []byte(`{"query":"{ viewer { login } }"}`), ContentType: jsonCT}
-	reads := []Request{r("GET", api, "/", ""), r("GET", api, "/user", ""), r("GET", api, "/search/code", "q=x"), gqlq}
+	reads := []Request{r("GET", api, "/", ""), r("GET", api, "/user", ""), r("GET", api, "/users/u", ""), gqlq}
 	for _, cfg := range []Config{def(defRead), def(defWrite), {HasSection: true, Defaults: []DefaultGrant{defRead}}} {
 		for _, req := range reads {
 			if d := Decide(req, cfg); !d.Allow || d.Repo != "" || d.Default {
@@ -162,6 +162,10 @@ func TestDefaultGrantRepoLess(t *testing.T) {
 		}
 		if d := Decide(r("POST", api, "/user", ""), cfg); d.Allow || d.Rule != "rest-write" {
 			t.Errorf("repo-less write: %+v", d)
+		}
+		// A search without a repo is not a repo-less read.
+		if d := Decide(r("GET", api, "/search/code", "q=x"), cfg); d.Allow || d.Rule != "search" {
+			t.Errorf("free search: %+v", d)
 		}
 	}
 
@@ -222,5 +226,63 @@ func TestDefaultGrantDenyText(t *testing.T) {
 	d = Decide(r("POST", api, "/repos/up/app/releases", ""), def(DefaultGrant{Repo: "up/app", Permission: PermRead, Remote: "a\r\nb"}))
 	if strings.ContainsAny(d.Reason, "\r\n") {
 		t.Errorf("control bytes in %q", d.Reason)
+	}
+}
+
+// TestDefaultGrantScope checks that search, the cross-repo table and the
+// read body check treat a default-granted repo like a repo a rule
+// matches.
+func TestDefaultGrantScope(t *testing.T) {
+	cfg := def(defWrite, defRead, defNo)
+	list := Config{HasSection: true, Rules: []Rule{{Match: "x/*", Permission: PermRead}}, Defaults: []DefaultGrant{defRead}}
+	body := r("GET", api, "/repos/me/app/pulls", "")
+	body.HasBody = true
+	runDecide(t, []decideCase{
+		{"search write default", cfg, r("GET", api, "/search/issues", "q=repo:me/app+is:open"), true, "rest-read", Done},
+		{"search read default", cfg, r("GET", api, "/search/code", "q=repo:up/app+x"), true, "rest-read", Done},
+		{"search head", cfg, r("HEAD", api, "/search/commits", "q=repo:up/app"), true, "rest-read", Done},
+		{"search case", cfg, r("GET", api, "/search/issues", "q=repo:Me/APP"), true, "rest-read", Done},
+		{"search default after rules", list, r("GET", api, "/search/issues", "q=repo:up/app"), true, "rest-read", Done},
+		{"search other repo", cfg, r("GET", api, "/search/issues", "q=repo:me/other"), false, "rest-read", Done},
+		{"search no default", cfg, r("GET", api, "/search/issues", "q=repo:no/app"), false, "rest-read", Done},
+		{"search other in list", list, r("GET", api, "/search/issues", "q=repo:me/app"), false, "rest-read", Done},
+		{"search no repo", cfg, r("GET", api, "/search/issues", "q=is:open"), false, "search", Done},
+		{"search two repos", cfg, r("GET", api, "/search/issues", "q=repo:me/app+repo:up/app"), false, "search", Done},
+		{"forks", cfg, r("GET", api, "/repos/me/app/forks", ""), false, "cross-repo", Done},
+		{"compare other", cfg, r("GET", api, "/repos/up/app/compare/main...x:main", ""), false, "cross-repo", Done},
+		{"timeline", cfg, r("GET", api, "/repos/me/app/issues/1/timeline", ""), false, "cross-repo", Done},
+		{"commit pulls", cfg, r("GET", api, "/repos/up/app/commits/abc/pulls", ""), false, "cross-repo", Done},
+		{"compare same", cfg, r("GET", api, "/repos/up/app/compare/main...dev", ""), true, "rest-read", Done},
+		{"read body", cfg, body, false, "rest", Done},
+	})
+
+	// The repo and the default level reach the decision.
+	d := Decide(r("GET", api, "/search/issues", "q=repo:up/app"), cfg)
+	if !d.Allow || !d.Default || d.Cfg != 0 || d.Repo != "up/app" {
+		t.Errorf("search fields: %+v", d)
+	}
+	d = Decide(r("GET", api, "/search/issues", "q=repo:me/other"), cfg)
+	if want := pre + "GET /search/issues, no github section in the config"; d.Allow || d.Reason != want || d.Repo != "me/other" {
+		t.Errorf("search other: %+v", d)
+	}
+	d = Decide(r("GET", api, "/search/issues", "q=repo:me/app"), list)
+	if want := pre + "GET /search/issues, no github rule matches me/app"; d.Allow || d.Reason != want {
+		t.Errorf("search other in list: %+v", d)
+	}
+
+	// A default level that does not grant read leaves the search denied.
+	for _, lvl := range []Permission{"no", "admin", ""} {
+		low := def(DefaultGrant{Repo: "up/app", Permission: lvl, Remote: "upstream"})
+		d := Decide(r("GET", api, "/search/issues", "q=repo:up/app"), low)
+		if want := pre + "GET /search/issues, no github section in the config"; d.Allow || d.Default || d.Reason != want {
+			t.Errorf("level %q: %+v", lvl, d)
+		}
+	}
+	// A rule that matches decides the search, also when the default
+	// would grant more.
+	ruled := Config{HasSection: true, Rules: []Rule{{Match: "me/app", Permission: "no"}}, Defaults: []DefaultGrant{defWrite}}
+	d = Decide(r("GET", api, "/search/issues", "q=repo:me/app"), ruled)
+	if want := pre + "GET /search/issues needs permission read, rule 1 (me/app) grants no"; d.Allow || d.Default || d.Reason != want {
+		t.Errorf("rule wins search: %+v", d)
 	}
 }

@@ -400,6 +400,81 @@ func TestDeniedNeverReachesUpstream(t *testing.T) {
 	}
 }
 
+// TestDeniedSearchAndCrossRepoNeverReachUpstream checks that a search
+// that is not tied to one rule repo and a read that shows other repos
+// are denied in the proxy, and that an allowed search goes upstream
+// with its query intact.
+func TestDeniedSearchAndCrossRepoNeverReachUpstream(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Rules = rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "o/r", Permission: rules.PermRead}}}
+	})
+	cases := []struct {
+		url, want string
+	}{
+		{"https://api.github.com/search/issues?q=secret", "no rule allows GET /search/issues: search needs exactly one repo: qualifier"},
+		{"https://api.github.com/search/issues?q=repo:o/r+OR+secret", "no rule allows GET /search/issues: search text has OR outside a group"},
+		{"https://api.github.com/search/issues?q=repo:o/other", "GET /search/issues, no github rule matches o/other"},
+		{"https://api.github.com/search/users?q=repo:o/r", "no rule allows GET /search/users"},
+		{"https://api.github.com/repos/o/r/forks", "no rule allows GET /repos/o/r/forks: reads other repos"},
+		{"https://api.github.com/repos/o/r/compare/main...x%3Ay", "no rule allows GET /repos/o/r/compare/main...x%3Ay: reads other repos"},
+		{"https://api.github.com/orgs/o/repos", "GET /orgs/o/repos, could not tie the request to a repo"},
+	}
+	for _, c := range cases {
+		req, _ := http.NewRequest("GET", c.url, nil)
+		code, body := h.do(req)
+		if code != 403 || !strings.Contains(body, c.want) {
+			t.Errorf("%s: got %d %q", c.url, code, body)
+		}
+	}
+	if n := len(h.up.requests()); n != 0 {
+		t.Fatalf("upstream saw %d requests", n)
+	}
+
+	req, _ := http.NewRequest("GET", "https://api.github.com/search/issues?q=%28+fix+crash+%29+repo%3Ao%2Fr+type%3Apr&per_page=30", nil)
+	if code, body := h.do(req); code != 200 {
+		t.Fatalf("allowed search: got %d %q", code, body)
+	}
+	seen := h.up.requests()
+	if len(seen) != 1 || seen[0].URI != "/search/issues?q=%28+fix+crash+%29+repo%3Ao%2Fr+type%3Apr&per_page=30" {
+		t.Errorf("upstream saw %+v", seen)
+	}
+	if !strings.Contains(h.log.String(), "allow GET api.github.com /search/issues rule=rest-read cfg=1") {
+		t.Errorf("log line missing: %s", h.log.String())
+	}
+}
+
+// TestRESTReadWithBodyNeverReachesUpstream checks that a REST read with
+// a body is denied, with a known length and with a chunked body.
+func TestRESTReadWithBodyNeverReachesUpstream(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Rules = rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "o/r", Permission: rules.PermRead}}}
+	})
+	want := "no rule allows GET /search/issues: a read must not have a body"
+
+	req, _ := http.NewRequest("GET", "https://api.github.com/search/issues?q=repo:o/r", strings.NewReader(`{"q":"secret"}`))
+	req.Header.Set("Content-Type", "application/json")
+	if code, body := h.do(req); code != 403 || !strings.Contains(body, want) {
+		t.Errorf("length: got %d %q", code, body)
+	}
+
+	// An io.MultiReader hides the length. The test also sets ContentLength
+	// and TransferEncoding itself to force the chunked case.
+	req, _ = http.NewRequest("GET", "https://api.github.com/search/issues?q=repo:o/r", io.MultiReader(strings.NewReader("q=secret")))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.ContentLength = -1
+	req.TransferEncoding = []string{"chunked"}
+	if code, body := h.do(req); code != 403 || !strings.Contains(body, want) {
+		t.Errorf("chunked: got %d %q", code, body)
+	}
+
+	if n := len(h.up.requests()); n != 0 {
+		t.Fatalf("upstream saw %d requests", n)
+	}
+	if !strings.Contains(h.log.String(), "deny GET api.github.com /search/issues rule=rest") {
+		t.Errorf("log line missing: %s", h.log.String())
+	}
+}
+
 func TestGraphQLQueryForwardsSameBody(t *testing.T) {
 	h := newHarness(t, nil)
 	body := `{"query":"query { viewer { login } }","variables":{}}`
