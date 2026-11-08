@@ -15,6 +15,12 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
   - every start is slower and downloads the tools again, because tools are lost at exit
   - the project file decides what gets installed, and the agent can write it
   - mise asks to trust a project config, so decide how stillsuit handles that
+- Move the session `HOME` off the tmpfs. It is a tmpfs with no size (`--mount type=tmpfs,...,U=true` in `internal/container/args.go`), so podman's default of half the RAM applies. Tool caches such as the Go build and module caches land there. In practice it fills up (about 1.8G) and it uses RAM. It is a tmpfs today because `HOME` is the host home path, which the shared image cannot know. Podman would create that path root-owned, as the parent of the mounts under it. The tmpfs with `U=true` gives a home owned by the user. Nothing can chown it later, because the container runs as the user with all capabilities dropped. Options to check:
+  - a fixed home dir in the image, writable like `/opt/mise`, with `HOME` pointing there and the mounts moved under it. Writes go to the container layer on disk and are removed with the container. First find out why `HOME` is the host path today, for example absolute paths that Claude Code stores
+  - an anonymous volume at `HOME` with `U=true` and mode 0700. The cleanup `podman rm` needs `-v`
+  - move only the caches out of `HOME` with `XDG_CACHE_HOME`, `GOCACHE` and `GOMODCACHE`. This is cheap, but every tool needs its own variable
+
+  Test on macOS and Linux.
 ## Planned
 
 Session control comes in three features. The first is done, see [spec/control.md](spec/control.md).
