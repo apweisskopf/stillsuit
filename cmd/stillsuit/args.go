@@ -202,7 +202,7 @@ Runs Claude Code in a container for the current directory.
 Commands change or reach a running session. COMMAND is the first argument.
 Run stillsuit COMMAND -h for the usage of one.
   ps      List the running sessions.
-  list    Show what a session has: AWS profiles, GitHub rules, SSH hosts.
+  list    Show what a session has: AWS, GitHub, GitLab, SSH and dirs.
   add     Give a session more of a kind (aws, github or ssh).
   remove  Take something away from a session.
   exec    Run a shell or a command in the container of a session.

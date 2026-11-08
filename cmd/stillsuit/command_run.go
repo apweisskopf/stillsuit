@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"stillsuit/internal/control"
+	"stillsuit/internal/currentrepo"
 	"stillsuit/internal/session"
 )
 
@@ -225,14 +226,4 @@ func (e *cmdEnv) sessionByID(id string, infos, running []control.Info) (control.
 }
 
 // tilde writes the home dir as ~.
-func (e *cmdEnv) tilde(p string) string {
-	if e.Home != "" {
-		if p == e.Home {
-			return "~"
-		}
-		if strings.HasPrefix(p, e.Home+"/") {
-			return "~" + p[len(e.Home):]
-		}
-	}
-	return p
-}
+func (e *cmdEnv) tilde(p string) string { return currentrepo.Tilde(p, e.Home) }

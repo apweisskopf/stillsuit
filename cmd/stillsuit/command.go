@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"stillsuit/internal/control"
@@ -20,11 +21,15 @@ func isCommandWord(s string) bool {
 	return false
 }
 
-// kindWords are the kinds a command can name, in menu order.
+// kindWords are the kinds add and remove can name, in menu order.
 var kindWords = []string{control.KindAWS, control.KindGitHub, control.KindSSH}
 
-// laterKinds are reserved for a later feature.
-var laterKinds = []string{"gitlab", "dir"}
+// listKinds are all kinds, in the order of list and ps. gitlab and dir work
+// with list only.
+var listKinds = []string{control.KindAWS, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}
+
+// laterKinds are reserved for add and remove in a later feature.
+var laterKinds = []string{control.KindGitLab, control.KindDir}
 
 // Command is a parsed command line, from the command word on.
 type Command struct {
@@ -129,7 +134,7 @@ loop:
 		}
 	}
 
-	if len(pos) > 0 {
+	if len(pos) > 0 && (c.Name == "add" || c.Name == "remove") {
 		for _, k := range laterKinds {
 			if pos[0] == k {
 				return c, &cmdError{code: 2, msg: fmt.Sprintf("%s is not available yet", k)}
@@ -157,12 +162,12 @@ loop:
 		}
 	}
 	if c.Kind != "" {
-		known := false
-		for _, k := range kindWords {
-			known = known || c.Kind == k
+		words := kindWords
+		if c.Name == "list" {
+			words = listKinds
 		}
-		if !known {
-			return c, bad("unknown kind %q, use %s", c.Kind, strings.Join(kindWords, ", "))
+		if !slices.Contains(words, c.Kind) {
+			return c, bad("unknown kind %q, use %s", c.Kind, strings.Join(words, ", "))
 		}
 	}
 	if c.Last && (c.Name != "add" || c.Kind != control.KindGitHub) {
@@ -176,12 +181,13 @@ var commandUsage = map[string]string{
 	"ps": `Usage: stillsuit ps
 
 Lists the running sessions on stdout, newest first. The counts are the AWS
-profiles, the GitHub rules and the SSH hosts of each session.
+profiles, the GitHub rules, the GitLab rules, the SSH hosts and the added
+dirs of each session. A GitHub or GitLab count N+D has D default grants.
 `,
 	"list": `Usage: stillsuit list [-s ID] [KIND]
 
-Shows what a running session has, grouped by kind. KIND is aws, github or
-ssh and shows that kind only.
+Shows what a running session has, grouped by kind. KIND is aws, github,
+gitlab, ssh or dir and shows that kind only.
 
   -s, --session ID  The session, as ps shows it, or a prefix of its id.
                     Without it the only running session is used. With

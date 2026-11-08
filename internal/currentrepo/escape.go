@@ -70,3 +70,7 @@ func escapeBytes(s string) string {
 	}
 	return b.String()
 }
+
+// EscapePath makes a dir path safe for output. It escapes like EscapeURL
+// but never cuts, so the whole path stays visible.
+func EscapePath(p string) string { return escapeBytes(p) }

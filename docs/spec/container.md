@@ -6,7 +6,7 @@ The container runs `claude` from the [image](image.md) with the project dir and 
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| `--rm`, `--init` | always | no leftover container, signals reach claude and zombies are reaped |
+| `--rm`, `--init` | always | no leftover container or `HOME` volume, signals reach claude and zombies are reaped |
 | `--userns=keep-id` and `--user UID:GID` | host user | files in the project belong to the developer. Without `--user` the image default (root) wins |
 | `--cap-drop=ALL` | always | no capabilities |
 | `--security-opt=no-new-privileges` | always | no privilege gain. The image has no sudo and no podman socket is mounted |
@@ -23,11 +23,64 @@ Claude Code runs in auto mode. It does not prompt, but a classifier blocks risky
 
 `HOME` is the host home path. The path is the same inside, because Claude Code keys project history on it and git worktrees use absolute paths.
 
-The path does not exist in the image. `HOME` is an empty tmpfs (mode 0700, owned by the developer) and the mounts below sit on top of it. So there is no `.gitconfig`, no shell dotfile and no host config in `HOME`. Other dirs that podman would create as implicit parents of a mount (for example `~/.cache` for a mount at `~/.cache/x`) would be root-owned. Direct children of `HOME` that are mount points are fine.
+The path does not exist in the image. `HOME` is an empty anonymous volume, owned by the developer, and the mounts below sit on top of it. So there is no `.gitconfig`, no shell dotfile and no host config in `HOME`. Other dirs that podman would create as implicit parents of a mount (for example `~/.cache` for a mount at `~/.cache/x`) would be root-owned. Direct children of `HOME` that are mount points are fine. A project dir or added dir under `~/.local` or `~/.cache` makes that dir unwritable for the developer. Then `mise install` cannot create its data, state or cache dir and the start fails with exit 123, see [mise install](#mise-install). Layouts like `~/projects/x` or `~/src/x` are not affected.
+
+The volume:
+
+- podman creates it at start from `--mount type=volume,destination=<home>,U=true`. With no source, the volume is anonymous.
+- `U=true` makes the developer its owner. Nothing could chown it later, because the container runs as the developer with all capabilities dropped.
+- It is mode 0700. podman has no mode option for a volume and creates it with mode 0755. The start script sets 0700 before anything else runs, see [Command](#command).
+- Writes to `HOME` go to disk, not to RAM. Tool caches such as the Go build and module caches land there. On Linux the disk is the podman volume dir of the developer. On macOS it is the disk of the podman machine.
+- It has no size limit.
+- It lives as long as the container. `--rm` removes it with the container when the container exits. The stop step and the sweep remove the container with `podman rm -f -v`, so the volume goes too, see [session.md](session.md#stop).
+
+Accepted risks:
+
+- A volume can stay behind when its container is removed without `-v`, for example by hand after a crash. podman cannot label an anonymous volume, so stillsuit does not look for it. `podman volume ls --filter dangling=true` lists the volumes that no container uses. `podman volume rm <id>` removes one.
+- A session can fill the disk, on macOS the disk of the podman machine.
 
 ## Command
 
-The script `/usr/local/bin/stillsuit-ssh-start` starts the SSH relay and then runs `claude` and the args in its place, see [image.md](image.md#the-ssh-relay). The container runs it in front of `claude` in every session, see [control.md](control.md#setup-at-start). `claude` gets the claude args, see [cli.md](cli.md). With no SSH host the relay still starts, so a later `add ssh` works. stillsuit passes `required` as the first argument when the session has SSH hosts at start, and `optional` when it has none. When the relay does not start, the script exits 122 with `required`, before claude runs. With `optional` it prints a warning and runs claude.
+The container runs the start script `/usr/local/bin/stillsuit-ssh-start` in front of `claude` in every session, see [image.md](image.md#the-ssh-relay). In this order it:
+
+1. sets `HOME` to mode 0700, see [Home dir](#home-dir)
+2. starts the SSH relay, see [control.md](control.md#setup-at-start)
+3. runs `mise install` when the project dir has a mise config, see [mise install](#mise-install)
+4. runs `claude` and the args in its place. `claude` gets the claude args, see [cli.md](cli.md)
+
+With no SSH host the relay still starts, so a later `add ssh` works. stillsuit passes `required` as the first argument when the session has SSH hosts at start, and `optional` when it has none. When the relay does not start, the script exits 122 with `required`, before claude runs. With `optional` it prints a warning and goes on.
+
+If the mode of `HOME` cannot be set, the script prints a warning and goes on.
+
+## mise install
+
+The start script runs `mise install` before claude when the project dir has a mise config. So tools pinned in the project are there from the first prompt. For example the Claude Code LSP plugin needs gopls.
+
+- The project dir has a mise config when it holds one of these files: `mise.toml`, `mise.local.toml`, `.mise.toml`, `.mise.local.toml`, `mise/config.toml`, `.mise/config.toml`, `.config/mise.toml`, `.config/mise/config.toml`, `.config/mise/mise.toml` or `.tool-versions`.
+- Only the project dir is checked, not its parents and not the added dirs. A project with only other mise files, such as `conf.d` fragments, gets no install.
+- Without a mise config nothing runs and nothing is printed.
+- It runs in the project dir, in the foreground, as `mise install >&2`. Its output goes to the terminal on stderr. stdout stays for claude.
+- It runs after the SSH relay started and before claude.
+- It runs with `MISE_CEILING_PATHS` set to the parent of the project dir. So mise reads no config above the project dir. The variable is set for this command only, not in the session env.
+- If it fails, the script exits 123 and claude does not run. stillsuit prints that `mise install` failed, see [cli.md](cli.md#exit-codes).
+- If mise exits with a code above 128, the script exits with that code instead of 123. Such a code means mise ended on a signal, for example Ctrl-C or SIGTERM during the install.
+- There is no flag to skip it.
+
+Trust:
+
+- mise loads a project config that can run code only when the config is trusted. Without a terminal it fails instead of asking.
+- stillsuit sets `MISE_TRUSTED_CONFIG_PATHS` to the resolved project dir. mise then trusts the config files at or below it without asking.
+- Every dir at or below the project dir is trusted. This includes added dirs inside the project dir and git worktrees under `.claude/worktrees/`.
+- Other added dirs are not in the list.
+- `mise install` also trusts every config it loads, also configs in parent dirs. The ceiling above keeps the start install to the project dir. So an added dir that contains the project dir stays untrusted.
+- This grants nothing new. The agent can run `mise install` and trust any config itself.
+
+Costs, accepted for now:
+
+- Tools are lost when the container ends. So every start downloads them again and takes longer. A persistent tool cache is a follow-up, see [../roadmap.md](../roadmap.md).
+- mise connects directly and has anonymous GitHub rate limits, see [image.md](image.md#contents). A start that hits the limit fails.
+- The project config decides what is installed, and the agent can write it. The install runs in the container, like anything the agent runs.
+- The project config can also come from upstream content, such as a fetched branch or a cloned repo. It can run code at every start, before the user types anything. That code has the session env: the Claude token, access through the GitHub proxy and the GitLab token. It still runs inside the container.
 
 ## Mounts
 
@@ -52,9 +105,9 @@ Rules:
 - The session dir itself is never mounted. Its `session.json` and `control.sock` stay out of the container, see [control.md](control.md#control-channel).
 - Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, `~/.config/glab-cli`, the host `~/.ssh` or anything at `~/.ssh`.
 - Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
-- The project dir and the added dirs come right after the `HOME` tmpfs. The project dir comes first, then the added dirs in the order given.
+- The project dir and the added dirs come right after the `HOME` volume. The project dir comes first, then the added dirs in the order given.
 - An added dir that contains the project dir replaces the project mount. Both would be read-write at the same path, so the project dir has no mount of its own. podman binds the added dir recursively, so the project dir is visible through it. claude still starts in the project dir.
-- An added dir under `HOME` sits on top of the tmpfs like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
+- An added dir under `HOME` sits on top of the `HOME` volume like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
 - Symlinks of the top-level entries are resolved on the host. A symlink inside `skills/` and similar dirs that points outside `~/.claude` is dead in the container.
 - Mount targets inside the session `claude/` dir are created on the host by stillsuit, as the developer. If podman created them, they would belong to the subuid of container root and the session dir could not be deleted on Linux.
 - The `~/.claude/projects/<this project>/memory/` dir is created on the host if missing, so podman does not create the mount point.
@@ -72,6 +125,8 @@ What the server checks:
 - The mode of the target itself does not matter.
 - Dirs above the source of the outer mount do not matter. The runtime opens mount sources as the developer, so the home dir and `~/.claude` can stay 0700.
 - Mounts that are not nested work at any mode. Local file systems are not affected.
+
+The `HOME` volume is the outer mount of every mount under `HOME`. Its source is in the podman volume dir, not in a dir of the developer. stillsuit assumes the podman volume dir is on a local disk and does not check it. On NFS the mounts under `HOME` may fail at start.
 
 Rules:
 
@@ -175,6 +230,7 @@ Not handled:
 | Variable | Value |
 | --- | --- |
 | `HOME` | the host home path |
+| `MISE_TRUSTED_CONFIG_PATHS` | the resolved project dir, see [mise install](#mise-install) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | the Claude token, see [credentials.md](credentials.md) |
 | `DISABLE_AUTOUPDATER` | `1` |
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | `1` |

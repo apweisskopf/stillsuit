@@ -1,8 +1,17 @@
 #!/bin/sh
-# Starts the SSH relay, waits up to 5 seconds for its socket and then runs
-# the args after the first in its place. stillsuit passes claude and the
-# claude args. The first arg says what happens if the socket does not show
-# up: required exits 122, optional prints a warning and runs the args.
+# Sets HOME to mode 0700, starts the SSH relay and waits up to 5 seconds
+# for its socket. Then it runs `mise install` if the project dir (the
+# working dir) has a mise config. Last it runs the args after the first in
+# its place. stillsuit passes claude and the claude args. The first arg
+# says what happens if the socket does not show up: required exits 122,
+# optional prints a warning and goes on. A failed `mise install` exits 123,
+# or with the mise exit code when that is above 128 (a signal).
+#
+# podman creates the HOME volume with mode 0755 and has no option to
+# change it.
+if ! chmod 700 "$HOME"; then
+    echo "stillsuit: warning: could not set $HOME to mode 0700" >&2
+fi
 mode=$1
 shift
 sock=/tmp/stillsuit-ssh/agent.sock
@@ -28,5 +37,24 @@ while [ ! -S "$sock" ]; do
     fi
     sleep 0.1
     i=$((i + 1))
+done
+# Only the project dir is checked, not its parents. The list matches
+# container.MiseConfigFiles.
+for f in mise.toml mise.local.toml .mise.toml .mise.local.toml mise/config.toml .mise/config.toml .config/mise.toml .config/mise/config.toml .config/mise/mise.toml .tool-versions; do
+    if [ -f "$f" ]; then
+        # The ceiling keeps mise from loading, and so trusting, a config
+        # above the project dir. It is set for this command only. stdout
+        # stays for claude.
+        MISE_CEILING_PATHS=$(dirname "$(pwd -P)") mise install >&2
+        rc=$?
+        if [ "$rc" -gt 128 ]; then
+            exit "$rc"
+        fi
+        if [ "$rc" -ne 0 ]; then
+            echo "stillsuit: mise install failed with exit $rc" >&2
+            exit 123
+        fi
+        break
+    fi
 done
 exec "$@"

@@ -4,22 +4,19 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 
 ## Follow-ups
 
-- Show GitLab in the `list` and `ps` control commands. A session can hold a GitLab grant that neither shows today. The kind `gitlab` is reserved in [spec/control.md](spec/control.md).
-- Show mounted dirs in `list`. The kind `dir` is reserved in [spec/control.md](spec/control.md).
 - Pin the base image by digest.
 - Pin the apt key fingerprints and verify the AWS CLI signature.
-- Remove old `stillsuit:*` image tags after a rebuild.
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.
-- Run `mise install` at session start when the project has a `mise.toml`. Today a session does not run it, so tools pinned in the project are missing. For example the Claude Code LSP plugin needs gopls, and LSP fails with "gopls not found" until the agent runs `mise install`. The next LSP call then works, with no restart, so running it in the session is a workable manual fix. Open points:
-  - every start is slower and downloads the tools again, because tools are lost at exit
-  - the project file decides what gets installed, and the agent can write it
-  - mise asks to trust a project config, so decide how stillsuit handles that
+- A persistent mise tool cache, so a start does not download the project tools again. Today every session installs them anew, see [spec/container.md](spec/container.md#mise-install). A plain volume for `/opt/mise` shared by all sessions is rejected: an agent could plant a binary there that a later session runs. Open point: how a cache keeps what one session writes from running in the next.
+
+- Give the implicit parent dirs of a project dir or added dir under `HOME` their own anonymous volumes, owned by the developer with `U=true` and removed with `rm -v` like `HOME`. Today podman creates them as root, so a project under `~/.local` or `~/.cache` fails the start in `mise install`, see [spec/container.md](spec/container.md#home-dir).
+
 ## Planned
 
 Session control comes in three features. The first is done, see [spec/control.md](spec/control.md).
 
-- Feature 2: GitLab rules and directories in a running session, with the reserved kinds `gitlab` and `dir`, for example `stillsuit add dir PATH`. Dirs are added and removed in the running container, without a restart.
+- Feature 2: GitLab rules and directories in a running session, with `add` and `remove` for the kinds `gitlab` and `dir`, for example `stillsuit add dir PATH`. `list` and `ps` already show them. Dirs are added and removed in the running container, without a restart.
 - Feature 3: guided setup on first start, with the reserved command word `init`.
 
 ## Later

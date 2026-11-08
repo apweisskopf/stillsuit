@@ -538,11 +538,18 @@ func (p Pins) now() time.Time {
 }
 
 // tilde writes path with "~" for the home dir.
-func (p Pins) tilde(path string) string {
-	if p.Home == "" {
+func (p Pins) tilde(path string) string { return Tilde(path, p.Home) }
+
+// Tilde writes path with "~" for the home dir. An empty home leaves path as
+// it is.
+func Tilde(path, home string) string {
+	if home == "" {
 		return path
 	}
-	home := strings.TrimSuffix(p.Home, string(filepath.Separator))
+	home = strings.TrimSuffix(home, string(filepath.Separator))
+	if path == home {
+		return "~"
+	}
 	if rest, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
 		return "~" + string(filepath.Separator) + rest
 	}

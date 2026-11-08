@@ -69,7 +69,7 @@ What claude gets:
 - Only the project dir is trusted in `~/.claude.json`. Transcripts and history stay keyed on the project dir alone. See [container.md](container.md#claudejson).
 - The git identity is read from the project dir and applies in added dirs too, see [container.md](container.md#git).
 
-Dirs cannot be added to a running session yet. The `dir` command word is reserved for that, see [../roadmap.md](../roadmap.md).
+Dirs cannot be added to a running session yet. The `dir` kind is reserved for that, see [../roadmap.md](../roadmap.md). `stillsuit list dir` shows the dirs of a session, see [control.md](control.md#list-dir).
 
 ## Config file
 
@@ -206,6 +206,7 @@ These are the codes of a session start. Commands have their own, see [control.md
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
 | 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only when the session has SSH hosts at start. With an empty allowlist a relay failure is a warning, see [control.md](control.md#setup-at-start). A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |
+| 123 | `mise install` in the container failed, see [container.md](container.md#mise-install). stillsuit prints a message that says so. Only when the host sees a mise config in the project dir at start, by the same file list as the start script. Without one, 123 passes through with no message. A claude exit with 123 would get the same message. This is accepted, claude is not known to use the code. |
 | 125, 126, 127 | podman itself failed. stillsuit returns the code with an error message |
 
 On every error after the session log is open, stillsuit prints its path.

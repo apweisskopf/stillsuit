@@ -41,19 +41,20 @@ func TestBuildArgs(t *testing.T) {
 		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--http-proxy=false",
 		"--name", "stillsuit-test", "-i", "--label", "stillsuit.session=sess1", "-t",
 		"--user", "501:20", "--workdir", "/home/u/proj",
-		"--mount", "type=tmpfs,destination=/home/u,tmpfs-mode=0700,U=true",
+		"--mount", "type=volume,destination=/home/u,U=true",
 		"-v", "/home/u/proj:/home/u/proj",
 		"-v", "/tmp/aws:/home/u/.aws:ro",
 		"--env", "B", "--env", "CLAUDE_CODE_OAUTH_TOKEN",
 		"--env", "GIT_CONFIG_COUNT", "--env", "GIT_CONFIG_KEY_0", "--env", "GIT_CONFIG_KEY_1",
 		"--env", "GIT_CONFIG_VALUE_0", "--env", "GIT_CONFIG_VALUE_1",
-		"--env", "GIT_TERMINAL_PROMPT", "--env", "HOME",
+		"--env", "GIT_TERMINAL_PROMPT", "--env", "HOME", "--env", "MISE_TRUSTED_CONFIG_PATHS",
 		"stillsuit:abc", "claude", "--model", "opus", "-p", "hello world", "--flag=x",
 	}
 	if !reflect.DeepEqual(b.Args, want) {
 		t.Errorf("args:\n got %q\nwant %q", b.Args, want)
 	}
-	if b.Env["HOME"] != "/home/u" || b.Env["CLAUDE_CODE_OAUTH_TOKEN"] != "secret" {
+	if b.Env["HOME"] != "/home/u" || b.Env["CLAUDE_CODE_OAUTH_TOKEN"] != "secret" ||
+		b.Env["MISE_TRUSTED_CONFIG_PATHS"] != "/home/u/proj" {
 		t.Errorf("env: %v", b.Env)
 	}
 	for _, a := range b.Args {
@@ -95,6 +96,7 @@ func TestBuildArgsErrors(t *testing.T) {
 		"comma in mount": func(s *Spec) { s.Contribution.Mounts[0].Container = "/a,b" },
 		"colon in home":  func(s *Spec) { s.HomeDir = "/a:b" },
 		"colon in work":  func(s *Spec) { s.Workdir = "/a:b" },
+		"comma in work":  func(s *Spec) { s.Workdir = "/a,b" },
 		"relative mount": func(s *Spec) { s.Contribution.Mounts[0].Host = "rel" },
 		"no image":       func(s *Spec) { s.Image = "" },
 		"relative home":  func(s *Spec) { s.HomeDir = "home" },
@@ -109,6 +111,7 @@ func TestBuildArgsErrors(t *testing.T) {
 		"owned no_proxy": func(s *Spec) { s.Contribution.Env["no_proxy"] = "x" },
 		"owned git name": func(s *Spec) { s.Contribution.Env["GIT_AUTHOR_NAME"] = "x" },
 		"owned prompt":   func(s *Spec) { s.Contribution.Env["GIT_TERMINAL_PROMPT"] = "1" },
+		"owned mise":     func(s *Spec) { s.Contribution.Env["MISE_TRUSTED_CONFIG_PATHS"] = "/" },
 		"negative count": func(s *Spec) {
 			s.Contribution.Env["GIT_CONFIG_COUNT"] = "-1"
 			s.Contribution.Env[session.EnvGitHubProxy] = "http://p"
@@ -323,17 +326,17 @@ func TestMountOrder(t *testing.T) {
 	s := baseSpec()
 	s.Contribution.Mounts = []session.Mount{{Host: "/h/claude", Container: "/home/u/.claude"}}
 	b, _ := BuildArgs(s, nil, false)
-	tmpfs, nested := -1, -1
+	home, nested := -1, -1
 	for i, a := range b.Args {
-		if strings.HasPrefix(a, "type=tmpfs") {
-			tmpfs = i
+		if strings.HasPrefix(a, "type=volume") {
+			home = i
 		}
 		if a == "/h/claude:/home/u/.claude" {
 			nested = i
 		}
 	}
-	if tmpfs < 0 || nested < 0 || tmpfs > nested {
-		t.Errorf("tmpfs at %d, nested mount at %d", tmpfs, nested)
+	if home < 0 || nested < 0 || home > nested {
+		t.Errorf("HOME volume at %d, nested mount at %d", home, nested)
 	}
 }
 
@@ -447,17 +450,21 @@ func TestBuildArgsAddDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var vols []string
-	tmpfs := -1
+	home := -1
 	for i, a := range b.Args {
 		if a == "-v" {
-			if tmpfs < 0 {
-				t.Errorf("-v before the HOME tmpfs")
+			if home < 0 {
+				t.Errorf("-v before the HOME volume")
 			}
 			vols = append(vols, b.Args[i+1])
 		}
-		if strings.HasPrefix(a, "type=tmpfs") {
-			tmpfs = i
+		if strings.HasPrefix(a, "type=volume") {
+			home = i
 		}
+	}
+	// Only the project dir is trusted by mise, not the added dirs.
+	if got := b.Env["MISE_TRUSTED_CONFIG_PATHS"]; got != "/home/u/proj" {
+		t.Errorf("MISE_TRUSTED_CONFIG_PATHS = %q", got)
 	}
 	// /home contains the project dir, so the project dir has no mount.
 	wantVols := []string{"/home/u/other:/home/u/other", "/home:/home", "/tmp/aws:/home/u/.aws:ro"}

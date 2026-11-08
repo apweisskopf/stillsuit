@@ -54,3 +54,13 @@ func TestEscapeURL(t *testing.T) {
 		t.Error("257 bytes were not cut")
 	}
 }
+
+func TestEscapePathNeverCuts(t *testing.T) {
+	long := "/" + strings.Repeat("a", 400)
+	if got := EscapePath(long); got != long {
+		t.Errorf("cut a long path: %d bytes", len(got))
+	}
+	if got, want := EscapePath("/w/a b\"c\\d\n"), `/w/a\x20b\x22c\x5cd\x0a`; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

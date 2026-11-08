@@ -51,6 +51,20 @@ func TestSessionIntegration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "claude-token"), tokenFile, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The run builds stillsuit-test images with the cleanup off. The
+	// stillsuit images of a real run must survive it.
+	before := stillsuitImages(t)
+	t.Cleanup(func() {
+		after := map[string]bool{}
+		for _, ref := range stillsuitImages(t) {
+			after[ref] = true
+		}
+		for _, ref := range before {
+			if !after[ref] {
+				t.Errorf("image %s from before the run is gone", ref)
+			}
+		}
+	})
 	var imageTag string
 	t.Cleanup(func() {
 		if imageTag != "" {
@@ -461,11 +475,13 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		}
 		return s, err
 	}
+	// The cleanup is off, the test images are not stillsuit:* anyway.
+	st.cleanImages = func(context.Context, image.CleanupOptions) {}
 	ensureReal := st.ensureImage
-	st.ensureImage = func(ctx context.Context, o image.Options) (string, error) {
-		tag, err := ensureReal(ctx, o)
-		*h.imageTag = tag
-		return tag, err
+	st.ensureImage = func(ctx context.Context, o image.Options) (image.Result, error) {
+		r, err := ensureReal(ctx, o)
+		*h.imageTag = r.Tag
+		return r, err
 	}
 	runContainerReal := st.runContainer
 	st.runContainer = func(ctx context.Context, spec container.Spec) (int, error) {
@@ -603,4 +619,20 @@ func tail(s string) string {
 		return s[len(s)-4000:]
 	}
 	return s
+}
+
+// stillsuitImages returns the stillsuit:<tag> images of podman.
+func stillsuitImages(t *testing.T) []string {
+	t.Helper()
+	out, err := exec.Command("podman", "images", "--format", "{{.Repository}}:{{.Tag}}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refs []string
+	for _, ref := range strings.Fields(string(out)) {
+		if r := strings.TrimPrefix(ref, "localhost/"); strings.HasPrefix(r, "stillsuit:") && !strings.HasSuffix(r, ":<none>") {
+			refs = append(refs, r)
+		}
+	}
+	return refs
 }

@@ -42,7 +42,9 @@ const (
 const (
 	KindAWS    = "aws"
 	KindGitHub = "github"
+	KindGitLab = "gitlab"
 	KindSSH    = "ssh"
+	KindDir    = "dir"
 )
 
 // Ops of a request.

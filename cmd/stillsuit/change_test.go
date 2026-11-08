@@ -18,7 +18,7 @@ func TestList(t *testing.T) {
 	if code := h.run("", "list"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
-	want := "aws\n  dev         item\n  production  item\ngithub\n  none\nssh\n  u@h  item\n"
+	want := "aws\n  dev         item\n  production  item\ngithub\n  none\ngitlab\n  none\nssh\n  u@h  item\ndir\n  none\n"
 	if h.out.String() != want {
 		t.Errorf("got %q, want %q", h.out.String(), want)
 	}

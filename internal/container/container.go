@@ -64,8 +64,8 @@ type Spec struct {
 	// Run fills both from the host git config if both are empty.
 	GitName, GitEmail string
 	// Contribution is the merged result of all packages. It must not set
-	// the vars that BuildArgs owns: HOME, SSH_AUTH_SOCK, the proxy vars
-	// and the git identity vars.
+	// the vars that BuildArgs owns: HOME, SSH_AUTH_SOCK,
+	// MISE_TRUSTED_CONFIG_PATHS, the proxy vars and the git identity vars.
 	Contribution session.Contribution
 	Stdin        io.Reader
 	Stdout       io.Writer

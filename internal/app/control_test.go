@@ -299,7 +299,7 @@ func TestControlKindOrder(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
-	want := []string{control.KindAWS, control.KindGitHub, control.KindSSH}
+	want := []string{control.KindAWS, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}
 	if got := r.controlConfig.Kinds.Names(); !reflect.DeepEqual(got, want) {
 		t.Errorf("kind order %v, want %v", got, want)
 	}

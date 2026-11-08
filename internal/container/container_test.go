@@ -209,3 +209,68 @@ func TestHostGitIdentity(t *testing.T) {
 		t.Errorf("unset: got %q %q", name, email)
 	}
 }
+
+// The host sees a mise config for each file name in the list, only in the
+// project dir itself.
+func TestHasMiseConfig(t *testing.T) {
+	write := func(t *testing.T, p string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range MiseConfigFiles {
+		t.Run(f, func(t *testing.T) {
+			proj := t.TempDir()
+			write(t, filepath.Join(proj, filepath.FromSlash(f)))
+			if !HasMiseConfig(proj) {
+				t.Error("config not seen")
+			}
+			// A config that is not in the project dir itself.
+			sub := filepath.Join(proj, "sub")
+			if err := os.Mkdir(sub, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if HasMiseConfig(sub) {
+				t.Error("config in the parent dir seen")
+			}
+		})
+	}
+	for name, files := range map[string][]string{
+		"empty":           nil,
+		"conf.d fragment": {"mise/conf.d/a.toml", ".config/mise/conf.d/a.toml"},
+		"other name":      {"mise.tomlx", ".config/mise.local.toml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proj := t.TempDir()
+			for _, f := range files {
+				write(t, filepath.Join(proj, filepath.FromSlash(f)))
+			}
+			if HasMiseConfig(proj) {
+				t.Error("config seen")
+			}
+		})
+	}
+	t.Run("dir with a config name", func(t *testing.T) {
+		proj := t.TempDir()
+		if err := os.Mkdir(filepath.Join(proj, "mise.toml"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if HasMiseConfig(proj) {
+			t.Error("dir seen as config")
+		}
+	})
+	t.Run("symlink", func(t *testing.T) {
+		proj, other := t.TempDir(), t.TempDir()
+		write(t, filepath.Join(other, "real.toml"))
+		if err := os.Symlink(filepath.Join(other, "real.toml"), filepath.Join(proj, "mise.toml")); err != nil {
+			t.Fatal(err)
+		}
+		if !HasMiseConfig(proj) {
+			t.Error("symlink not followed")
+		}
+	})
+}

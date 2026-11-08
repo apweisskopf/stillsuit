@@ -145,8 +145,11 @@ type steps struct {
 	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, *awscreds.Live, error)
 	claudeDir       func(ctx context.Context, s *session.Session, claudeArgs []string) (session.Contribution, error)
 	loadCA          func(dir string) (*ca.CA, error)
-	ensureImage     func(ctx context.Context, o image.Options) (string, error)
-	ghToken         func(ctx context.Context) (string, error)
+	ensureImage     func(ctx context.Context, o image.Options) (image.Result, error)
+	// cleanImages removes the old images after a build, see image.Cleanup.
+	// Integration tests turn it off.
+	cleanImages func(ctx context.Context, o image.CleanupOptions)
+	ghToken     func(ctx context.Context) (string, error)
 	// gitlabStart returns a nil token when nothing was minted, see
 	// gitlab.Start.
 	gitlabStart      func(ctx context.Context, c gitlab.Config) (gitlabToken, error)
@@ -186,7 +189,8 @@ func realSteps() steps {
 		awsCreds:        awscreds.Write,
 		claudeDir:       claudedir.Prepare,
 		loadCA:          ca.LoadOrCreate,
-		ensureImage:     image.Ensure,
+		ensureImage:     image.EnsureImage,
+		cleanImages:     image.Cleanup,
 		ghToken:         ghproxy.TokenFromGH,
 		gitlabStart: func(ctx context.Context, c gitlab.Config) (gitlabToken, error) {
 			t, err := gitlab.Start(ctx, c)
@@ -505,6 +509,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// Nothing GitLab-related without a gitlab section, and nothing in the
 	// container when no project matched.
 	var gitlabC session.Contribution
+	var gitlabDefaults []gitlab.ListDefault
 	if o.GitLab != nil {
 		tok, err := st.gitlabStart(startCtx, gitlab.Config{
 			GitLab:      o.GitLab,
@@ -515,6 +520,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			ExtraCAFile: o.ProxyCAFile,
 			Log:         log,
 			Stderr:      o.Stderr,
+			OnDefaults:  func(d []gitlab.ListDefault) { gitlabDefaults = d },
 		})
 		// Registered after the session dir, so the revoke runs before the
 		// dir is deleted. A token that comes with an error has a pending
@@ -547,7 +553,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err != nil {
 		return fail(fmt.Errorf("CA: %w", err))
 	}
-	tag, err := st.ensureImage(startCtx, image.Options{
+	built, err := st.ensureImage(startCtx, image.Options{
 		CACertPEM:  authority.CertPEM(),
 		ProxyCAPEM: proxyCA,
 		Rebuild:    o.Rebuild,
@@ -556,6 +562,15 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	})
 	if err != nil {
 		return fail(fmt.Errorf("image: %w", err))
+	}
+	tag := built.Tag
+	if built.Built {
+		st.cleanImages(startCtx, image.CleanupOptions{
+			Tag:        tag,
+			ReplacedID: built.ReplacedID,
+			Stderr:     o.Stderr,
+			Logf:       s.Logf,
+		})
 	}
 
 	awsC, awsKind, err := st.awsCreds(startCtx, s, o.AWSProfiles)
@@ -619,6 +634,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
+	if err := kinds.Register(control.KindGitLab, gitlab.NewKind(o.GitLab, gitlabDefaults)); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
 	if err := kinds.Register(control.KindSSH, sshagent.NewKind(sshagent.KindConfig{
 		Hosts:      ssh.hostKeys,
 		Revoked:    ssh.revoked,
@@ -627,6 +645,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		Check:      st.sshCheck(home, ssh.agentSocket, writable),
 		Log:        s.Log,
 	})); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
+	if err := kinds.Register(control.KindDir, newDirKind(s.ProjectPath, home, added)); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
 
@@ -686,6 +707,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if startCtx.Err() != nil {
 		return interrupted(startCtx)
 	}
+	// The start script runs `mise install` with a mise config in the
+	// project dir. Seen from the host at start, by the same file list.
+	miseConfig := container.HasMiseConfig(s.ProjectPath)
 	name := st.newName()
 	// Registered before the run, so a container that podman left behind
 	// after an error is removed too.
@@ -718,6 +742,11 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// with it.
 	if err == nil && sshMode == container.SSHRequired && code == container.ExitSSHRelay {
 		err = fmt.Errorf("the SSH relay in the container did not start (exit %d), see its output above", code)
+	}
+	// The same holds for a claude exit with 123. Without a mise config
+	// the start script never exits with it.
+	if err == nil && miseConfig && code == container.ExitMise {
+		err = fmt.Errorf("mise install in the container failed (exit %d), see its output above", code)
 	}
 	// A signal that ended the run gives its code, not what podman returned.
 	var se *SignalError
@@ -818,14 +847,14 @@ func containerRunning(ctx context.Context, name string) (bool, error) {
 	return strings.TrimSpace(string(out)) == "true", nil
 }
 
-// removeContainer runs `podman rm -f` and ignores a container that does
-// not exist.
+// removeContainer runs `podman rm -f -v` and ignores a container that
+// does not exist. -v removes the anonymous HOME volume with it.
 func removeContainer(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "podman", "rm", "-f", "--ignore", name).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "podman", "rm", "-f", "-v", "--ignore", name).CombinedOutput()
 	if err != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
-		return fmt.Errorf("podman rm -f %s: %v: %s", name, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("podman rm -f -v %s: %v: %s", name, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
