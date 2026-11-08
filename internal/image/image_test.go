@@ -2,6 +2,7 @@ package image
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"stillsuit/internal/ca"
 	"stillsuit/internal/container"
@@ -35,7 +37,7 @@ func TestTagStableAndSensitive(t *testing.T) {
 	if a == b {
 		t.Errorf("tag ignores the CA cert: %s", a)
 	}
-	if !strings.HasPrefix(a, "stillsuit:") {
+	if !strings.HasPrefix(a, repo+":") {
 		t.Errorf("bad tag %q", a)
 	}
 }
@@ -323,7 +325,7 @@ func TestTagWithoutProxyCAMatchesOldScheme(t *testing.T) {
 	h.Write([]byte("FROM x"))
 	fmt.Fprintf(h, "ca\x00%d\x00", 2)
 	h.Write([]byte("ca"))
-	want := "stillsuit:" + hex.EncodeToString(h.Sum(nil))[:12]
+	want := repo + ":" + hex.EncodeToString(h.Sum(nil))[:12]
 	if got, _ := tag(fsys, []byte("ca"), nil); got != want {
 		t.Errorf("tag = %s, want %s", got, want)
 	}
@@ -861,5 +863,236 @@ func TestGlabInstallRejectsArch(t *testing.T) {
 	}
 	if len(r.urls(t)) != 0 {
 		t.Error("curl ran for an unsupported arch")
+	}
+}
+
+func TestEnsureImageReportsBuild(t *testing.T) {
+	// The tag exists with id old1 before the build (--rebuild).
+	fakePodman(t, `if [ "$1" = image ] && [ "$2" = inspect ]; then echo sha-old1; exit 0; fi
+exit 0`)
+	r, err := EnsureImage(t.Context(), Options{CACertPEM: []byte("ca"), Rebuild: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Built || r.ReplacedID != "sha-old1" || !strings.HasPrefix(r.Tag, repo+":") {
+		t.Errorf("result: %+v", r)
+	}
+}
+
+func TestEnsureImageNoPreviousID(t *testing.T) {
+	fakePodman(t, `if [ "$1" = image ] && [ "$2" = inspect ]; then exit 125; fi
+if [ "$1" = image ]; then exit 1; fi
+exit 0`)
+	r, err := EnsureImage(t.Context(), Options{CACertPEM: []byte("ca")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Built || r.ReplacedID != "" {
+		t.Errorf("result: %+v", r)
+	}
+}
+
+func TestEnsureImageExistingNotBuilt(t *testing.T) {
+	dir := fakePodman(t, "exit 0")
+	r, err := EnsureImage(t.Context(), Options{CACertPEM: []byte("ca")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Built || r.ReplacedID != "" {
+		t.Errorf("result: %+v", r)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if strings.Contains(string(calls), "rmi") || strings.Contains(string(calls), "inspect") {
+		t.Errorf("calls:\n%s", calls)
+	}
+}
+
+func TestEnsureRemovesNothing(t *testing.T) {
+	dir := fakePodman(t, `if [ "$1" = image ] && [ "$2" = inspect ]; then echo sha-old1; fi
+exit 0`)
+	if _, err := EnsureImage(t.Context(), Options{CACertPEM: []byte("ca"), RebuildAll: true}); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if strings.Contains(string(calls), "rmi") || strings.Contains(string(calls), "images\n") {
+		t.Errorf("calls:\n%s", calls)
+	}
+}
+
+// cleanupPodman is a stub with an image list. rmi fails for the refs in
+// failures, a map from ref to the stderr text.
+func cleanupPodman(t *testing.T, list string, failures map[string]string) string {
+	t.Helper()
+	body := "if [ \"$1\" = images ]; then printf '%s' '" + list + "'; exit 0; fi\nif [ \"$1\" = rmi ]; then\ncase \"$2\" in\n"
+	for ref, msg := range failures {
+		body += ref + ") echo '" + msg + "' >&2; exit 2;;\n"
+	}
+	body += "esac\nfi\nexit 0"
+	return fakePodman(t, body)
+}
+
+func rmiCalls(t *testing.T, dir string) []string {
+	t.Helper()
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	var out []string
+	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
+	for i, l := range lines {
+		if l == "rmi" {
+			// Any extra arg such as --force would show up here.
+			out = append(out, strings.Join(lines[i+1:i+2], " "))
+			if i+2 < len(lines) && strings.HasPrefix(lines[i+2], "-") {
+				t.Errorf("rmi with a flag: %s", lines[i+2])
+			}
+		}
+	}
+	return out
+}
+
+// cleanupList is a function because repo is set in an init function.
+func cleanupList() string {
+	return "localhost/" + repo + "\told1\tid-old1\n" +
+		"localhost/" + repo + "\tnew\tid-new\n" +
+		"localhost/" + repo + "\told2\tid-old2\n" +
+		"localhost/" + repo + "-other\tx\tid-test\n" +
+		"docker.io/library/debian\t" + repo + "\tid-deb\n" +
+		"<none>\t<none>\tid-none\n" +
+		"localhost/" + repo + "\t<none>\tid-untagged\n"
+}
+
+func TestCleanupRemovesOldTags(t *testing.T) {
+	dir := cleanupPodman(t, cleanupList(), nil)
+	var stderr bytes.Buffer
+	var logged []string
+	Cleanup(t.Context(), CleanupOptions{
+		Tag: repo + ":new", Stderr: &stderr,
+		Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) },
+	})
+	got := rmiCalls(t, dir)
+	if !slices.Equal(got, []string{repo + ":old1", repo + ":old2"}) {
+		t.Errorf("rmi calls: %v", got)
+	}
+	want := "stillsuit: removed old image " + repo + ":old1\nstillsuit: removed old image " + repo + ":old2\n"
+	if stderr.String() != want {
+		t.Errorf("stderr: %q", stderr.String())
+	}
+	if !slices.Equal(logged, []string{"removed old image " + repo + ":old1", "removed old image " + repo + ":old2"}) {
+		t.Errorf("log: %q", logged)
+	}
+}
+
+func TestCleanupRemovesReplacedID(t *testing.T) {
+	dir := cleanupPodman(t, "localhost/"+repo+"\tnew\tid-new0000000\n", nil)
+	var stderr bytes.Buffer
+	Cleanup(t.Context(), CleanupOptions{Tag: repo + ":new", ReplacedID: "sha256:aaaaaaaaaaaaaaaaaaaa", Stderr: &stderr})
+	got := rmiCalls(t, dir)
+	if !slices.Equal(got, []string{"sha256:aaaaaaaaaaaaaaaaaaaa"}) {
+		t.Errorf("rmi calls: %v", got)
+	}
+	if want := "stillsuit: removed old image sha256:aaaaa\n"; stderr.String() != want {
+		t.Errorf("stderr: %q want %q", stderr.String(), want)
+	}
+}
+
+func TestCleanupKeepsSameID(t *testing.T) {
+	// The rebuild produced the same image, so there is nothing to remove.
+	dir := cleanupPodman(t, "localhost/"+repo+"\tnew\taaaaaaaaaaaa\n", nil)
+	Cleanup(t.Context(), CleanupOptions{Tag: repo + ":new", ReplacedID: "aaaaaaaaaaaaffffffff"})
+	if got := rmiCalls(t, dir); len(got) != 0 {
+		t.Errorf("rmi calls: %v", got)
+	}
+}
+
+func TestCleanupInUseIsSilent(t *testing.T) {
+	dir := cleanupPodman(t, cleanupList(), map[string]string{
+		repo + ":old1": "Error: image used by abc: image is in use by a container: consider listing external containers and force-removing image",
+	})
+	var stderr bytes.Buffer
+	var logged []string
+	Cleanup(t.Context(), CleanupOptions{
+		Tag: repo + ":new", Stderr: &stderr,
+		Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) },
+	})
+	// The other old image is still tried and removed.
+	if got := rmiCalls(t, dir); !slices.Equal(got, []string{repo + ":old1", repo + ":old2"}) {
+		t.Errorf("rmi calls: %v", got)
+	}
+	if stderr.String() != "stillsuit: removed old image "+repo+":old2\n" || len(logged) != 1 {
+		t.Errorf("stderr: %q log: %q", stderr.String(), logged)
+	}
+}
+
+func TestCleanupOtherFailureWarns(t *testing.T) {
+	cleanupPodman(t, cleanupList(), map[string]string{repo + ":old1": "Error: storage is broken"})
+	var stderr bytes.Buffer
+	var logged []string
+	Cleanup(t.Context(), CleanupOptions{
+		Tag: repo + ":new", Stderr: &stderr,
+		Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) },
+	})
+	if !strings.Contains(stderr.String(), "stillsuit: warning: image: cannot remove "+repo+":old1: ") || !strings.Contains(stderr.String(), "storage is broken") {
+		t.Errorf("stderr: %q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "removed old image "+repo+":old2") {
+		t.Errorf("later image not removed: %q", stderr.String())
+	}
+	if len(logged) != 2 || !strings.HasPrefix(logged[0], "warning: image: cannot remove "+repo+":old1") {
+		t.Errorf("log: %q", logged)
+	}
+}
+
+func TestCleanupListFailureWarns(t *testing.T) {
+	dir := fakePodman(t, "exit 125")
+	var stderr bytes.Buffer
+	Cleanup(t.Context(), CleanupOptions{Tag: repo + ":new", Stderr: &stderr})
+	if !strings.Contains(stderr.String(), "stillsuit: warning: image: cannot list the old images") {
+		t.Errorf("stderr: %q", stderr.String())
+	}
+	if got := rmiCalls(t, dir); len(got) != 0 {
+		t.Errorf("rmi calls: %v", got)
+	}
+}
+
+func TestCleanupNilWriters(t *testing.T) {
+	cleanupPodman(t, cleanupList(), map[string]string{repo + ":old1": "Error: boom"})
+	Cleanup(t.Context(), CleanupOptions{Tag: repo + ":new"})
+}
+
+func TestCleanupStopsQuietlyOnCancel(t *testing.T) {
+	dir := cleanupPodman(t, cleanupList(), nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var stderr bytes.Buffer
+	Cleanup(ctx, CleanupOptions{Tag: repo + ":new", Stderr: &stderr})
+	if stderr.Len() != 0 {
+		t.Errorf("stderr: %q", stderr.String())
+	}
+	if got := rmiCalls(t, dir); len(got) != 0 {
+		t.Errorf("rmi calls: %v", got)
+	}
+}
+
+func TestCleanupStopsQuietlyWhenCancelledDuringRemove(t *testing.T) {
+	// The context ends while the first rmi runs, after the listing worked.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	marker := filepath.Join(t.TempDir(), "cancel")
+	dir := fakePodman(t, "if [ \"$1\" = images ]; then printf '%s' '"+cleanupList()+"'; exit 0; fi\n"+
+		"if [ \"$1\" = rmi ]; then touch '"+marker+"'; exec sleep 5; fi\nexit 0")
+	go func() {
+		for {
+			if _, err := os.Stat(marker); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	var stderr bytes.Buffer
+	Cleanup(ctx, CleanupOptions{Tag: repo + ":new", Stderr: &stderr})
+	if stderr.Len() != 0 {
+		t.Errorf("stderr: %q", stderr.String())
+	}
+	if got := rmiCalls(t, dir); len(got) != 1 {
+		t.Errorf("rmi calls: %v", got)
 	}
 }

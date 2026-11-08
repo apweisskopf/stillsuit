@@ -91,6 +91,7 @@ After every successful build stillsuit removes the old stillsuit images that no 
 - A rebuild of the same tag leaves the image it replaces without a tag. stillsuit notes the id of the tagged image before the build. If the tag points at another image after the build, the noted image counts as old too.
 - stillsuit removes each old image with `podman rmi`, without `--force`. podman refuses to remove an image that a container uses, running or stopped. Such an image stays, for example the image of a running session of an older stillsuit version. A later build removes it.
 - An exception is the untagged image of a same-tag rebuild that a container uses. It stays until the user removes it, for example with `podman rmi <id>`. A later build does not know its id.
+- An image that is already gone is skipped without a warning.
 - Other images without a tag and images of other names are not touched.
 - Each removed image gets one stderr line and one log line with its tag or id.
 - A removal that fails for another reason gets a warning line on stderr and in the log. It never fails the start.

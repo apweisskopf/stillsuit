@@ -45,6 +45,11 @@ type recorder struct {
 	// repo and repoErr are returned by the repo check.
 	repo    repoResult
 	repoErr error
+	// imageBuilt and replacedID are returned by the image step. cleanups
+	// are the calls of the image cleanup step.
+	imageBuilt bool
+	replacedID string
+	cleanups   []image.CleanupOptions
 	// ssh is returned by preflight.
 	ssh sshSetup
 	// writable are the dirs preflight got.
@@ -221,8 +226,15 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			return session.Contribution{}, r.step("claudedir")
 		},
 		loadCA: func(string) (*ca.CA, error) { return authority, r.step("ca") },
-		ensureImage: func(context.Context, image.Options) (string, error) {
-			return "stillsuit:test", r.step("image")
+		ensureImage: func(context.Context, image.Options) (image.Result, error) {
+			return image.Result{Tag: "stillsuit:test", Built: r.imageBuilt, ReplacedID: r.replacedID}, r.step("image")
+		},
+		cleanImages: func(_ context.Context, o image.CleanupOptions) {
+			r.cleanups = append(r.cleanups, o)
+			r.step("cleanimages")
+			if o.Logf != nil {
+				o.Logf("removed old image stillsuit:old")
+			}
 		},
 		ghToken: func(context.Context) (string, error) { return fakeGitHubToken, r.step("ghtoken") },
 		gitlabStart: func(_ context.Context, c gitlab.Config) (gitlabToken, error) {
@@ -423,9 +435,9 @@ func TestInterruptBeforeContainerStart(t *testing.T) {
 	r.home = t.TempDir()
 	st := r.steps(t, newCA(t))
 	// Ctrl-C arrives while the image is built.
-	st.ensureImage = func(context.Context, image.Options) (string, error) {
+	st.ensureImage = func(context.Context, image.Options) (image.Result, error) {
 		cancel()
-		return "", context.Canceled
+		return image.Result{}, context.Canceled
 	}
 	code, err := run(t.Context(), ctx, st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir()})
 	if code != 130 || err == nil {
@@ -497,9 +509,9 @@ func TestProxyCAReachesImageBuild(t *testing.T) {
 	r := &recorder{}
 	st := r.steps(t, newCA(t))
 	var got image.Options
-	st.ensureImage = func(_ context.Context, o image.Options) (string, error) {
+	st.ensureImage = func(_ context.Context, o image.Options) (image.Result, error) {
 		got = o
-		return "stillsuit:test", nil
+		return image.Result{Tag: "stillsuit:test"}, nil
 	}
 	r.home = t.TempDir()
 	_, err := run(t.Context(), t.Context(), st, Options{
@@ -514,15 +526,107 @@ func TestProxyCAReachesImageBuild(t *testing.T) {
 	}
 }
 
+func TestImageCleanupRunsAfterBuild(t *testing.T) {
+	r := &recorder{imageBuilt: true, replacedID: "abc123"}
+	st := r.steps(t, newCA(t))
+	r.home = t.TempDir()
+	var stderr bytes.Buffer
+	if _, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(), Stderr: &stderr,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.cleanups) != 1 {
+		t.Fatalf("cleanups = %d", len(r.cleanups))
+	}
+	if c := r.cleanups[0]; c.Tag != "stillsuit:test" || c.ReplacedID != "abc123" || c.Stderr != &stderr {
+		t.Errorf("cleanup options: %+v", c)
+	}
+	// The cleanup is a step between the image check and the AWS files.
+	img, clean, aws := -1, -1, -1
+	for i, e := range r.events {
+		switch e {
+		case "image":
+			img = i
+		case "cleanimages":
+			clean = i
+		case "aws":
+			aws = i
+		}
+	}
+	if !(img >= 0 && clean == img+1 && aws == clean+1) {
+		t.Errorf("events: %v", r.events)
+	}
+	// Its log lines go to the session log.
+	if !strings.Contains(r.log.String(), "removed old image stillsuit:old") {
+		t.Errorf("log: %s", r.log.String())
+	}
+}
+
+func TestImageCleanupSkippedWithoutBuild(t *testing.T) {
+	r := &recorder{}
+	st := r.steps(t, newCA(t))
+	r.home = t.TempDir()
+	if _, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(), Stderr: io.Discard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.cleanups) != 0 || contains(r.events, "cleanimages") {
+		t.Errorf("cleanup ran: %v", r.events)
+	}
+}
+
+func TestImageCleanupInjectedOffRemovesNothing(t *testing.T) {
+	// A fake podman lists an old image and logs its calls. The integration
+	// tests turn the cleanup off like this, so no rmi may reach podman.
+	dir := t.TempDir()
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '" + dir + "/calls'\n" +
+		"if [ \"$1\" = images ]; then printf 'localhost/stillsuit\\told\\tid-old\\n'; fi\n"
+	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	r := &recorder{imageBuilt: true, replacedID: "abc123"}
+	st := r.steps(t, newCA(t))
+	st.cleanImages = func(context.Context, image.CleanupOptions) {}
+	r.home = t.TempDir()
+	if _, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(), Stderr: io.Discard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if strings.Contains(string(calls), "rmi") {
+		t.Errorf("podman calls:\n%s", calls)
+	}
+	if len(r.cleanups) != 0 || contains(r.events, "cleanimages") {
+		t.Errorf("cleanup ran: %v", r.events)
+	}
+}
+
+func TestImageCleanupSkippedAfterFailedBuild(t *testing.T) {
+	r := &recorder{imageBuilt: true, failAt: "image"}
+	st := r.steps(t, newCA(t))
+	r.home = t.TempDir()
+	run(t.Context(), t.Context(), st, Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(), Stderr: io.Discard,
+	})
+	if len(r.cleanups) != 0 {
+		t.Errorf("cleanup ran after a failed image step")
+	}
+}
+
 func TestRebuildFlagsReachImageBuild(t *testing.T) {
 	// One flag per case, so swapped fields fail.
 	for _, want := range []image.Options{{Rebuild: true}, {RebuildAll: true}} {
 		r := &recorder{}
 		st := r.steps(t, newCA(t))
 		var got image.Options
-		st.ensureImage = func(_ context.Context, o image.Options) (string, error) {
+		st.ensureImage = func(_ context.Context, o image.Options) (image.Result, error) {
 			got = o
-			return "stillsuit:test", nil
+			return image.Result{Tag: "stillsuit:test"}, nil
 		}
 		r.home = t.TempDir()
 		_, err := run(t.Context(), t.Context(), st, Options{

@@ -145,8 +145,11 @@ type steps struct {
 	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, *awscreds.Live, error)
 	claudeDir       func(ctx context.Context, s *session.Session, claudeArgs []string) (session.Contribution, error)
 	loadCA          func(dir string) (*ca.CA, error)
-	ensureImage     func(ctx context.Context, o image.Options) (string, error)
-	ghToken         func(ctx context.Context) (string, error)
+	ensureImage     func(ctx context.Context, o image.Options) (image.Result, error)
+	// cleanImages removes the old images after a build, see image.Cleanup.
+	// Integration tests turn it off.
+	cleanImages func(ctx context.Context, o image.CleanupOptions)
+	ghToken     func(ctx context.Context) (string, error)
 	// gitlabStart returns a nil token when nothing was minted, see
 	// gitlab.Start.
 	gitlabStart      func(ctx context.Context, c gitlab.Config) (gitlabToken, error)
@@ -186,7 +189,8 @@ func realSteps() steps {
 		awsCreds:        awscreds.Write,
 		claudeDir:       claudedir.Prepare,
 		loadCA:          ca.LoadOrCreate,
-		ensureImage:     image.Ensure,
+		ensureImage:     image.EnsureImage,
+		cleanImages:     image.Cleanup,
 		ghToken:         ghproxy.TokenFromGH,
 		gitlabStart: func(ctx context.Context, c gitlab.Config) (gitlabToken, error) {
 			t, err := gitlab.Start(ctx, c)
@@ -547,7 +551,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err != nil {
 		return fail(fmt.Errorf("CA: %w", err))
 	}
-	tag, err := st.ensureImage(startCtx, image.Options{
+	built, err := st.ensureImage(startCtx, image.Options{
 		CACertPEM:  authority.CertPEM(),
 		ProxyCAPEM: proxyCA,
 		Rebuild:    o.Rebuild,
@@ -556,6 +560,15 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	})
 	if err != nil {
 		return fail(fmt.Errorf("image: %w", err))
+	}
+	tag := built.Tag
+	if built.Built {
+		st.cleanImages(startCtx, image.CleanupOptions{
+			Tag:        tag,
+			ReplacedID: built.ReplacedID,
+			Stderr:     o.Stderr,
+			Logf:       s.Logf,
+		})
 	}
 
 	awsC, awsKind, err := st.awsCreds(startCtx, s, o.AWSProfiles)

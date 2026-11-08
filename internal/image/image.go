@@ -29,6 +29,10 @@ import (
 //go:embed files
 var files embed.FS
 
+// repo is the repository name of the image tag. Integration tests change it
+// so their images never replace the image of a real run.
+var repo = "stillsuit"
+
 // refreshBuildArg is the build arg that gets a new value on every build. The
 // Containerfile declares it in front of the layers that must not be cached.
 const refreshBuildArg = "STILLSUIT_REFRESH"
@@ -115,18 +119,36 @@ func tag(fsys fs.FS, caCertPEM, proxyCAPEM []byte) (string, error) {
 		fmt.Fprintf(h, "proxyca\x00%d\x00", len(proxyCAPEM))
 		h.Write(proxyCAPEM)
 	}
-	return "stillsuit:" + hex.EncodeToString(h.Sum(nil))[:12], nil
+	return repo + ":" + hex.EncodeToString(h.Sum(nil))[:12], nil
+}
+
+// Result is what EnsureImage reports.
+type Result struct {
+	// Tag is the image tag.
+	Tag string
+	// Built is true when the call built the image.
+	Built bool
+	// ReplacedID is the id the tag had before a build. It is empty when the
+	// tag did not exist or nothing was built.
+	ReplacedID string
 }
 
 // Ensure builds the image if it is missing and returns its tag. The tag is
 // a hash of the Containerfile, the embedded files and the CA certificates.
 func Ensure(ctx context.Context, opts Options) (string, error) {
+	r, err := EnsureImage(ctx, opts)
+	return r.Tag, err
+}
+
+// EnsureImage is Ensure with a report of the build. It removes no image,
+// see Cleanup.
+func EnsureImage(ctx context.Context, opts Options) (Result, error) {
 	if len(opts.CACertPEM) == 0 {
-		return "", errors.New("image: CA certificate is empty")
+		return Result{}, errors.New("image: CA certificate is empty")
 	}
 	tag, err := Tag(opts.CACertPEM, opts.ProxyCAPEM)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
 	if !opts.Rebuild && !opts.RebuildAll {
 		var stderr bytes.Buffer
@@ -134,17 +156,22 @@ func Ensure(ctx context.Context, opts Options) (string, error) {
 		cmd.Stderr = &stderr
 		err := cmd.Run()
 		if err == nil {
-			return tag, nil
+			return Result{Tag: tag}, nil
 		}
 		var ee *exec.ExitError
 		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
-			return "", fmt.Errorf("image: podman image exists: %w%s", err, outputSuffix(stderr.String()))
+			return Result{}, fmt.Errorf("image: podman image exists: %w%s", err, outputSuffix(stderr.String()))
 		}
 	}
-	if err := build(ctx, tag, opts); err != nil {
-		return "", err
+	// A missing tag or any error here means there is nothing to replace.
+	var replaced string
+	if out, err := exec.CommandContext(ctx, "podman", "image", "inspect", "--format", "{{.Id}}", tag).Output(); err == nil {
+		replaced = strings.TrimSpace(string(out))
 	}
-	return tag, nil
+	if err := build(ctx, tag, opts); err != nil {
+		return Result{}, err
+	}
+	return Result{Tag: tag, Built: true, ReplacedID: replaced}, nil
 }
 
 func build(ctx context.Context, tag string, opts Options) error {
