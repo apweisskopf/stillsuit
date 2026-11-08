@@ -37,6 +37,10 @@ var repo = "stillsuit"
 // Containerfile declares it in front of the layers that must not be cached.
 const refreshBuildArg = "STILLSUIT_REFRESH"
 
+// testRefresh, if set, is the refresh value of every build. Integration
+// tests set it. A real run never does.
+var testRefresh string
+
 // Options is the input to Ensure.
 type Options struct {
 	// CACertPEM is the public CA certificate to bake in.
@@ -221,12 +225,17 @@ func build(ctx context.Context, tag string, opts Options) error {
 // buildArgs returns the `podman build` args and the environment for the
 // process. Every build gets a new refresh build arg, so the layers that
 // install gh, Claude Code and mise run again. The value is not part of the
-// tag. A proxy var is passed as `--build-arg KEY` and the value is only
-// in the environment. A loopback proxy host is rewritten, because the build
-// runs in a container where the host is not 127.0.0.1.
+// tag. Integration tests use a fixed value, see testRefresh. A proxy var
+// is passed as `--build-arg KEY` and the value is only in the environment.
+// A loopback proxy host is rewritten, because the build runs in a
+// container where the host is not 127.0.0.1.
 func buildArgs(dir, tag string, rebuild, rebuildAll bool, hostEnv []string) (args, env []string) {
 	args = []string{"build", "-t", tag, "-f", filepath.Join(dir, "Containerfile")}
-	args = append(args, "--build-arg", refreshBuildArg+"="+refreshValue())
+	refresh := testRefresh
+	if refresh == "" {
+		refresh = refreshValue()
+	}
+	args = append(args, "--build-arg", refreshBuildArg+"="+refresh)
 	switch {
 	case rebuildAll:
 		// --pull=newer also refreshes the base image.

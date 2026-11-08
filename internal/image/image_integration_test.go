@@ -39,9 +39,11 @@ func podman(t *testing.T, args ...string) string {
 }
 
 func TestEnsureAndTrust(t *testing.T) {
-	c, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca"))
+	// The shared test image. It is built here or by an earlier package or
+	// run.
+	tag, c, err := TestImage(t.Context())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("first Ensure: %v", err)
 	}
 
 	_, proxyCA, err := HostProxyCA()
@@ -50,14 +52,8 @@ func TestEnsureAndTrust(t *testing.T) {
 	}
 	var out bytes.Buffer
 	opts := Options{CACertPEM: c.CertPEM(), ProxyCAPEM: proxyCA, Out: &out}
-	tag, err := Ensure(t.Context(), opts)
-	if err != nil {
-		t.Fatalf("first Ensure: %v\n%s", err, out.String())
-	}
-	t.Cleanup(func() { exec.Command("podman", "rmi", "-f", tag).Run() })
 
 	// Second run reuses the image: no build output.
-	out.Reset()
 	tag2, err := Ensure(t.Context(), opts)
 	if err != nil || tag2 != tag || out.Len() != 0 {
 		t.Fatalf("second Ensure: tag=%q err=%v out=%q", tag2, err, out.String())
@@ -68,7 +64,7 @@ func TestEnsureAndTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if otherTag, _ := Tag(other.CertPEM(), nil); otherTag == tag {
+	if otherTag, _ := Tag(other.CertPEM(), proxyCA); otherTag == tag {
 		t.Fatal("tag does not depend on the CA cert")
 	}
 
@@ -168,12 +164,14 @@ func TestEnsureAndTrust(t *testing.T) {
 
 // The proxy CA is in the system store next to the stillsuit CA. A leaf from
 // the proxy CA, as an inspecting proxy would present, is trusted by curl.
+// The image has its own tag, with the fixed test proxy CA. It stays after
+// the run like the shared test image, so the next run reuses it.
 func TestProxyCATrust(t *testing.T) {
-	stillsuitCA, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca"))
+	stillsuitCA, err := TestCA()
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxyCA, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "proxyca"))
+	proxyCA, err := TestProxyCA()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +195,6 @@ func TestProxyCATrust(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ensure: %v\n%s", err, out.String())
 	}
-	t.Cleanup(func() { exec.Command("podman", "rmi", "-f", tag).Run() })
 	if plain, _ := Tag(stillsuitCA.CertPEM(), nil); plain == tag {
 		t.Fatal("tag does not depend on the proxy CA")
 	}
@@ -244,20 +241,10 @@ func TestProxyCATrust(t *testing.T) {
 // The SSH relay against a TCP stub of the agent filter. The stub checks
 // the password line and then serves an agent with one key.
 func TestSSHRelay(t *testing.T) {
-	c, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca"))
+	tag, _, err := TestImage(t.Context())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Ensure: %v", err)
 	}
-	_, proxyCA, err := HostProxyCA()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	tag, err := Ensure(t.Context(), Options{CACertPEM: c.CertPEM(), ProxyCAPEM: proxyCA, Out: &out})
-	if err != nil {
-		t.Fatalf("Ensure: %v\n%s", err, out.String())
-	}
-	t.Cleanup(func() { exec.Command("podman", "rmi", "-f", tag).Run() })
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"stillsuit/internal/ca"
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
 )
@@ -34,20 +33,10 @@ func TestRunIntegration(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(proj) })
 
-	c, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca"))
+	tag, _, err := image.TestImage(t.Context())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("image: %v", err)
 	}
-	_, proxyCA, err := image.HostProxyCA()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var buildOut bytes.Buffer
-	tag, err := image.Ensure(t.Context(), image.Options{CACertPEM: c.CertPEM(), ProxyCAPEM: proxyCA, Out: &buildOut})
-	if err != nil {
-		t.Fatalf("image: %v\n%s", err, buildOut.String())
-	}
-	t.Cleanup(func() { exec.Command("podman", "rmi", "-f", tag).Run() })
 
 	// Listener on host loopback.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -149,20 +138,10 @@ func TestHomeVolumeAndMise(t *testing.T) {
 		}
 	}
 
-	c, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca"))
+	tag, _, err := image.TestImage(t.Context())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("image: %v", err)
 	}
-	_, proxyCA, err := image.HostProxyCA()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var buildOut bytes.Buffer
-	tag, err := image.Ensure(t.Context(), image.Options{CACertPEM: c.CertPEM(), ProxyCAPEM: proxyCA, Out: &buildOut})
-	if err != nil {
-		t.Fatalf("image: %v\n%s", err, buildOut.String())
-	}
-	t.Cleanup(func() { exec.Command("podman", "rmi", "-f", tag).Run() })
 
 	// The start script needs the filter env. The relay dials it only for
 	// a client, so a dead address is fine.
