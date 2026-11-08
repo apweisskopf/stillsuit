@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"stillsuit/internal/ca"
 	"stillsuit/internal/claudedir"
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
@@ -31,8 +32,9 @@ import (
 
 // TestSessionIntegration runs the whole chain with a shell command in place
 // of claude. It needs podman and network for the image build. It builds the
-// image. No real Claude token is used. GitHub is a fake on the host, with a
-// fake token. Nothing reaches the real GitHub.
+// shared test image or reuses it, see image.TestImage. No real Claude token
+// is used. GitHub is a fake on the host, with a fake token. Nothing reaches
+// the real GitHub.
 //
 // It runs one session per GitHub config: a read rule, a write rule and no
 // github section. The image is built once and reused.
@@ -65,18 +67,12 @@ func TestSessionIntegration(t *testing.T) {
 			}
 		}
 	})
-	var imageTag string
-	t.Cleanup(func() {
-		if imageTag != "" {
-			exec.Command("podman", "rmi", "-f", imageTag).Run()
-		}
-	})
 	// The proxy CA from the host config, as in a real run.
 	proxyCAFile, _, err := image.HostProxyCA()
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &sessionHarness{home: home, cfgDir: cfgDir, proxyCAFile: proxyCAFile, imageTag: &imageTag}
+	h := &sessionHarness{home: home, cfgDir: cfgDir, proxyCAFile: proxyCAFile}
 
 	t.Run("read", func(t *testing.T) {
 		fake := fakegithub.New(t)
@@ -363,7 +359,6 @@ type sessionHarness struct {
 	home        string
 	cfgDir      string
 	proxyCAFile string
-	imageTag    *string
 	// addDirs go to the next run as --add-dir values.
 	addDirs []string
 	// projParent, if set, is the dir the next run makes its project in.
@@ -475,14 +470,18 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		}
 		return s, err
 	}
+	// The real load still runs on the config dir. The session then uses
+	// the shared test CA, so the real ensureImage step finds or builds the
+	// shared test image.
+	loadCAReal := st.loadCA
+	st.loadCA = func(dir string) (*ca.CA, error) {
+		if _, err := loadCAReal(dir); err != nil {
+			return nil, err
+		}
+		return image.TestCA()
+	}
 	// The cleanup is off, the test images are not stillsuit:* anyway.
 	st.cleanImages = func(context.Context, image.CleanupOptions) {}
-	ensureReal := st.ensureImage
-	st.ensureImage = func(ctx context.Context, o image.Options) (image.Result, error) {
-		r, err := ensureReal(ctx, o)
-		*h.imageTag = r.Tag
-		return r, err
-	}
 	runContainerReal := st.runContainer
 	st.runContainer = func(ctx context.Context, spec container.Spec) (int, error) {
 		h.claudeArgs = spec.Contribution.ClaudeArgs

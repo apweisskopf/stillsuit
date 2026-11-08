@@ -19,6 +19,10 @@ run = "go test ./..."
 description = "Run integration tests, needs podman"
 run = "go test -p 1 -timeout 30m -tags integration ./..."
 
+[tasks.test-clean]
+description = "Remove the integration test images, the test CAs and the Go test cache"
+run = "sh scripts/test-clean.sh"
+
 [tasks.e2e-check]
 description = "Run scripts/e2e-check.sh in the running session of this dir"
 run = "scripts/in-session.sh sh scripts/e2e-check.sh"

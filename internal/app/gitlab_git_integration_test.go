@@ -119,20 +119,10 @@ func TestGitLabGitIntegration(t *testing.T) {
 
 	// The test CA is the stillsuit CA of the image, so git in the session
 	// container trusts the leaves of the fake server.
-	testCA, err := ca.LoadOrCreate(filepath.Join(t.TempDir(), "ca"))
+	tag, testCA, err := image.TestImage(t.Context())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("image: %v", tail(err.Error()))
 	}
-	_, proxyCA, err := image.HostProxyCA()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var buildOut bytes.Buffer
-	tag, err := image.Ensure(t.Context(), image.Options{CACertPEM: testCA.CertPEM(), ProxyCAPEM: proxyCA, Out: &buildOut})
-	if err != nil {
-		t.Fatalf("image: %v\n%s", err, tail(buildOut.String()))
-	}
-	t.Cleanup(func() { exec.Command("podman", "rmi", "-f", tag).Run() })
 
 	suffix := randHex(t)
 	network := "stillsuit-test-gitlab-" + suffix

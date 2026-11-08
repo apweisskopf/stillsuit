@@ -5,17 +5,14 @@ package claudedir
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"stillsuit/internal/ca"
 	"stillsuit/internal/container"
 	"stillsuit/internal/image"
 	"stillsuit/internal/session"
@@ -228,55 +225,15 @@ echo done
 	}
 }
 
-var (
-	imageOnce  sync.Once
-	imageTag   string
-	imageErr   error
-	imageCADir string
-)
-
-// TestMain removes the shared test image and its CA after the tests.
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if imageTag != "" {
-		exec.Command("podman", "rmi", "-f", imageTag).Run()
-	}
-	if imageCADir != "" {
-		os.RemoveAll(imageCADir)
-	}
-	os.Exit(code)
-}
-
-// ensureImage builds the internal/image image as a real run does, with the
-// proxy CA from the host config. It builds once and the tests share the
-// image.
+// ensureImage returns the shared internal/image test image, with the proxy
+// CA from the host config as in a real run.
 func ensureImage(t *testing.T) string {
 	t.Helper()
-	imageOnce.Do(func() {
-		imageCADir, imageErr = os.MkdirTemp("", "claudedir-test-ca-")
-		if imageErr != nil {
-			return
-		}
-		var c *ca.CA
-		c, imageErr = ca.LoadOrCreate(filepath.Join(imageCADir, "ca"))
-		if imageErr != nil {
-			return
-		}
-		var proxyCA []byte
-		_, proxyCA, imageErr = image.HostProxyCA()
-		if imageErr != nil {
-			return
-		}
-		var buildOut bytes.Buffer
-		imageTag, imageErr = image.Ensure(context.Background(), image.Options{CACertPEM: c.CertPEM(), ProxyCAPEM: proxyCA, Out: &buildOut})
-		if imageErr != nil {
-			imageErr = fmt.Errorf("%w\n%s", imageErr, buildOut.String())
-		}
-	})
-	if imageErr != nil {
-		t.Fatalf("image: %v", imageErr)
+	tag, _, err := image.TestImage(context.Background())
+	if err != nil {
+		t.Fatalf("image: %v", err)
 	}
-	return imageTag
+	return tag
 }
 
 var ansi = regexp.MustCompile(`\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]`)

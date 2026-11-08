@@ -238,6 +238,9 @@ func refreshArg(t *testing.T, args []string) string {
 }
 
 func TestBuildArgsRefreshAndCacheFlags(t *testing.T) {
+	// Integration builds set testRefresh. Check the value of a real run.
+	defer func(v string) { testRefresh = v }(testRefresh)
+	testRefresh = ""
 	plain, _ := buildArgs("/d", "t:1", false, false, nil)
 	again, _ := buildArgs("/d", "t:1", false, false, nil)
 	if refreshArg(t, plain) == refreshArg(t, again) {
