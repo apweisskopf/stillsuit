@@ -25,7 +25,7 @@ import (
 // container.Run with the internal/image image and the mounts from Prepare. It checks
 // that there is no welcome screen, no auto mode intro, no trust dialog, and
 // that auto mode is on. This is the run path that ships: the same podman
-// args, the same user and tmpfs home, the same image.
+// args, the same user and volume home, the same image.
 //
 // Needs podman and a real token from `claude setup-token` in
 // STILLSUIT_TEST_CLAUDE_TOKEN. Set STILLSUIT_TEST_DUMP=1 to print the

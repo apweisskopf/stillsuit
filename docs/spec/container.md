@@ -23,7 +23,7 @@ Claude Code runs in auto mode. It does not prompt, but a classifier blocks risky
 
 `HOME` is the host home path. The path is the same inside, because Claude Code keys project history on it and git worktrees use absolute paths.
 
-The path does not exist in the image. `HOME` is an empty anonymous volume, owned by the developer, and the mounts below sit on top of it. So there is no `.gitconfig`, no shell dotfile and no host config in `HOME`. Other dirs that podman would create as implicit parents of a mount (for example `~/.cache` for a mount at `~/.cache/x`) would be root-owned. Direct children of `HOME` that are mount points are fine.
+The path does not exist in the image. `HOME` is an empty anonymous volume, owned by the developer, and the mounts below sit on top of it. So there is no `.gitconfig`, no shell dotfile and no host config in `HOME`. Other dirs that podman would create as implicit parents of a mount (for example `~/.cache` for a mount at `~/.cache/x`) would be root-owned. Direct children of `HOME` that are mount points are fine. A project dir or added dir under `~/.local` or `~/.cache` makes that dir unwritable for the developer. Then `mise install` cannot create its data, state or cache dir and the start fails with exit 123, see [mise install](#mise-install). Layouts like `~/projects/x` or `~/src/x` are not affected.
 
 The volume:
 

@@ -686,6 +686,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if startCtx.Err() != nil {
 		return interrupted(startCtx)
 	}
+	// The start script runs `mise install` with a mise config in the
+	// project dir. Seen from the host at start, by the same file list.
+	miseConfig := container.HasMiseConfig(s.ProjectPath)
 	name := st.newName()
 	// Registered before the run, so a container that podman left behind
 	// after an error is removed too.
@@ -718,6 +721,11 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// with it.
 	if err == nil && sshMode == container.SSHRequired && code == container.ExitSSHRelay {
 		err = fmt.Errorf("the SSH relay in the container did not start (exit %d), see its output above", code)
+	}
+	// The same holds for a claude exit with 123. Without a mise config
+	// the start script never exits with it.
+	if err == nil && miseConfig && code == container.ExitMise {
+		err = fmt.Errorf("mise install in the container failed (exit %d), see its output above", code)
 	}
 	// A signal that ended the run gives its code, not what podman returned.
 	var se *SignalError
@@ -818,14 +826,14 @@ func containerRunning(ctx context.Context, name string) (bool, error) {
 	return strings.TrimSpace(string(out)) == "true", nil
 }
 
-// removeContainer runs `podman rm -f` and ignores a container that does
-// not exist.
+// removeContainer runs `podman rm -f -v` and ignores a container that
+// does not exist. -v removes the anonymous HOME volume with it.
 func removeContainer(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "podman", "rm", "-f", "--ignore", name).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "podman", "rm", "-f", "-v", "--ignore", name).CombinedOutput()
 	if err != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
-		return fmt.Errorf("podman rm -f %s: %v: %s", name, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("podman rm -f -v %s: %v: %s", name, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

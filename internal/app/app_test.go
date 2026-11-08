@@ -901,3 +901,122 @@ func TestRunLogFlushesPartialLine(t *testing.T) {
 		})
 	}
 }
+
+// doMiseRun runs a session in a project dir with the given files and
+// added dirs. Paths are relative to a temp dir that holds the project dir
+// "parent/proj".
+func doMiseRun(t *testing.T, r *recorder, files []string, addDirs []string) (int, error) {
+	t.Helper()
+	r.home = t.TempDir()
+	base := t.TempDir()
+	proj := filepath.Join(base, "parent", "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		p := filepath.Join(base, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var dirs []string
+	for _, d := range addDirs {
+		p := filepath.Join(base, d)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, p)
+	}
+	return run(t.Context(), t.Context(), r.steps(t, newCA(t)), Options{
+		ConfigDir:  t.TempDir(),
+		Home:       r.home,
+		ProjectDir: proj,
+		AddDirs:    dirs,
+		Stderr:     io.Discard,
+	})
+}
+
+// Exit 123 is a mise failure only when the host saw a mise config in the
+// project dir.
+func TestMiseExitMessage(t *testing.T) {
+	const msg = "mise install in the container failed (exit 123)"
+	for _, tc := range []struct {
+		name    string
+		files   []string
+		addDirs []string
+		code    int
+		runErr  error
+		wantErr string
+	}{
+		{"project config", []string{"parent/proj/mise.toml"}, nil, container.ExitMise, nil, msg},
+		{"nested config file", []string{"parent/proj/.config/mise/config.toml"}, nil, container.ExitMise, nil, msg},
+		{"no config", nil, nil, container.ExitMise, nil, ""},
+		{"config in the parent dir", []string{"parent/mise.toml"}, nil, container.ExitMise, nil, ""},
+		{"config only in an added dir", []string{"added/mise.toml"}, []string{"added"}, container.ExitMise, nil, ""},
+		{"config in an added dir that holds the project", []string{"parent/mise.toml"}, []string{"parent"}, container.ExitMise, nil, ""},
+		{"other code", []string{"parent/proj/mise.toml"}, nil, 1, nil, ""},
+		{"signal code", []string{"parent/proj/mise.toml"}, nil, 130, nil, ""},
+		{"podman error", []string{"parent/proj/mise.toml"}, nil, container.ExitMise, errors.New("podman failed"), "podman failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &recorder{code: tc.code, runErr: tc.runErr}
+			code, err := doMiseRun(t, r, tc.files, tc.addDirs)
+			if code != tc.code {
+				t.Errorf("code = %d, want %d", code, tc.code)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("err = %v", err)
+				}
+			} else if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			}
+			if !contains(r.events, "rm stillsuit-test") {
+				t.Errorf("events: %v", r.events)
+			}
+		})
+	}
+}
+
+// stubPodman puts a podman on PATH that writes its args, one per line and
+// a blank line after each call, to the returned file. A `ps` call prints
+// psOut.
+func stubPodman(t *testing.T, psOut string) string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '" + log + "'\necho >> '" + log + "'\n" +
+		"if [ \"$1\" = ps ]; then printf '%s\\n' '" + psOut + "'; fi\n"
+	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+// The stop step and the sweep remove the container with its HOME volume.
+func TestRemoveContainerWithVolume(t *testing.T) {
+	log := stubPodman(t, "")
+	if err := realSteps().removeContainer("stillsuit-x"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	if string(b) != "rm\n-f\n-v\n--ignore\nstillsuit-x\n\n" {
+		t.Errorf("stop step args %q", b)
+	}
+
+	home := t.TempDir()
+	log = stubPodman(t, "dead-c dead")
+	removed, err := sweepContainers(home)
+	if err != nil || !reflect.DeepEqual(removed, []string{"dead-c"}) {
+		t.Fatalf("removed %v, err %v", removed, err)
+	}
+	b, _ = os.ReadFile(log)
+	calls := strings.Split(strings.TrimSuffix(string(b), "\n\n"), "\n\n")
+	if len(calls) != 2 || !strings.HasPrefix(calls[0], "ps\n") || calls[1] != "rm\n-f\n-v\n--ignore\ndead-c" {
+		t.Errorf("sweep calls %q", calls)
+	}
+}

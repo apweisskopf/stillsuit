@@ -89,13 +89,13 @@ func TestEnsureAndTrust(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 
-	// HOME is a writable tmpfs, as in a session. glab needs a writable
+	// HOME is a writable volume, as in a session. glab needs a writable
 	// config dir under it.
 	const home = "/home/stillsuit"
 	run := func(env []string, cmd ...string) (string, error) {
 		args := []string{"run", "--rm", "--userns=keep-id", "--user", "1000:1000",
 			"--cap-drop=ALL", "--security-opt=no-new-privileges",
-			"--mount", "type=tmpfs,destination=" + home + ",tmpfs-mode=0700,U=true", "-e", "HOME=" + home}
+			"--mount", "type=volume,destination=" + home + ",U=true", "-e", "HOME=" + home}
 		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
 		args = append(args, env...)
 		args = append(args, tag)
@@ -299,22 +299,32 @@ func TestSSHRelay(t *testing.T) {
 	}()
 	addr := "host.containers.internal:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 
-	run := func(env []string, mode container.SSHMode, cmd ...string) (string, int) {
+	// HOME is a volume, as in a session, so the start script can set its
+	// mode.
+	const home = "/home/stillsuit"
+	podmanArgs := func(env []string) []string {
 		args := []string{"run", "--rm", "--init", "--userns=keep-id", "--user", "1000:1000",
-			"--cap-drop=ALL", "--security-opt=no-new-privileges"}
+			"--cap-drop=ALL", "--security-opt=no-new-privileges",
+			"--mount", "type=volume,destination=" + home + ",U=true", "-e", "HOME=" + home}
 		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
 		for _, e := range env {
 			args = append(args, "-e", e)
 		}
-		args = append(args, "-e", "SSH_AUTH_SOCK="+container.SSHAuthSock, tag, container.SSHStartScript, string(mode))
-		b, err := exec.Command("podman", append(args, cmd...)...).CombinedOutput()
+		return append(args, "-e", "SSH_AUTH_SOCK="+container.SSHAuthSock, tag)
+	}
+	exitCode := func(err error, out string) int {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return string(b), ee.ExitCode()
+			return ee.ExitCode()
 		} else if err != nil {
-			t.Fatalf("podman: %v\n%s", err, b)
+			t.Fatalf("podman: %v\n%s", err, out)
 		}
-		return string(b), 0
+		return 0
+	}
+	run := func(env []string, mode container.SSHMode, cmd ...string) (string, int) {
+		args := append(podmanArgs(env), container.SSHStartScript, string(mode))
+		b, err := exec.Command("podman", append(args, cmd...)...).CombinedOutput()
+		return string(b), exitCode(err, string(b))
 	}
 	good := []string{session.EnvSSHAgent + "=" + addr, session.EnvSSHAgentPassword + "=" + password}
 
@@ -357,5 +367,73 @@ func TestSSHRelay(t *testing.T) {
 	o, code = run(nil, container.SSHOptional, "sh", "-c", "echo claude ran; exit 7")
 	if code != 7 || !strings.Contains(o, "claude ran") || !strings.Contains(o, "warning: the SSH relay did not start") {
 		t.Errorf("no relay, optional: exit %d\n%s", code, o)
+	}
+
+	// The mise install of the start script, with a stub mise first in
+	// PATH. The stub prints a line on stdout, notes whether the relay
+	// socket is there and leaves a marker for the command. The setup
+	// makes the files and dirs, sets HOME to 0755 and runs the start
+	// script in the project dir /tmp/w/parent/proj.
+	const stubMise = `#!/bin/sh
+echo "mise-out args=$* pwd=$PWD ceiling=$MISE_CEILING_PATHS"
+[ -S ` + container.SSHAuthSock + ` ] && echo mise-sock=yes
+touch /tmp/mise-ran
+exit "${STUB_MISE_EXIT:-0}"
+`
+	// The command prints the HOME mode, whether mise ran before it and
+	// whether the ceiling is in its env.
+	const command = `stat -c "home=%a" "$HOME"; [ -e /tmp/mise-ran ] && echo cmd-after-mise; ` +
+		`env | grep -q '^MISE_CEILING_PATHS=' && echo ceiling-in-env; echo claude ran; exit 7`
+	runMise := func(files []string, miseExit string) (stdout, stderr string, code int) {
+		setup := `set -e
+mkdir -p /tmp/bin /tmp/w/parent/proj /tmp/w/added
+chmod 755 "$HOME"
+printf '%s' "$STUB_MISE" > /tmp/bin/mise
+chmod 755 /tmp/bin/mise
+cd /tmp/w
+for f in "$@"; do mkdir -p "$(dirname "$f")"; : > "$f"; done
+cd /tmp/w/parent/proj
+PATH=/tmp/bin:$PATH exec ` + container.SSHStartScript + ` ` + string(container.SSHRequired) + ` sh -c "$STUB_CMD"`
+		env := append(append([]string(nil), good...), "STUB_MISE="+stubMise, "STUB_MISE_EXIT="+miseExit, "STUB_CMD="+command)
+		args := append(podmanArgs(env), append([]string{"sh", "-c", setup, "setup"}, files...)...)
+		var so, se bytes.Buffer
+		cmd := exec.Command("podman", args...)
+		cmd.Stdout, cmd.Stderr = &so, &se
+		err := cmd.Run()
+		return so.String(), se.String(), exitCode(err, so.String()+se.String())
+	}
+	const wantRan = "mise-out args=install pwd=/tmp/w/parent/proj ceiling=/tmp/w/parent\nmise-sock=yes\n"
+	for _, f := range container.MiseConfigFiles {
+		so, se, code := runMise([]string{"parent/proj/" + f}, "0")
+		if code != 7 || so != "home=700\ncmd-after-mise\nclaude ran\n" || !strings.Contains(se, wantRan) {
+			t.Errorf("mise with %s: exit %d\nstdout:\n%s\nstderr:\n%s", f, code, so, se)
+		}
+	}
+	for name, files := range map[string][]string{
+		"no config":            nil,
+		"config in the parent": {"parent/mise.toml"},
+		"config in added dir":  {"added/mise.toml"},
+	} {
+		so, se, code := runMise(files, "0")
+		if code != 7 || so != "home=700\nclaude ran\n" || strings.Contains(se, "mise") {
+			t.Errorf("%s: exit %d\nstdout:\n%s\nstderr:\n%s", name, code, so, se)
+		}
+	}
+	// A failed install exits 123 before the command runs.
+	so, se, code := runMise([]string{"parent/proj/mise.toml"}, "1")
+	if code != container.ExitMise || strings.Contains(so, "claude ran") || !strings.Contains(se, "mise install failed with exit 1") {
+		t.Errorf("failed mise: exit %d\nstdout:\n%s\nstderr:\n%s", code, so, se)
+	}
+	// A mise exit above 128 passes through.
+	for _, c := range []int{130, 143} {
+		so, se, code := runMise([]string{"parent/proj/mise.toml"}, strconv.Itoa(c))
+		if code != c || strings.Contains(so, "claude ran") || strings.Contains(se, "mise install failed") {
+			t.Errorf("mise exit %d: exit %d\nstdout:\n%s\nstderr:\n%s", c, code, so, se)
+		}
+	}
+	// A HOME whose mode cannot be set gets a warning, the command runs.
+	o, code = run(append(append([]string(nil), good...), "HOME=/"), container.SSHOptional, "sh", "-c", "echo claude ran; exit 7")
+	if code != 7 || !strings.Contains(o, "claude ran") || !strings.Contains(o, "stillsuit: warning: could not set / to mode 0700") {
+		t.Errorf("HOME mode: exit %d\n%s", code, o)
 	}
 }

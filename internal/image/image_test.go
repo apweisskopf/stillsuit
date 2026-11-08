@@ -427,6 +427,57 @@ func TestSSHRelayPaths(t *testing.T) {
 	}
 }
 
+// The start script checks the same mise config files as the host, sets
+// the HOME mode first and runs mise install after the relay and before the
+// command.
+func TestStartScriptMise(t *testing.T) {
+	b, err := files.ReadFile("files/ssh-start.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := string(b)
+	i := strings.Index(start, "\nfor f in ")
+	if i < 0 {
+		t.Fatal("start script has no mise config loop")
+	}
+	loop, _, _ := strings.Cut(start[i+len("\nfor f in "):], "; do\n")
+	if got := strings.Fields(loop); !slices.Equal(got, container.MiseConfigFiles) {
+		t.Errorf("start script checks %q, want %q", got, container.MiseConfigFiles)
+	}
+	if !strings.Contains(start, "\n    if [ -f \"$f\" ]; then\n") {
+		t.Error("start script does not test the files with -f")
+	}
+	if !strings.Contains(start, "exit "+strconv.Itoa(container.ExitMise)+"\n") {
+		t.Errorf("start script does not exit %d", container.ExitMise)
+	}
+	// The ceiling is a prefix of the command, so it is not in the env of
+	// claude. mise stdout goes to stderr.
+	install := `MISE_CEILING_PATHS=$(dirname "$(pwd -P)") mise install >&2` + "\n"
+	if !strings.Contains(start, install) || strings.Count(start, "MISE_CEILING_PATHS=") != 1 ||
+		strings.Contains(start, "export") {
+		t.Error("start script does not run mise install with the ceiling for this command only")
+	}
+	if !strings.Contains(start, "if [ \"$rc\" -gt 128 ]; then\n            exit \"$rc\"\n") {
+		t.Error("start script does not pass a mise exit above 128 through")
+	}
+	order := []string{
+		"\nif ! chmod 700 \"$HOME\"; then\n",
+		"\nmode=$1\n",
+		"/usr/bin/python3 -I /usr/local/lib/stillsuit/ssh-relay.py &",
+		"\nwhile [ ! -S \"$sock\" ]; do\n",
+		install,
+		"\nexec \"$@\"\n",
+	}
+	last := -1
+	for _, o := range order {
+		j := strings.Index(start, o)
+		if j <= last {
+			t.Errorf("start script: %q at %d, not after %d", o, j, last)
+		}
+		last = j
+	}
+}
+
 // glabWrapperSetup writes a fake glab that records its env and args, and returns the
 // dir and the path of a copy of the wrapper that runs the fake. The wrapper
 // is the embedded file with its paths replaced. tokenFile is the fake token

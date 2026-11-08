@@ -111,13 +111,16 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 	args = append(args, NetworkArgs(spec.Platform)...)
 	args = append(args, "--workdir", spec.Workdir)
 
-	// HOME is the host path, which does not exist in the image. A tmpfs
-	// there, owned by the container user, makes it writable. Podman puts
-	// the nested mounts below on top of it.
+	// HOME is the host path, which does not exist in the image. An
+	// anonymous volume there, owned by the container user, makes it
+	// writable. It is on disk, so tool caches do not fill RAM. --rm and
+	// `podman rm -v` remove it with the container. podman creates it with
+	// mode 0755, SSHStartScript sets 0700. Podman puts the nested mounts
+	// below on top of it.
 	if err := CheckPath(spec.HomeDir); err != nil {
 		return Built{}, err
 	}
-	args = append(args, "--mount", "type=tmpfs,destination="+spec.HomeDir+",tmpfs-mode=0700,U=true")
+	args = append(args, "--mount", "type=volume,destination="+spec.HomeDir+",U=true")
 
 	mounts := Mounts(spec)
 	seen := map[string]bool{}
@@ -158,7 +161,7 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 
 // Mounts returns the bind mounts of spec in the order BuildArgs passes
 // them: the project dir and the added dirs, then the mounts of the
-// contribution. The HOME tmpfs is not in it. It is pure.
+// contribution. The HOME volume is not in it. It is pure.
 func Mounts(spec Spec) []session.Mount {
 	return append(dirMounts(spec.Workdir, spec.AddDirs), spec.Contribution.Mounts...)
 }
@@ -207,7 +210,7 @@ var noProxyVars = []string{"NO_PROXY", "no_proxy"}
 // ownedEnv are the keys that BuildArgs sets itself. A contribution must not
 // set them, because one of the two values would silently win.
 var ownedEnv = func() map[string]bool {
-	m := map[string]bool{"HOME": true, "SSH_AUTH_SOCK": true}
+	m := map[string]bool{"HOME": true, "SSH_AUTH_SOCK": true, "MISE_TRUSTED_CONFIG_PATHS": true}
 	for _, k := range append(append([]string{}, proxyVars...), noProxyVars...) {
 		m[k] = true
 	}
@@ -232,6 +235,13 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 		env[k] = v
 	}
 	env["HOME"] = spec.HomeDir
+	// mise trusts the config files at or below the project dir without
+	// asking. Added dirs outside it stay untrusted. The value is a list
+	// split at ':', so a path with ':' would trust more than one dir.
+	if err := CheckPath(spec.Workdir); err != nil {
+		return nil, err
+	}
+	env["MISE_TRUSTED_CONFIG_PATHS"] = spec.Workdir
 	switch spec.SSH {
 	case "":
 	case SSHRequired, SSHOptional:
@@ -270,7 +280,7 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 		}
 	}
 
-	// Git identity. HOME is an empty tmpfs, so there is no .gitconfig.
+	// Git identity. HOME is an empty volume, so there is no .gitconfig.
 	if spec.GitName != "" {
 		env["GIT_AUTHOR_NAME"] = spec.GitName
 		env["GIT_COMMITTER_NAME"] = spec.GitName
