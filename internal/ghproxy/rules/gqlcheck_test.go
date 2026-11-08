@@ -96,9 +96,7 @@ func TestQueryRoots(t *testing.T) {
 		{"viewer argument", `{ viewer(x: 1) { login } }`, nil, "viewer takes no arguments"},
 		{"typename selection", `{ __typename { x } }`, nil, "__typename takes no arguments and no selection"},
 
-		// Enabled later with the node lookup and the search check.
-		{"node", `{ node(id: "I_1") { id } }`, nil, "root field node is not allowed"},
-		{"nodes", `{ nodes(ids: ["I_1"]) { id } }`, nil, "root field nodes is not allowed"},
+		// Enabled later with the search check.
 		{"search", `{ search(query: "repo:o/r", type: ISSUE, first: 1) { issueCount } }`, nil, "root field search is not allowed"},
 
 		{"organization", `{ organization(login: "o") { name } }`, nil, "root field organization is not allowed"},

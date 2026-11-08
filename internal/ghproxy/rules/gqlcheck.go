@@ -11,6 +11,9 @@ import (
 const (
 	maxGraphQLDepth  = 25
 	maxGraphQLFields = 10000
+	// maxNodeIDs is the most node ids a document may hold, in node and
+	// nodes roots together.
+	maxNodeIDs = 100
 )
 
 // queryRoot is the place of the root fields of a query. Root fields
@@ -23,9 +26,16 @@ type expansion struct {
 	fields int
 	// depth is how deep fields nest. The fields of the set itself are 1.
 	depth int
-	// roots are the repos of the root fields, "" for a repo-less root.
-	// Only set at the root of a query.
-	roots []string
+	// roots are the root fields. Only set at the root of a query.
+	roots []rootRef
+}
+
+// rootRef is what a root field of a query is tied to: one repo, "" for
+// a repo-less root, or the node ids of a node or nodes root. The repo of
+// a node comes from the node lookup.
+type rootRef struct {
+	repo string
+	ids  []string
 }
 
 // add merges o into e. It returns why not when the fields get too many.
@@ -50,13 +60,16 @@ type gqlCheck struct {
 	// fragment name and path. So a fragment spread many times is
 	// walked once per place.
 	memo map[[2]string]expansion
+	// nodeIDs counts the node ids of the roots walked so far. It is an
+	// early stop only. A memoized fragment is not walked again, so it
+	// can undercount. checkQuery counts every occurrence.
+	nodeIDs int
 }
 
 // checkQuery checks every query of doc against the root fields and the
-// field allowlist in tbl. It returns the repo of each root field in
-// document order, "" for a repo-less root, or why the document is
-// denied.
-func checkQuery(doc *ast.QueryDocument, rawVars json.RawMessage, tbl table) ([]string, string) {
+// field allowlist in tbl. It returns the root fields in document order
+// or why the document is denied.
+func checkQuery(doc *ast.QueryDocument, rawVars json.RawMessage, tbl table) ([]rootRef, string) {
 	c, why := newGQLCheck(doc, rawVars, tbl)
 	if why != "" {
 		return nil, why
@@ -81,6 +94,14 @@ func checkQuery(doc *ast.QueryDocument, rawVars json.RawMessage, tbl table) ([]s
 	}
 	if all.depth > maxGraphQLDepth {
 		return nil, "fields nest deeper than " + strconv.Itoa(maxGraphQLDepth)
+	}
+	// Count every occurrence, also of a fragment spread more than once.
+	n := 0
+	for _, r := range all.roots {
+		n += len(r.ids)
+	}
+	if n > maxNodeIDs {
+		return nil, "more than " + strconv.Itoa(maxNodeIDs) + " node ids"
 	}
 	return all.roots, ""
 }
@@ -300,9 +321,14 @@ func checkDirectives(ds ast.DirectiveList) string {
 // root checks a root field of a query and returns its repo.
 func (c *gqlCheck) root(f *ast.Field) (expansion, string) {
 	var repo, why string
+	var ids []string
 	switch f.Name {
 	case "repository":
 		repo, why = c.repoArgs(f)
+	case "node":
+		ids, why = c.nodeArgs(f, "id", false)
+	case "nodes":
+		ids, why = c.nodeArgs(f, "ids", true)
 	case "viewer":
 		if len(f.Arguments) > 0 {
 			why = "viewer takes no arguments"
@@ -313,10 +339,9 @@ func (c *gqlCheck) root(f *ast.Field) (expansion, string) {
 		if len(f.Arguments) > 0 || len(f.SelectionSet) > 0 {
 			return expansion{}, "__typename takes no arguments and no selection"
 		}
-		return expansion{fields: 1, depth: 1, roots: []string{""}}, ""
+		return expansion{fields: 1, depth: 1, roots: []rootRef{{}}}, ""
 	default:
-		// node, nodes and search need a node lookup or a search check.
-		// They are not allowed yet.
+		// search needs a search check. It is not allowed yet.
 		return expansion{}, "root field " + sanitize(f.Name) + " is not allowed"
 	}
 	if why != "" {
@@ -326,8 +351,67 @@ func (c *gqlCheck) root(f *ast.Field) (expansion, string) {
 	if why != "" {
 		return expansion{}, why
 	}
-	e.roots = []string{repo}
+	e.roots = []rootRef{{repo: repo, ids: ids}}
 	return e, ""
+}
+
+// nodeArgs reads the argument of a node or nodes root field. For node it
+// is one id, for nodes (list) a list of ids. An id is a string literal
+// or a variable that holds a string, a list is a literal or a variable
+// that holds a list of strings. It counts the ids against the limit of
+// the document, so a document with many roots stops early.
+func (c *gqlCheck) nodeArgs(f *ast.Field, name string, list bool) ([]string, string) {
+	if len(f.Arguments) != 1 || f.Arguments[0].Name != name || f.Arguments[0].Value == nil {
+		return nil, f.Name + " takes " + name + " only, once"
+	}
+	v := f.Arguments[0].Value
+	var ids []string
+	switch {
+	case !list:
+		id, ok := c.stringArg(v)
+		if !ok {
+			return nil, f.Name + " " + name + " must be a string literal or a string variable"
+		}
+		ids = []string{id}
+	case v.Kind == ast.ListValue:
+		for _, ch := range v.Children {
+			id, ok := c.stringArg(ch.Value)
+			if !ok {
+				return nil, f.Name + " " + name + " must hold string literals or string variables"
+			}
+			ids = append(ids, id)
+		}
+	case v.Kind == ast.Variable:
+		// Pointers, so null is not taken for an empty string.
+		var l []*string
+		raw, ok := c.vars[v.Raw]
+		if !ok || json.Unmarshal(raw, &l) != nil || l == nil {
+			return nil, f.Name + " " + name + " must be a list of strings"
+		}
+		for _, id := range l {
+			if id == nil {
+				return nil, f.Name + " " + name + " must be a list of strings"
+			}
+			ids = append(ids, *id)
+		}
+	default:
+		return nil, f.Name + " " + name + " must be a list of strings"
+	}
+	// nodes(ids: []) has no repo to tie, so it is not taken as a
+	// repo-less root.
+	if len(ids) == 0 {
+		return nil, f.Name + " " + name + " must not be empty"
+	}
+	c.nodeIDs += len(ids)
+	if c.nodeIDs > maxNodeIDs {
+		return nil, "more than " + strconv.Itoa(maxNodeIDs) + " node ids"
+	}
+	for _, id := range ids {
+		if !validNodeID(id) {
+			return nil, f.Name + " " + name + " holds a bad node id"
+		}
+	}
+	return ids, ""
 }
 
 // repoArgs reads owner and name of a repository root field. Each is a
@@ -431,24 +515,82 @@ func (c *gqlCheck) below(f *ast.Field, next, typ string) (expansion, string) {
 }
 
 // decideRoots runs steps 5 and 6 for each root of a GraphQL query. The
-// first root that fails decides. An allowed query carries one config
-// rule number per root tied to a repo, 0 for the default grant.
+// first root that fails decides. A node root counts as one root per id,
+// tied to the repo the node lookup found. An allowed query carries one
+// config rule number per root tied to a repo, 0 for the default grant.
 func decideRoots(req Request, cfg Config, t target) Decision {
 	allow := Decision{Allow: true, Rule: t.rule}
-	for _, repo := range t.roots {
-		rt := t
-		rt.roots, rt.repo = nil, repo
-		d := decideTarget(req, cfg, rt)
-		if !d.Allow {
-			return d
+	for _, r := range t.roots {
+		repos := []string{r.repo}
+		// nodes[i] is the node id of repos[i], empty for a root that is
+		// not a node root.
+		nodes := []string{""}
+		// A root with no ids is not a node root. nodes(ids: []) never
+		// gets here, the checker denies it.
+		if len(r.ids) > 0 {
+			repos, nodes = repos[:0], nodes[:0]
+			for _, id := range r.ids {
+				repo, why := resolveNode(req.Nodes, id)
+				if why != "" {
+					return denyRepoUnknown(t.what, why)
+				}
+				repos = append(repos, repo)
+				nodes = append(nodes, id)
+			}
 		}
-		if repo == "" {
-			continue
+		for i, repo := range repos {
+			rt := t
+			rt.roots, rt.repo, rt.node = nil, repo, nodes[i]
+			d := decideTarget(req, cfg, rt)
+			if !d.Allow {
+				return d
+			}
+			if repo == "" {
+				continue
+			}
+			if allow.Repo == "" {
+				allow.Repo, allow.Cfg, allow.Default = d.Repo, d.Cfg, d.Default
+			}
+			allow.Cfgs = append(allow.Cfgs, d.Cfg)
 		}
-		if allow.Repo == "" {
-			allow.Repo, allow.Cfg, allow.Default = d.Repo, d.Cfg, d.Default
-		}
-		allow.Cfgs = append(allow.Cfgs, d.Cfg)
 	}
 	return allow
+}
+
+// resolveNode checks the lookup result for id. It returns the repo, or
+// why the node cannot be tied to one.
+func resolveNode(nodes []*Node, id string) (string, string) {
+	for _, n := range nodes {
+		if n == nil || n.ID != id {
+			continue
+		}
+		switch n.Type {
+		case NodeIssue, NodePullRequest:
+		case "":
+			return "", "lookup failed"
+		default:
+			return "", "node is not of the expected type"
+		}
+		if !validRepoName(n.Repo) {
+			return "", "lookup failed"
+		}
+		return n.Repo, ""
+	}
+	return "", "lookup failed"
+}
+
+// nodeIDs returns the node ids of all roots in document order, each
+// once.
+func (t target) nodeIDs() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range t.roots {
+		for _, id := range r.ids {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	return out
 }

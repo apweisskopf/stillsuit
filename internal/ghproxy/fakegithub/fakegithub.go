@@ -6,7 +6,7 @@
 //     Fetch always works. Push (receive-pack) works only in write mode.
 //     In read mode it is recorded and refused.
 //   - GET /user on api.github.com, with the login fake-user
-//   - POST /graphql on api.github.com: the node lookup of the GitHub
+//   - POST /graphql on api.github.com: the node lookups of the GitHub
 //     proxy, a small fixed answer for other queries, and a generic
 //     answer for mutations
 //   - the release routes on api.github.com: create, update, update an
@@ -312,6 +312,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request, body []byte) {
 		switch {
 		case isLookup(body):
 			s.answerLookup(w, body)
+		case isNodesLookup(body):
+			s.answerNodesLookup(w, body)
 		case isMutation(body):
 			writeJSON(w, http.StatusOK, `{"data":{"result":{"clientMutationId":null}}}`)
 		default:
@@ -377,6 +379,34 @@ func (s *Server) answerLookup(w http.ResponseWriter, body []byte) {
 	writeJSON(w, http.StatusOK, string(b))
 }
 
+// answerNodesLookup answers the fixed nodes(ids) query of the GitHub
+// proxy. An id the fake does not know answers null.
+func (s *Server) answerNodesLookup(w http.ResponseWriter, body []byte) {
+	var q struct {
+		Variables struct {
+			IDs []string `json:"ids"`
+		} `json:"variables"`
+	}
+	json.Unmarshal(body, &q)
+	list := make([]any, 0, len(q.Variables.IDs))
+	s.mu.Lock()
+	for _, id := range q.Variables.IDs {
+		n, ok := s.nodes[id]
+		if !ok {
+			list = append(list, nil)
+			continue
+		}
+		node := map[string]any{"id": id, "__typename": n.Type}
+		if n.Type != "Repository" {
+			node["repository"] = map[string]string{"nameWithOwner": n.Repo}
+		}
+		list = append(list, node)
+	}
+	s.mu.Unlock()
+	b, _ := json.Marshal(map[string]any{"data": map[string]any{"nodes": list}})
+	writeJSON(w, http.StatusOK, string(b))
+}
+
 // gqlQuery returns the query string of a GraphQL body.
 func gqlQuery(body []byte) string {
 	var q struct {
@@ -395,6 +425,13 @@ var mutationWord = regexp.MustCompile(`(?i)(^|[^_0-9a-z])mutation([^_0-9a-z]|$)`
 func isLookup(body []byte) bool {
 	q := gqlQuery(body)
 	return !isMutation(body) && strings.HasPrefix(q, "query") && strings.Contains(q, "node(id: $id)")
+}
+
+// isNodesLookup reports whether body is the nodes(ids) lookup of the
+// GitHub proxy. A document that may hold a mutation is never a lookup.
+func isNodesLookup(body []byte) bool {
+	q := gqlQuery(body)
+	return !isMutation(body) && strings.HasPrefix(q, "query") && strings.Contains(q, "nodes(ids: $ids)")
 }
 
 // isMutation reports whether body may hold a mutation. It flags any
@@ -485,13 +522,33 @@ func (s *Server) Verify(t testing.TB, proxyLog string) {
 	for _, m := range allowLine.FindAllStringSubmatch(proxyLog, -1) {
 		want[m[1]+" "+m[2]+" "+m[3]]++
 	}
+	// nodes lines: one upstream call serves all the ids of a document,
+	// so a number of calls from 1 to the number of lines is right.
+	nodeLines := 0
 	for _, m := range lookupLine.FindAllString(proxyLog, -1) {
 		// A cached lookup and one that never got an answer did not reach
 		// the fake.
 		if strings.HasSuffix(m, " cached") || strings.Contains(m, "failed: upstream error") {
 			continue
 		}
+		if strings.HasPrefix(m, "ghproxy: lookup nodes ") {
+			nodeLines++
+			continue
+		}
 		want["POST "+hostAPI+" /graphql"]++
+	}
+	lookupKey := "POST " + hostAPI + " /graphql"
+	matches := func(got map[string]int) bool {
+		k := got[lookupKey] - want[lookupKey]
+		if nodeLines == 0 {
+			return equalCounts(want, got)
+		}
+		g := map[string]int{}
+		for key, v := range got {
+			g[key] = v
+		}
+		g[lookupKey] = want[lookupKey]
+		return k >= 1 && k <= nodeLines && equalCounts(want, g)
 	}
 	var got map[string]int
 	var reqs []Request
@@ -501,11 +558,11 @@ func (s *Server) Verify(t testing.TB, proxyLog string) {
 		for _, r := range reqs {
 			got[r.Method+" "+r.Host+" "+r.Path]++
 		}
-		if equalCounts(want, got) || time.Now().After(deadline) {
+		if matches(got) || time.Now().After(deadline) {
 			break
 		}
 	}
-	if !equalCounts(want, got) {
+	if !matches(got) {
 		t.Errorf("allowed by proxy %v, seen by fake GitHub %v", want, got)
 	}
 	for _, r := range reqs {

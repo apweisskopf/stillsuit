@@ -188,7 +188,7 @@ func TestMutationLookup(t *testing.T) {
 		{"read only repo", split, &Node{ID: "R_1", Type: NodeRepository, Repo: "o/r"}, "graphql-mutation",
 			"POST /graphql createIssue needs permission write, rule 2 (o/*) grants read"},
 		{"no match", split, &Node{ID: "R_1", Type: NodeRepository, Repo: "p/r"}, "graphql-mutation",
-			"POST /graphql createIssue, no github rule matches p/r"},
+			"POST /graphql createIssue, no github rule matches the repo of node R_1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -265,7 +265,7 @@ func TestMutationDefaultGrant(t *testing.T) {
 		{"default write case", "Me/App", true, ""},
 		{"default read", "up/app", false, "POST /graphql createIssue needs permission write, the default for remote upstream grants read"},
 		{"rule read", "o/r", false, "POST /graphql createIssue needs permission write, rule 1 (o/*) grants read"},
-		{"no match", "p/r", false, "POST /graphql createIssue, no github rule matches p/r"},
+		{"no match", "p/r", false, "POST /graphql createIssue, no github rule matches the repo of node R_1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

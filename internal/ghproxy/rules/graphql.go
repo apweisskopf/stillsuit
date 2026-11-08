@@ -15,7 +15,7 @@ import (
 // gqlFields are the JSON keys we accept in a GraphQL request body.
 var gqlFields = map[string]bool{"query": true, "operationName": true, "variables": true}
 
-// NodeType is the GraphQL type of a node that a mutation names.
+// NodeType is the GraphQL type of a node that a mutation or query names.
 type NodeType string
 
 const (
@@ -32,15 +32,19 @@ func (t NodeType) Cacheable() bool {
 	return t == NodeRepository || t == NodePullRequest
 }
 
-// Lookup is what the proxy must resolve before a mutation can be
-// decided.
+// Lookup is what the proxy must resolve before a mutation or a query with
+// node roots can be decided.
 type Lookup struct {
-	// ID is the node id from variables.input.
+	// ID is the node id from variables.input. Empty for a query.
 	ID string
-	// Types are the node types the mutation accepts.
+	// Types are the node types the mutation or query accepts.
 	Types []NodeType
-	// Mutation is the name of the root field, for the log.
+	// Mutation is the name of the root field, for the log. Empty for a
+	// query.
 	Mutation string
+	// IDs are the node ids of a query, in document order, each once.
+	// Empty for a mutation. Look them all up and set Request.Nodes.
+	IDs []string
 }
 
 // Node is the result of a lookup.

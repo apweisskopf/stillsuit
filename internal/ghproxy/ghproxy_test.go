@@ -135,9 +135,17 @@ func newUpstream(t *testing.T, upCA *ca.CA) *upstream {
 // answerLookup answers the fixed node query from u.nodes.
 func (u *upstream) answerLookup(w http.ResponseWriter, body []byte) {
 	var q struct {
-		Variables struct{ ID string } `json:"variables"`
+		Query     string
+		Variables struct {
+			ID  string
+			IDs []string
+		} `json:"variables"`
 	}
 	json.Unmarshal(body, &q)
+	if strings.Contains(q.Query, "nodes(ids: $ids)") {
+		u.answerNodes(w, q.Variables.IDs)
+		return
+	}
 	u.mu.Lock()
 	n, ok := u.nodes[q.Variables.ID]
 	u.mu.Unlock()
@@ -153,6 +161,27 @@ func (u *upstream) answerLookup(w http.ResponseWriter, body []byte) {
 		node["repository"] = map[string]string{"nameWithOwner": n.Repo}
 	}
 	json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": node}})
+}
+
+// answerNodes answers the fixed nodes(ids) query, null for an unknown id.
+func (u *upstream) answerNodes(w http.ResponseWriter, ids []string) {
+	list := []any{}
+	u.mu.Lock()
+	for _, id := range ids {
+		n, ok := u.nodes[id]
+		if !ok {
+			list = append(list, nil)
+			continue
+		}
+		node := map[string]any{"id": id, "__typename": n.Type}
+		if n.Type == "Issue" || n.Type == "PullRequest" {
+			node["repository"] = map[string]string{"nameWithOwner": n.Repo}
+		}
+		list = append(list, node)
+	}
+	u.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"nodes": list}})
 }
 
 // readAll is the access rule the harness uses unless a test sets others.

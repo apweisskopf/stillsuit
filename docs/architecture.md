@@ -54,6 +54,7 @@ git / gh
 - git reaches the proxy through a per-URL `http.proxy` setting. SSH remotes are rewritten to HTTPS.
 - The `gh` wrapper in the image sets `HTTPS_PROXY` for `gh` only and a dummy `GH_TOKEN`.
 - The `glab` wrapper in the image sets `GITLAB_TOKEN` from the session token file for `glab` only. It also sets `GITLAB_SUBFOLDER` from `STILLSUIT_GITLAB_ROOT` when that is set. There is no GitLab proxy, see [gitlab.md](spec/gitlab.md#glab).
+- A GraphQL query is tied to a repo by each root field. For node ids the proxy asks GitHub for their repos in one call before it decides, see [github-proxy.md](spec/github-proxy.md).
 - Any other `CONNECT` target is a plain TCP tunnel. There is no TLS termination and no token.
 
 ### A write

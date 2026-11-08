@@ -72,6 +72,10 @@ var gqlTable = newTable([]placeRow{
 	// Query roots.
 	{"viewer", "User", "", "login", ""},
 	{"repository", "Repository", "", "id name nameWithOwner", ""},
+	// node and nodes hold Issue and PullRequest only, the lookup checks
+	// that. They share these rows for now.
+	{"node", "Node", "Issue PullRequest", "id url", ""},
+	{"nodes", "Node", "Issue PullRequest", "id url", ""},
 	{"__type", "__Type", "", "name enumValues fields", "enumValues:includeDeprecated fields:includeDeprecated"},
 	{"__type.enumValues", "__EnumValue", "", "name", ""},
 	{"__type.fields", "__Field", "", "name", ""},

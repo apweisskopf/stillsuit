@@ -291,15 +291,16 @@ Root fields:
   - the selection holds only `name`, `enumValues` and `fields`
   - `enumValues` and `fields` take only the argument `includeDeprecated` and select only `name`
 - Aliases are fine. Several roots in one document are fine, also for different repos. Each repo needs a rule with `read`, or the default grant. The first repo that fails decides the denial.
-- Arguments that name a repo or a node are string literals or variables that hold strings. The `ids` argument of `nodes` is a list of strings, as a literal or in a variable. Owner and repo names follow the [name rules](#path-rules).
+- Arguments that name a repo or a node are string literals or variables that hold strings. The `ids` argument of `nodes` is a list of strings, as a literal or in a variable. An empty list denies the document, it has no repo to tie. Owner and repo names follow the [name rules](#path-rules).
 - `repository` takes only `owner` and `name`, each once. Any other argument is denied, also `followRenames`.
 - `repository` follows renames. An old name that a rule matches can return the renamed repo, even when no rule matches its new name. This is an accepted risk, see [overview.md](overview.md). The REST rule is stricter, see [How a request is tied to a repo](#how-a-request-is-tied-to-a-repo).
 - `node` and `nodes` take Issue and PullRequest ids only. An id that cannot be resolved, or a node of another type, denies the document with rule `repo-unknown`. So `gh discussion` commands that read a comment through `node` with a DiscussionComment id fail.
-- A document holds at most 100 node ids, counting literal ids and the ids in variables. The lookup works as for [mutations](#graphql-mutations), with the same cache, but it is one upstream call per document:
+- A document holds at most 100 node ids. Literal ids and ids in variables count, and so does every occurrence: a repeated id, or a fragment spread twice, counts each time. The lookup works as for [mutations](#graphql-mutations), with the same cache, but it is one upstream call per document:
   - PullRequest ids come from the cache when they are in it
   - all other ids go upstream together in one fixed `nodes(ids)` query
   - the call has the timeouts of a forwarded request, see [Timeouts](#timeouts)
   - each id writes its own `lookup` line
+  - the answer is matched to the ids by position and count, not by id, because GitHub may answer an id in another format than the one asked. An answered id that equals a different asked id denies the document with rule `repo-unknown`, and nothing from that answer is cached
 - `viewer` is the developer's user. Its allowed fields are in the field allowlist below. Connections such as `repositories` or `organizations` are not in it.
 - When no rule exists at all and no default grant gives `read` or `write`, a query is denied before any lookup.
 
@@ -459,6 +460,7 @@ stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request 
 - The last form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
 - The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule or the default grant matched with too little. `no github rule matches` and `no github section` mean that neither a rule nor the default grant covers the repo.
 - A GraphQL query names the repo of the root that failed.
+- A repo found by the node lookup, for a mutation or a `node` or `nodes` root, is not named. The text names the node id instead: `POST /graphql, no github rule matches the repo of node <id>`. Otherwise any node id would tell the client the name of a private repo the token can see. The repo is in the `lookup` line of the session log, which the container cannot read.
 - A request with no repo, such as `GET /user`, leaves the repo out: `GET /user, no github section in the config` or `GET /user, no github rule matches`.
 - All denial bodies start with `stillsuit: denied by GitHub proxy`.
 - Decision order, for table tests:

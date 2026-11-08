@@ -155,9 +155,10 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 }
 
 // decide runs rules.Decide with rc and gets what it asks for: the repo behind a
-// node for a GraphQL mutation, or the commands of a git push. It
-// returns the final decision and, for a push, the bytes it read from
-// the body. Anything still pending after that is denied.
+// node for a GraphQL mutation, the repos behind the node ids of a query,
+// or the commands of a git push. It returns the final decision and, for
+// a push, the bytes it read from the body. Anything still pending after
+// that is denied.
 func (p *Proxy) decide(r *http.Request, req *rules.Request, rc rules.Config) (rules.Decision, []byte) {
 	var pushPrefix []byte
 	for {
@@ -165,7 +166,9 @@ func (p *Proxy) decide(r *http.Request, req *rules.Request, rc rules.Config) (ru
 		switch {
 		case d.Pending == rules.Done:
 			return d, pushPrefix
-		case d.Pending == rules.NeedLookup && req.Node == nil && d.Lookup != nil && len(d.Lookup.Types) > 0:
+		case d.Pending == rules.NeedLookup && req.Nodes == nil && d.Lookup != nil && len(d.Lookup.IDs) > 0:
+			req.Nodes = p.lookupNodes(r.Context(), d.Lookup.IDs)
+		case d.Pending == rules.NeedLookup && req.Node == nil && d.Lookup != nil && len(d.Lookup.IDs) == 0 && len(d.Lookup.Types) > 0:
 			req.Node = p.lookupNode(r.Context(), d.Lookup)
 		case d.Pending == rules.NeedPush && req.Push == nil:
 			pushPrefix, req.Push = rules.ReadPush(r.Body)

@@ -36,3 +36,13 @@ func TestIsMutation(t *testing.T) {
 		}
 	}
 }
+
+func TestIsNodesLookup(t *testing.T) {
+	q := "query($ids: [ID!]!) { nodes(ids: $ids) { __typename } }"
+	if !isNodesLookup(gqlBody(q)) || isLookup(gqlBody(q)) {
+		t.Error("the nodes query is not a nodes lookup")
+	}
+	if isNodesLookup(gqlBody(q + " mutation { addStar(input: {}) { clientMutationId } }")) {
+		t.Error("a document with a mutation is a nodes lookup")
+	}
+}

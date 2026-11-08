@@ -4,6 +4,8 @@
 // Decide applies the request tables of the GitHub proxy and the access
 // rules from the config. Some requests need a second call:
 //   - a GraphQL mutation needs the repo behind a node id
+//   - a GraphQL query with node or nodes roots needs the repos behind
+//     its node ids
 //   - a git push needs its ref commands
 //
 // Decide says so in Decision.Pending. The caller gets the missing piece,
@@ -105,6 +107,10 @@ type Request struct {
 	// Node is the result of the lookup that a GraphQL mutation needs.
 	// Set it only after Decide returned NeedLookup.
 	Node *Node
+	// Nodes is the result of the lookup that a GraphQL query with node
+	// roots needs, one entry per id of Lookup.IDs. Set it only after
+	// Decide returned NeedLookup.
+	Nodes []*Node
 	// Push holds the ref commands of a git push. Set it only after
 	// Decide returned NeedPush.
 	Push *Push
@@ -160,11 +166,16 @@ type target struct {
 	repo string
 	// what is the request in denial texts, like "GET /user".
 	what string
-	// roots is set for a GraphQL query: the repo of each root field,
-	// empty for a repo-less root.
-	roots []string
+	// roots is set for a GraphQL query: each root field with its repo,
+	// empty for a repo-less root, or its node ids.
+	roots []rootRef
 	// mut is set for a GraphQL mutation.
 	mut *mutation
+	// node is the node id the repo came from, for a node root of a query
+	// or a mutation. A deny for a repo with no rule names the node, not
+	// the repo, so the 403 does not tell the client the repo of any node
+	// id. The repo goes to the log in the lookup line.
+	node string
 	// push is set for POST git-receive-pack.
 	push bool
 }
@@ -173,7 +184,7 @@ type target struct {
 //  1. request checks (host, path, headers)
 //  2. never allowed
 //  3. the table lookup
-//  4. the node lookup of a GraphQL mutation
+//  4. the node lookup of a GraphQL mutation or query
 //  5. the config rule, then the default grant
 //  6. the permission
 //  7. the body checks of a push
@@ -214,11 +225,24 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 		if why != "" {
 			return denyRepoUnknown(t.what, why)
 		}
-		t.repo = repo
+		t.repo, t.node = repo, t.mut.id
 	}
 
-	// 5 and 6 for each root of a GraphQL query
+	// 4 for a GraphQL query with node roots, then 5 and 6 for each root
 	if len(t.roots) > 0 {
+		if ids := t.nodeIDs(); len(ids) > 0 {
+			// Same text as a repo-less read with nothing to match.
+			if (!cfg.HasSection || len(cfg.Rules) == 0) && !cfg.anyDefaultGrants(PermRead) {
+				if !cfg.HasSection {
+					return denyText(t.rule, t.what+", no github section in the config")
+				}
+				return denyText(t.rule, t.what+", no github rule matches")
+			}
+			if req.Nodes == nil {
+				return Decision{Rule: t.rule, Pending: NeedLookup, Lookup: &Lookup{IDs: ids,
+					Types: []NodeType{NodeIssue, NodePullRequest}}}
+			}
+		}
 		return decideRoots(req, cfg, t)
 	}
 
@@ -252,6 +276,9 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 		by = "the default for remote " + ToPrintable(def.Remote)
 	} else {
 		text := t.what + ", no github rule matches " + t.repo
+		if t.node != "" {
+			text = t.what + ", no github rule matches the repo of node " + ToPrintable(t.node)
+		}
 		if !cfg.HasSection {
 			text = t.what + ", no github section in the config"
 		}
