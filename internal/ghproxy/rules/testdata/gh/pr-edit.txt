@@ -1,0 +1,17 @@
+# command: gh pr edit 1 --title t
+
+# gh v2.103.3 pkg/cmd/pr/shared/finder.go findByNumber
+# variables: {"owner":"o","pr_number":1,"repo":"r"}
+query PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {
+		repository(owner: $owner, name: $repo) {
+			pullRequest(number: $pr_number) {id,author{login,...on User{id,name}},url,title,body,baseRefName,reviewRequests(first: 100) {nodes {requestedReviewer {__typename,...on User{login,name},...on Bot{login},...on Team{organization{login}name,slug}}}},labels(first:100){nodes{id,name,description,color},totalCount},milestone{number,title,description,dueOn},assignedActors(first: 10) {nodes {...on User {id,login,name,__typename}...on Bot {id,login,__typename}},totalCount},number}
+		}
+	}
+
+# gh v2.103.3 api/queries_projects_v2.go ProjectsV2ItemsForPullRequest
+# variables: {"endCursor":null,"name":"r","number":1,"owner":"o"}
+query PullRequestProjectItems($endCursor:String$name:String!$number:Int!$owner:String!){repository(owner: $owner, name: $name){pullRequest(number: $number){projectItems(first: 100, after: $endCursor){totalCount,nodes{id,project{id,title},status:fieldValueByName(name: "Status"){... on ProjectV2ItemFieldSingleSelectValue{optionId,name}}},pageInfo{hasNextPage,endCursor}}}}}
+
+# gh v2.103.3 pkg/cmd/pr/shared/editable_http.go updatePullRequest
+# variables: {"input":{"pullRequestId":"PR_1","title":"t"}}
+mutation PullRequestUpdate($input:UpdatePullRequestInput!){updatePullRequest(input: $input){__typename}}

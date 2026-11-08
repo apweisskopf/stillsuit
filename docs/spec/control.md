@@ -306,7 +306,7 @@ The default grants for the current repo are not rules, see [current-repo.md](cur
 - The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. A rule added during a session is meant to apply now. At the end it would often sit behind a wider rule and never match.
 - A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
 - The first rule added to a session without a `github` section starts the list. From then on, denials say `no github rule matches` and no longer `no github section`.
-- The first rule also opens the account-level reads and GraphQL queries that are allowed whenever any rule exists, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo). With a default grant of `read` or `write` they are already open.
+- The first rule also opens the few repo-less reads, such as `GET /user`, that are allowed whenever any rule exists, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo). With a default grant of `read` or `write` they are already open.
 - An added rule wins over the default grant for the repos it matches, also when it grants less. So `add github` can lower a default grant.
 
 ### remove github

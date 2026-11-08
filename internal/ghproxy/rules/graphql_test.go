@@ -188,7 +188,7 @@ func TestMutationLookup(t *testing.T) {
 		{"read only repo", split, &Node{ID: "R_1", Type: NodeRepository, Repo: "o/r"}, "graphql-mutation",
 			"POST /graphql createIssue needs permission write, rule 2 (o/*) grants read"},
 		{"no match", split, &Node{ID: "R_1", Type: NodeRepository, Repo: "p/r"}, "graphql-mutation",
-			"POST /graphql createIssue, no github rule matches p/r"},
+			"POST /graphql createIssue, no github rule matches the repo of node R_1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -265,7 +265,7 @@ func TestMutationDefaultGrant(t *testing.T) {
 		{"default write case", "Me/App", true, ""},
 		{"default read", "up/app", false, "POST /graphql createIssue needs permission write, the default for remote upstream grants read"},
 		{"rule read", "o/r", false, "POST /graphql createIssue needs permission write, rule 1 (o/*) grants read"},
-		{"no match", "p/r", false, "POST /graphql createIssue, no github rule matches p/r"},
+		{"no match", "p/r", false, "POST /graphql createIssue, no github rule matches the repo of node R_1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -314,7 +314,7 @@ func TestGraphQLRequestChecks(t *testing.T) {
 		allow bool
 	}{
 		{"query", Request{Method: "POST", Host: api, Path: "/graphql", Body: q, ContentType: jsonCT}, true},
-		{"two queries", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"query A { a } query B { b }"}`), ContentType: jsonCT}, true},
+		{"two queries", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"query A { viewer { login } } query B { viewer { login } }"}`), ContentType: jsonCT}, true},
 		{"url query", Request{Method: "POST", Host: api, Path: "/graphql", Query: "x=1", Body: q, ContentType: jsonCT}, false},
 		{"no content type", Request{Method: "POST", Host: api, Path: "/graphql", Body: q}, false},
 		{"form", Request{Method: "POST", Host: api, Path: "/graphql", Body: q, ContentType: []string{"application/x-www-form-urlencoded"}}, false},
@@ -322,18 +322,18 @@ func TestGraphQLRequestChecks(t *testing.T) {
 		{"content encoding", Request{Method: "POST", Host: api, Path: "/graphql", Body: q, ContentType: jsonCT, ContentEncoding: []string{"gzip"}}, false},
 		{"empty content encoding", Request{Method: "POST", Host: api, Path: "/graphql", Body: q, ContentType: jsonCT, ContentEncoding: []string{""}}, false},
 		{"empty body", Request{Method: "POST", Host: api, Path: "/graphql", ContentType: jsonCT}, false},
-		{"too large", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }","variables":{"x":"` + strings.Repeat("x", MaxGraphQLBody) + `"}}`), ContentType: jsonCT}, false},
-		{"dup top key", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }","query":"{ b }"}`), ContentType: jsonCT}, false},
-		{"dup key in variables", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }","variables":{"x":1,"x":2}}`), ContentType: jsonCT}, false},
-		{"dup key deep", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }","variables":{"x":[{"y":{"z":1,"z":2}}]}}`), ContentType: jsonCT}, false},
-		{"dup key escaped", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }","variables":{"x":1,"\u0078":2}}`), ContentType: jsonCT}, false},
-		{"same key in sibling objects", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }","variables":{"a":{"x":1},"b":{"x":2},"c":[{"x":1},{"x":2}]}}`), ContentType: jsonCT}, true},
-		{"upper QUERY", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"QUERY":"{ a }"}`), ContentType: jsonCT}, false},
-		{"extra field", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }","extensions":{}}`), ContentType: jsonCT}, false},
-		{"trailing data", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }"} {}`), ContentType: jsonCT}, false},
-		{"array", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`[{"query":"{ a }"}]`), ContentType: jsonCT}, false},
-		{"operationName number", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }","operationName":1}`), ContentType: jsonCT}, false},
-		{"operationName null", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a }","operationName":null}`), ContentType: jsonCT}, true},
+		{"too large", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }","variables":{"x":"` + strings.Repeat("x", MaxGraphQLBody) + `"}}`), ContentType: jsonCT}, false},
+		{"dup top key", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }","query":"{ viewer { login } }"}`), ContentType: jsonCT}, false},
+		{"dup key in variables", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }","variables":{"x":1,"x":2}}`), ContentType: jsonCT}, false},
+		{"dup key deep", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }","variables":{"x":[{"y":{"z":1,"z":2}}]}}`), ContentType: jsonCT}, false},
+		{"dup key escaped", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }","variables":{"x":1,"\u0078":2}}`), ContentType: jsonCT}, false},
+		{"same key in sibling objects", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }","variables":{"a":{"x":1},"b":{"x":2},"c":[{"x":1},{"x":2}]}}`), ContentType: jsonCT}, true},
+		{"upper QUERY", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"QUERY":"{ viewer { login } }"}`), ContentType: jsonCT}, false},
+		{"extra field", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }","extensions":{}}`), ContentType: jsonCT}, false},
+		{"trailing data", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }"} {}`), ContentType: jsonCT}, false},
+		{"array", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`[{"query":"{ viewer { login } }"}]`), ContentType: jsonCT}, false},
+		{"operationName number", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }","operationName":1}`), ContentType: jsonCT}, false},
+		{"operationName null", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ viewer { login } }","operationName":null}`), ContentType: jsonCT}, true},
 		{"does not parse", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"{ a "}`), ContentType: jsonCT}, false},
 		{"fragments only", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"fragment F on User { login }"}`), ContentType: jsonCT}, false},
 		{"subscription", Request{Method: "POST", Host: api, Path: "/graphql", Body: m(`{"query":"subscription { a }"}`), ContentType: jsonCT}, false},

@@ -1,0 +1,4 @@
+# command: gh checks for advanced issue search before a search
+
+# gh v2.103.3 internal/featuredetection/feature_detection.go detector.SearchFeatures
+query SearchType_enumValues{SearchType: __type(name: "SearchType"){enumValues(includeDeprecated: true){name}}}

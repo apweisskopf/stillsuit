@@ -1,0 +1,25 @@
+# command: gh pr list --search "fix crash"
+
+# gh v2.103.3 internal/featuredetection/feature_detection.go detector.SearchFeatures
+query SearchType_enumValues{SearchType: __type(name: "SearchType"){enumValues(includeDeprecated: true){name}}}
+
+# gh v2.103.3 pkg/cmd/pr/list/http.go searchPullRequests
+# variables: {"limit":30,"q":"( fix crash ) repo:o/r state:open type:pr","type":"ISSUE_ADVANCED"}
+fragment pr on PullRequest{number,title,state,url,headRefName,headRepositoryOwner{id,login,...on User{name}},isCrossRepository,isDraft,createdAt}
+		query PullRequestSearch(
+			$q: String!,
+			$type: SearchType!,
+			$limit: Int!,
+			$endCursor: String,
+		) {
+			search(query: $q, type: $type, first: $limit, after: $endCursor) {
+				issueCount
+				nodes {
+					...pr
+				}
+				pageInfo {
+					hasNextPage
+					endCursor
+				}
+			}
+		}

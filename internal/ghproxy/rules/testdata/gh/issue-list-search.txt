@@ -1,0 +1,20 @@
+# command: gh issue list --search crash
+
+# gh v2.103.3 internal/featuredetection/feature_detection.go detector.SearchFeatures
+query SearchType_enumValues{SearchType: __type(name: "SearchType"){enumValues(includeDeprecated: true){name}}}
+
+# gh v2.103.3 pkg/cmd/issue/list/http.go searchIssues
+# variables: {"limit":30,"owner":"o","query":"( crash ) repo:o/r state:open type:issue","repo":"r","type":"ISSUE_ADVANCED"}
+fragment issue on Issue {number,title,url,state,updatedAt,labels(first:100){nodes{id,name,description,color},totalCount},stateReason}query IssueSearch($repo: String!, $owner: String!, $type: SearchType!, $limit: Int, $after: String, $query: String!) {
+			repository(name: $repo, owner: $owner) {
+				hasIssuesEnabled
+			}
+			search(type: $type, last: $limit, after: $after, query: $query) {
+				issueCount
+				nodes { ...issue }
+				pageInfo {
+					hasNextPage
+					endCursor
+				}
+			}
+		}

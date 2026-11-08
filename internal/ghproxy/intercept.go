@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -87,6 +88,20 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 		w.WriteHeader(http.StatusForbidden)
 		io.WriteString(w, reason+"\n")
 	}
+	// denyProject answers a query denied for a project field. gh fails
+	// the whole command on a plain text 403, but ignores a project error
+	// whose text contains "Resource not accessible by". That text holds
+	// the raw response body. The body stays JSON, see the spec. The data
+	// stays denied.
+	denyProject := func(rule, extra, reason string) {
+		msg, _ := json.Marshal(map[string]string{"message": reason + ", Resource not accessible by proxy rules"})
+		p.log.printf("ghproxy: deny %s %s %s rule=%s%s", clean(r.Method), host, clean(path), rule, extra)
+		h := w.Header()
+		h.Set("Content-Type", "application/json")
+		h.Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusForbidden)
+		w.Write(append(msg, '\n'))
+	}
 
 	if r.URL.IsAbs() || r.URL.Host != "" || r.URL.Opaque != "" || !strings.HasPrefix(r.RequestURI, "/") {
 		deny("request-target", "", "stillsuit: denied by GitHub proxy: the request target must be a path")
@@ -111,7 +126,9 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 	}
 
 	req := rules.Request{Method: r.Method, Host: host, Path: path, Query: r.URL.RawQuery,
-		ContentType: r.Header.Values("Content-Type"), ContentEncoding: r.Header.Values("Content-Encoding")}
+		ContentType: r.Header.Values("Content-Type"), ContentEncoding: r.Header.Values("Content-Encoding"),
+		// A chunked body has ContentLength -1.
+		HasBody: r.ContentLength != 0 || len(r.TransferEncoding) > 0}
 	var body []byte
 	if host == hostAPI && r.Method == http.MethodPost && path == "/graphql" {
 		// Read one byte more than the limit, so rules.Decide sees a body
@@ -133,6 +150,10 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 		if reason == "" {
 			reason = "stillsuit: denied by GitHub proxy: no rule allows " + clean(r.Method) + " " + clean(path)
 		}
+		if d.Project {
+			denyProject(d.Rule, decisionFields(d), reason)
+			return
+		}
 		deny(d.Rule, decisionFields(d), reason)
 		return
 	}
@@ -153,9 +174,10 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 }
 
 // decide runs rules.Decide with rc and gets what it asks for: the repo behind a
-// node for a GraphQL mutation, or the commands of a git push. It
-// returns the final decision and, for a push, the bytes it read from
-// the body. Anything still pending after that is denied.
+// node for a GraphQL mutation, the repos behind the node ids of a query,
+// or the commands of a git push. It returns the final decision and, for
+// a push, the bytes it read from the body. Anything still pending after
+// that is denied.
 func (p *Proxy) decide(r *http.Request, req *rules.Request, rc rules.Config) (rules.Decision, []byte) {
 	var pushPrefix []byte
 	for {
@@ -163,7 +185,9 @@ func (p *Proxy) decide(r *http.Request, req *rules.Request, rc rules.Config) (ru
 		switch {
 		case d.Pending == rules.Done:
 			return d, pushPrefix
-		case d.Pending == rules.NeedLookup && req.Node == nil && d.Lookup != nil && len(d.Lookup.Types) > 0:
+		case d.Pending == rules.NeedLookup && req.Nodes == nil && d.Lookup != nil && len(d.Lookup.IDs) > 0:
+			req.Nodes = p.lookupNodes(r.Context(), d.Lookup.IDs)
+		case d.Pending == rules.NeedLookup && req.Node == nil && d.Lookup != nil && len(d.Lookup.IDs) == 0 && len(d.Lookup.Types) > 0:
 			req.Node = p.lookupNode(r.Context(), d.Lookup)
 		case d.Pending == rules.NeedPush && req.Push == nil:
 			pushPrefix, req.Push = rules.ReadPush(r.Body)
@@ -177,8 +201,8 @@ func (p *Proxy) decide(r *http.Request, req *rules.Request, rc rules.Config) (ru
 
 // decisionFields are the cfg= and need= fields of a log line. cfg is
 // set for a request tied to a repo: the rule number, "default" for the
-// default grant or "none". need is set for a deny on a missing
-// permission.
+// default grant or "none". A GraphQL query gets one value per root,
+// joined by commas. need is set for a deny on a missing permission.
 func decisionFields(d rules.Decision) string {
 	var s string
 	if !d.Allow && d.Need != "" {
@@ -186,6 +210,16 @@ func decisionFields(d rules.Decision) string {
 	}
 	if d.Repo != "" {
 		switch {
+		case len(d.Cfgs) > 0:
+			nums := make([]string, len(d.Cfgs))
+			// 0 means the default grant: Cfgs holds only allowed repo roots, and an allowed repo root always has a rule number (1 or more) or the default.
+			for i, n := range d.Cfgs {
+				nums[i] = strconv.Itoa(n)
+				if n == 0 {
+					nums[i] = "default"
+				}
+			}
+			s += " cfg=" + strings.Join(nums, ",")
 		case d.Cfg > 0:
 			s += " cfg=" + strconv.Itoa(d.Cfg)
 		case d.Default:

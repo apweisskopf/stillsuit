@@ -159,7 +159,7 @@ The meaning of the rules is in [gitlab.md](gitlab.md#rules).
 - A level is `no`, `read` or `write`, lowercase.
 - The keys of this section compare exactly, with case, so `Origin` or `GitHub` is an unknown key. Other sections match keys without case.
 - Every missing part means `read`: a missing level, a missing forge object or a missing section. So an empty config gives read access to the current repo on GitHub.
-- A GitHub default grant of `read` or `write` also opens the reads that are not tied to a repo, GraphQL queries and search included. So an empty config started in a dir with a GitHub remote can read every repo your token can read, file contents included. Set both GitHub levels to `no` to keep a session without GitHub access. See [current-repo.md](current-repo.md#accepted-risks).
+- A GitHub default grant of `read` or `write` also opens the few reads that are not tied to a repo, such as `GET /user`, like any rule. Set both GitHub levels to `no` to keep a session without GitHub access. See [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
 - The `gitlab` levels grant nothing without a `gitlab` section. Both at `no` turn off the GitLab hint.
 - Explicit rules win over these levels.
 

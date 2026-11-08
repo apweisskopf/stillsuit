@@ -2,7 +2,7 @@
 
 Runs Claude Code in a container. The agent works with GitHub, GitLab, AWS and SSH without holding your long-lived credentials. The one exception is a dedicated Claude token.
 
-- GitHub: the token stays on the host. A proxy adds it to requests that your config allows, read or write, per repo. Account-level reads and GraphQL queries are not limited by repo, see [GitHub](#github).
+- GitHub: the token stays on the host. A proxy adds it to requests that your config allows, read or write, per repo. Reads are limited by repo too, also for public repos, see [GitHub](#github).
 - GitLab: the agent gets a short-lived token that GitLab limits to the projects you list.
 - AWS: the agent gets short-lived role credentials for the profiles you choose.
 - SSH: the agent logs in to the hosts you list, with the keys of your ssh-agent. The keys never enter the container.
@@ -156,7 +156,10 @@ These stay denied, also with `write`: merge, any delete, changes to repo setting
 What to watch out for:
 
 - A force push or a changed workflow file in a push passes. Branch protection on the server is the real guard.
-- Account-level reads and all GraphQL queries are allowed as soon as any rule or default grant exists. The agent can read repos that no rule matches, for example with `gh search`.
+- Public repos need a rule too, unless the default grant covers them.
+- Search works only within one repo with a rule or the default grant, for example `gh search issues --repo owner/repo`.
+- `gh repo list`, `gh org list`, notifications and `gh discussion` comment reads are denied.
+- GraphQL queries are checked against a list of the fields `gh` reads. A new `gh` version can need a field the list does not have yet. The command then fails with `denied by GitHub proxy`.
 - git, tools that call git, and `gh` use the proxy. A plain `curl https://api.github.com` does not and fails with an auth error.
 - Any process in the container can use the proxy. The rules are the only limit.
 - SSH remotes for github.com are rewritten to HTTPS, so they work through the proxy.
@@ -182,7 +185,7 @@ When the current dir is the top level of a git repo, the session gets access to 
 - Every missing level is `read`, so an empty config gives read access to the current repo.
 - The GitLab default needs `gitlab.host` in the config. Without it, GitLab support is off and the start prints a hint for each remote host other than github.com.
 - A rule that matches the repo wins over the default. That includes rules added with `stillsuit add github`. Removing rules never removes the default.
-- On GitHub a default grant also opens GraphQL queries and search, which can read every repo your token can read. Set both GitHub levels to `no` for a session without GitHub access.
+- On GitHub a default grant also opens the few reads with no repo, such as your own profile. Set both GitHub levels to `no` for a session without GitHub access.
 - The first start in a dir pins its remotes in `~/.config/stillsuit/pins.json`. A later start fails if a remote changed. Delete the entry of the dir to accept the change.
 - `stillsuit ps` shows the GitHub count as `N+D`, `D` the number of default grants. `list github` shows each default as a line with `-` instead of a number.
 

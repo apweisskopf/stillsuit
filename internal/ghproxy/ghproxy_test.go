@@ -135,9 +135,17 @@ func newUpstream(t *testing.T, upCA *ca.CA) *upstream {
 // answerLookup answers the fixed node query from u.nodes.
 func (u *upstream) answerLookup(w http.ResponseWriter, body []byte) {
 	var q struct {
-		Variables struct{ ID string } `json:"variables"`
+		Query     string
+		Variables struct {
+			ID  string
+			IDs []string
+		} `json:"variables"`
 	}
 	json.Unmarshal(body, &q)
+	if strings.Contains(q.Query, "nodes(ids: $ids)") {
+		u.answerNodes(w, q.Variables.IDs)
+		return
+	}
 	u.mu.Lock()
 	n, ok := u.nodes[q.Variables.ID]
 	u.mu.Unlock()
@@ -153,6 +161,27 @@ func (u *upstream) answerLookup(w http.ResponseWriter, body []byte) {
 		node["repository"] = map[string]string{"nameWithOwner": n.Repo}
 	}
 	json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": node}})
+}
+
+// answerNodes answers the fixed nodes(ids) query, null for an unknown id.
+func (u *upstream) answerNodes(w http.ResponseWriter, ids []string) {
+	list := []any{}
+	u.mu.Lock()
+	for _, id := range ids {
+		n, ok := u.nodes[id]
+		if !ok {
+			list = append(list, nil)
+			continue
+		}
+		node := map[string]any{"id": id, "__typename": n.Type}
+		if n.Type == "Issue" || n.Type == "PullRequest" {
+			node["repository"] = map[string]string{"nameWithOwner": n.Repo}
+		}
+		list = append(list, node)
+	}
+	u.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"nodes": list}})
 }
 
 // readAll is the access rule the harness uses unless a test sets others.
@@ -400,6 +429,81 @@ func TestDeniedNeverReachesUpstream(t *testing.T) {
 	}
 }
 
+// TestDeniedSearchAndCrossRepoNeverReachUpstream checks that a search
+// that is not tied to one rule repo and a read that shows other repos
+// are denied in the proxy, and that an allowed search goes upstream
+// with its query intact.
+func TestDeniedSearchAndCrossRepoNeverReachUpstream(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Rules = rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "o/r", Permission: rules.PermRead}}}
+	})
+	cases := []struct {
+		url, want string
+	}{
+		{"https://api.github.com/search/issues?q=secret", "no rule allows GET /search/issues: search needs exactly one repo: qualifier"},
+		{"https://api.github.com/search/issues?q=repo:o/r+OR+secret", "no rule allows GET /search/issues: search text has OR outside a group"},
+		{"https://api.github.com/search/issues?q=repo:o/other", "GET /search/issues, no github rule matches o/other"},
+		{"https://api.github.com/search/users?q=repo:o/r", "no rule allows GET /search/users"},
+		{"https://api.github.com/repos/o/r/forks", "no rule allows GET /repos/o/r/forks: reads other repos"},
+		{"https://api.github.com/repos/o/r/compare/main...x%3Ay", "no rule allows GET /repos/o/r/compare/main...x%3Ay: reads other repos"},
+		{"https://api.github.com/orgs/o/repos", "GET /orgs/o/repos, could not tie the request to a repo"},
+	}
+	for _, c := range cases {
+		req, _ := http.NewRequest("GET", c.url, nil)
+		code, body := h.do(req)
+		if code != 403 || !strings.Contains(body, c.want) {
+			t.Errorf("%s: got %d %q", c.url, code, body)
+		}
+	}
+	if n := len(h.up.requests()); n != 0 {
+		t.Fatalf("upstream saw %d requests", n)
+	}
+
+	req, _ := http.NewRequest("GET", "https://api.github.com/search/issues?q=%28+fix+crash+%29+repo%3Ao%2Fr+type%3Apr&per_page=30", nil)
+	if code, body := h.do(req); code != 200 {
+		t.Fatalf("allowed search: got %d %q", code, body)
+	}
+	seen := h.up.requests()
+	if len(seen) != 1 || seen[0].URI != "/search/issues?q=%28+fix+crash+%29+repo%3Ao%2Fr+type%3Apr&per_page=30" {
+		t.Errorf("upstream saw %+v", seen)
+	}
+	if !strings.Contains(h.log.String(), "allow GET api.github.com /search/issues rule=rest-read cfg=1") {
+		t.Errorf("log line missing: %s", h.log.String())
+	}
+}
+
+// TestRESTReadWithBodyNeverReachesUpstream checks that a REST read with
+// a body is denied, with a known length and with a chunked body.
+func TestRESTReadWithBodyNeverReachesUpstream(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Rules = rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "o/r", Permission: rules.PermRead}}}
+	})
+	want := "no rule allows GET /search/issues: a read must not have a body"
+
+	req, _ := http.NewRequest("GET", "https://api.github.com/search/issues?q=repo:o/r", strings.NewReader(`{"q":"secret"}`))
+	req.Header.Set("Content-Type", "application/json")
+	if code, body := h.do(req); code != 403 || !strings.Contains(body, want) {
+		t.Errorf("length: got %d %q", code, body)
+	}
+
+	// An io.MultiReader hides the length. The test also sets ContentLength
+	// and TransferEncoding itself to force the chunked case.
+	req, _ = http.NewRequest("GET", "https://api.github.com/search/issues?q=repo:o/r", io.MultiReader(strings.NewReader("q=secret")))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.ContentLength = -1
+	req.TransferEncoding = []string{"chunked"}
+	if code, body := h.do(req); code != 403 || !strings.Contains(body, want) {
+		t.Errorf("chunked: got %d %q", code, body)
+	}
+
+	if n := len(h.up.requests()); n != 0 {
+		t.Fatalf("upstream saw %d requests", n)
+	}
+	if !strings.Contains(h.log.String(), "deny GET api.github.com /search/issues rule=rest") {
+		t.Errorf("log line missing: %s", h.log.String())
+	}
+}
+
 func TestGraphQLQueryForwardsSameBody(t *testing.T) {
 	h := newHarness(t, nil)
 	body := `{"query":"query { viewer { login } }","variables":{}}`
@@ -412,6 +516,96 @@ func TestGraphQLQueryForwardsSameBody(t *testing.T) {
 	s := h.up.requests()[0]
 	if string(s.Body) != body {
 		t.Errorf("upstream body %q", s.Body)
+	}
+}
+
+// TestGraphQLQueryLogsCfgPerRoot checks that a query tied to several
+// repos logs one config rule number per root.
+func TestGraphQLQueryLogsCfgPerRoot(t *testing.T) {
+	h := newHarness(t, withRules(rules.Config{HasSection: true, Rules: []rules.Rule{
+		{Match: "o/x", Permission: rules.PermWrite},
+		{Match: "o/*", Permission: rules.PermRead},
+	}}))
+	two := `{"query":"{ a: repository(owner: \"o\", name: \"r\") { name } b: repository(owner: \"o\", name: \"s\") { name } }"}`
+	if code, body := h.send("POST", gqlURL, "application/json", two); code != 200 {
+		t.Fatalf("got %d %q", code, body)
+	}
+	other := `{"query":"{ a: repository(owner: \"o\", name: \"r\") { name } b: repository(owner: \"p\", name: \"s\") { name } }"}`
+	code, body := h.send("POST", gqlURL, "application/json", other)
+	if code != 403 || body != "stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches p/s\n" {
+		t.Errorf("other repo: got %d %q", code, body)
+	}
+	h.wantLog(
+		"ghproxy: allow POST api.github.com /graphql rule=graphql-query cfg=2,2",
+		"ghproxy: deny POST api.github.com /graphql rule=graphql-query cfg=none",
+	)
+}
+
+// TestGraphQLQueryLogsDefaultPerRoot checks that a root the default
+// grant covers logs default in place of a rule number.
+func TestGraphQLQueryLogsDefaultPerRoot(t *testing.T) {
+	h := newHarness(t, withRules(rules.Config{HasSection: true,
+		Rules:    []rules.Rule{{Match: "x/*", Permission: rules.PermRead}, {Match: "o/*", Permission: rules.PermRead}},
+		Defaults: []rules.DefaultGrant{{Repo: "me/app", Permission: rules.PermWrite, Remote: "origin"}},
+	}))
+	one := `{"query":"{ repository(owner: \"me\", name: \"app\") { name } }"}`
+	if code, body := h.send("POST", gqlURL, "application/json", one); code != 200 {
+		t.Fatalf("default: got %d %q", code, body)
+	}
+	mixed := `{"query":"{ a: repository(owner: \"o\", name: \"r\") { name } b: repository(owner: \"me\", name: \"app\") { name } }"}`
+	if code, body := h.send("POST", gqlURL, "application/json", mixed); code != 200 {
+		t.Fatalf("mixed: got %d %q", code, body)
+	}
+	other := `{"query":"{ a: repository(owner: \"me\", name: \"app\") { name } b: repository(owner: \"me\", name: \"other\") { name } }"}`
+	code, body := h.send("POST", gqlURL, "application/json", other)
+	if code != 403 || body != "stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches me/other\n" {
+		t.Errorf("other repo: got %d %q", code, body)
+	}
+	h.wantLog(
+		"ghproxy: allow POST api.github.com /graphql rule=graphql-query cfg=default",
+		"ghproxy: allow POST api.github.com /graphql rule=graphql-query cfg=2,default",
+		"ghproxy: deny POST api.github.com /graphql rule=graphql-query cfg=none",
+	)
+}
+
+// TestGraphQLProjectDenyIsJSON checks that a query denied for a project
+// field gets a JSON 403 with a message gh ignores, and that any other
+// deny stays plain text.
+func TestGraphQLProjectDenyIsJSON(t *testing.T) {
+	h := newHarness(t, withRules(rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "o/*", Permission: rules.PermRead}}}))
+	post := func(query string) (*http.Response, string) {
+		b, _ := json.Marshal(map[string]string{"query": query})
+		req, _ := http.NewRequest("POST", gqlURL, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := h.client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp, string(body)
+	}
+	for _, field := range []string{"projectItems", "projectCards"} {
+		resp, body := post(`{ repository(owner: "o", name: "r") { issue(number: 1) { ` + field + `(first: 1) { totalCount } } } }`)
+		if resp.StatusCode != 403 || resp.Header.Get("Content-Type") != "application/json" {
+			t.Fatalf("%s: got %d %q", field, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+		var m struct{ Message string }
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			t.Fatalf("%s: body %q: %v", field, body, err)
+		}
+		want := "stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Issue." + field + " is not allowed, Resource not accessible by proxy rules"
+		if m.Message != want {
+			t.Errorf("%s: message %q, want %q", field, m.Message, want)
+		}
+	}
+	resp, body := post(`{ repository(owner: "o", name: "r") { forks { totalCount } } }`)
+	if resp.StatusCode != 403 || resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" ||
+		body != "stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Repository.forks is not allowed\n" {
+		t.Errorf("other deny: got %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	if n := len(h.up.requests()); n != 0 {
+		t.Errorf("upstream saw %d requests", n)
 	}
 }
 

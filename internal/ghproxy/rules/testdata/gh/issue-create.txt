@@ -1,0 +1,25 @@
+# command: gh issue create --title t --body b
+
+# gh v2.103.3 api/queries_repo.go IssueRepoInfo
+# variables: {"name":"r","owner":"o"}
+query IssueRepositoryInfo($owner: String!, $name: String!) {
+		repository(owner: $owner, name: $name) {
+			id
+			databaseId
+			name
+			owner { login }
+			hasIssuesEnabled
+			viewerPermission
+		}
+	}
+
+# gh v2.103.3 api/queries_issue.go IssueCreate
+# variables: {"input":{"body":"b","repositoryId":"R_1","title":"t"}}
+mutation IssueCreate($input: CreateIssueInput!) {
+		createIssue(input: $input) {
+			issue {
+				id
+				url
+			}
+		}
+	}

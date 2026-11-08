@@ -1,0 +1,23 @@
+# command: gh pr create --head feature --title t --body b
+
+# gh v2.103.3 pkg/cmd/pr/shared/finder.go findForRefs
+# variables: {"headRefName":"feature","owner":"o","repo":"r","states":["OPEN"]}
+query PullRequestForBranch($owner: String!, $repo: String!, $headRefName: String!, $states: [PullRequestState!]) {
+		repository(owner: $owner, name: $repo) {
+			pullRequests(headRefName: $headRefName, states: $states, first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {
+				nodes {url,id,number,state,baseRefName,headRefName,isCrossRepository,headRepositoryOwner{id,login,...on User{name}}}
+			}
+			defaultBranchRef { name }
+		}
+	}
+
+# gh v2.103.3 api/queries_pr.go CreatePullRequest
+# variables: {"input":{"baseRefName":"main","body":"b","draft":false,"headRefName":"feature","maintainerCanModify":true,"repositoryId":"R_1","title":"t"}}
+mutation PullRequestCreate($input: CreatePullRequestInput!) {
+			createPullRequest(input: $input) {
+				pullRequest {
+					id
+					url
+				}
+			}
+	}
