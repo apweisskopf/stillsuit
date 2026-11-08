@@ -11,8 +11,8 @@ import (
 const (
 	maxGraphQLDepth  = 25
 	maxGraphQLFields = 10000
-	// maxNodeIDs is the most node ids a document may hold, in node and
-	// nodes roots together.
+	// maxNodeIDs is the most node ids a document may hold, in node,
+	// nodes and isRequired ids together.
 	maxNodeIDs = 100
 )
 
@@ -32,10 +32,14 @@ type expansion struct {
 
 // rootRef is what a root field of a query is tied to: one repo, "" for
 // a repo-less root, or the node ids of a node or nodes root. The repo of
-// a node comes from the node lookup.
+// a node comes from the node lookup. A pull request id in an argument
+// below the root, like isRequired(pullRequestId:), is a rootRef of its
+// own with pullRequest set.
 type rootRef struct {
 	repo string
 	ids  []string
+	// pullRequest means the ids must be pull requests.
+	pullRequest bool
 }
 
 // add merges o into e. It returns why not when the fields get too many.
@@ -64,36 +68,47 @@ type gqlCheck struct {
 	// early stop only. A memoized fragment is not walked again, so it
 	// can undercount. checkQuery counts every occurrence.
 	nodeIDs int
+	// rule is the rule of a denial, set when the search text of a search
+	// root fails or a project field is selected. The walk stops at the
+	// first denial, so it is that one.
+	rule string
 }
 
+// ruleProject is the rule of a query denied for projectItems or
+// projectCards. gh sends them in a query of its own and fails the whole
+// command on a plain text 403. It ignores an error whose text holds
+// "Resource not accessible by", so the proxy answers these with JSON.
+const ruleProject = "graphql-project"
+
 // checkQuery checks every query of doc against the root fields and the
-// field allowlist in tbl. It returns the root fields in document order
-// or why the document is denied.
-func checkQuery(doc *ast.QueryDocument, rawVars json.RawMessage, tbl table) ([]rootRef, string) {
+// field allowlist in tbl. It returns the root fields in document order,
+// or the rule and why the document is denied. The rule is search for a
+// search text that fails, ruleProject for a project field, else graphql.
+func checkQuery(doc *ast.QueryDocument, rawVars json.RawMessage, tbl table) ([]rootRef, string, string) {
 	c, why := newGQLCheck(doc, rawVars, tbl)
 	if why != "" {
-		return nil, why
+		return nil, "graphql", why
 	}
 	var all expansion
 	for _, op := range doc.Operations {
 		if len(op.Directives) > 0 {
-			return nil, "directives are not allowed on an operation"
+			return nil, "graphql", "directives are not allowed on an operation"
 		}
 		for _, v := range op.VariableDefinitions {
 			if len(v.Directives) > 0 {
-				return nil, "directives are not allowed on a variable definition"
+				return nil, "graphql", "directives are not allowed on a variable definition"
 			}
 		}
 		e, why := c.walk(op.SelectionSet, queryRoot, "", queryRoot.typ)
-		if why == "" {
-			why = all.add(e)
-		}
 		if why != "" {
-			return nil, why
+			return nil, c.denyRule(), why
+		}
+		if why := all.add(e); why != "" {
+			return nil, "graphql", why
 		}
 	}
 	if all.depth > maxGraphQLDepth {
-		return nil, "fields nest deeper than " + strconv.Itoa(maxGraphQLDepth)
+		return nil, "graphql", "fields nest deeper than " + strconv.Itoa(maxGraphQLDepth)
 	}
 	// Count every occurrence, also of a fragment spread more than once.
 	n := 0
@@ -101,9 +116,17 @@ func checkQuery(doc *ast.QueryDocument, rawVars json.RawMessage, tbl table) ([]r
 		n += len(r.ids)
 	}
 	if n > maxNodeIDs {
-		return nil, "more than " + strconv.Itoa(maxNodeIDs) + " node ids"
+		return nil, "graphql", "more than " + strconv.Itoa(maxNodeIDs) + " node ids"
 	}
-	return all.roots, ""
+	return all.roots, "", ""
+}
+
+// denyRule is the rule of the denial the walk stopped at.
+func (c *gqlCheck) denyRule() string {
+	if c.rule != "" {
+		return c.rule
+	}
+	return "graphql"
 }
 
 // checkPayload checks the selection of a mutation root field against
@@ -116,6 +139,10 @@ func checkPayload(doc *ast.QueryDocument, f *ast.Field, tbl table) string {
 	e, why := c.below(f, payloadType(f.Name), "Mutation")
 	if why != "" {
 		return why
+	}
+	// A mutation looks up only its input id.
+	if len(e.roots) > 0 {
+		return "node id arguments are not allowed in a mutation result"
 	}
 	if e.depth > maxGraphQLDepth {
 		return "fields nest deeper than " + strconv.Itoa(maxGraphQLDepth)
@@ -329,6 +356,8 @@ func (c *gqlCheck) root(f *ast.Field) (expansion, string) {
 		ids, why = c.nodeArgs(f, "id", false)
 	case "nodes":
 		ids, why = c.nodeArgs(f, "ids", true)
+	case "search":
+		repo, why = c.searchArgs(f)
 	case "viewer":
 		if len(f.Arguments) > 0 {
 			why = "viewer takes no arguments"
@@ -341,7 +370,6 @@ func (c *gqlCheck) root(f *ast.Field) (expansion, string) {
 		}
 		return expansion{fields: 1, depth: 1, roots: []rootRef{{}}}, ""
 	default:
-		// search needs a search check. It is not allowed yet.
 		return expansion{}, "root field " + sanitize(f.Name) + " is not allowed"
 	}
 	if why != "" {
@@ -351,7 +379,8 @@ func (c *gqlCheck) root(f *ast.Field) (expansion, string) {
 	if why != "" {
 		return expansion{}, why
 	}
-	e.roots = []rootRef{{repo: repo, ids: ids}}
+	// The root comes first, then the node id arguments below it.
+	e.roots = append([]rootRef{{repo: repo, ids: ids}}, e.roots...)
 	return e, ""
 }
 
@@ -442,6 +471,39 @@ func (c *gqlCheck) repoArgs(f *ast.Field) (string, string) {
 	return owner + "/" + name, ""
 }
 
+// searchArgs reads the arguments of a search root field and returns the
+// one repo its search text names. query is a string literal or a variable
+// that holds a string. type, first, last and after are not checked, the
+// repo: in the text limits every type of search.
+func (c *gqlCheck) searchArgs(f *ast.Field) (string, string) {
+	seen := map[string]bool{}
+	var text string
+	var gotText bool
+	for _, a := range f.Arguments {
+		if seen[a.Name] || !searchRootArgs[a.Name] {
+			return "", "search takes query, type, first, last and after only, each once"
+		}
+		seen[a.Name] = true
+		if a.Name == "query" {
+			if text, gotText = c.stringArg(a.Value); !gotText {
+				return "", "search query must be a string literal or a string variable"
+			}
+		}
+	}
+	if !gotText {
+		return "", "search needs a query"
+	}
+	repo, why := searchRepo(text)
+	if why != "" {
+		c.rule = "search"
+		return "", why
+	}
+	return repo, ""
+}
+
+// searchRootArgs are the arguments a search root field may take.
+var searchRootArgs = map[string]bool{"query": true, "type": true, "first": true, "last": true, "after": true}
+
 // stringArg returns the string a literal or a variable holds.
 func (c *gqlCheck) stringArg(v *ast.Value) (string, bool) {
 	if v == nil {
@@ -482,14 +544,48 @@ func (c *gqlCheck) field(f *ast.Field, at *place, path, typ string) (expansion, 
 		return expansion{fields: 1, depth: 1}, ""
 	}
 	if !at.fields[f.Name] {
+		if f.Name == "projectItems" || f.Name == "projectCards" {
+			c.rule = ruleProject
+		}
 		return expansion{}, "field " + sanitize(typ) + "." + sanitize(f.Name) + " is not allowed"
 	}
+	var refs []rootRef
 	for _, a := range f.Arguments {
 		if !at.args[f.Name][a.Name] {
 			return expansion{}, "argument " + sanitize(a.Name) + " of " + sanitize(typ) + "." + sanitize(f.Name) + " is not allowed"
 		}
+		if pullRequestIDArgs[f.Name+":"+a.Name] {
+			id, why := c.pullRequestID(a, typ+"."+f.Name)
+			if why != "" {
+				return expansion{}, why
+			}
+			refs = append(refs, rootRef{ids: []string{id}, pullRequest: true})
+		}
 	}
-	return c.below(f, path+"."+f.Name, typ)
+	e, why := c.below(f, path+"."+f.Name, typ)
+	if why != "" {
+		return expansion{}, why
+	}
+	e.roots = append(e.roots, refs...)
+	return e, ""
+}
+
+// pullRequestID reads an argument that names a pull request by node id.
+// The id is a string literal or a variable that holds a string. It counts
+// against the node id limit of the document, like a node root id.
+func (c *gqlCheck) pullRequestID(a *ast.Argument, field string) (string, string) {
+	id, ok := c.stringArg(a.Value)
+	if !ok {
+		return "", "argument " + sanitize(a.Name) + " of " + sanitize(field) + " must be a string literal or a string variable"
+	}
+	if !validNodeID(id) {
+		return "", "argument " + sanitize(a.Name) + " of " + sanitize(field) + " holds a bad node id"
+	}
+	c.nodeIDs++
+	if c.nodeIDs > maxNodeIDs {
+		return "", "more than " + strconv.Itoa(maxNodeIDs) + " node ids"
+	}
+	return id, ""
 }
 
 // below counts an allowed field and walks its selection at the place
@@ -508,7 +604,7 @@ func (c *gqlCheck) below(f *ast.Field, next, typ string) (expansion, string) {
 		return expansion{}, why
 	}
 	e.depth += sub.depth
-	if why := e.add(expansion{fields: sub.fields}); why != "" {
+	if why := e.add(expansion{fields: sub.fields, roots: sub.roots}); why != "" {
 		return expansion{}, why
 	}
 	return e, ""
@@ -530,7 +626,7 @@ func decideRoots(req Request, cfg Config, t target) Decision {
 		if len(r.ids) > 0 {
 			repos, nodes = repos[:0], nodes[:0]
 			for _, id := range r.ids {
-				repo, why := resolveNode(req.Nodes, id)
+				repo, why := resolveNode(req.Nodes, id, r.pullRequest)
 				if why != "" {
 					return denyRepoUnknown(t.what, why)
 				}
@@ -558,15 +654,16 @@ func decideRoots(req Request, cfg Config, t target) Decision {
 }
 
 // resolveNode checks the lookup result for id. It returns the repo, or
-// why the node cannot be tied to one.
-func resolveNode(nodes []*Node, id string) (string, string) {
+// why the node cannot be tied to one. With pullRequest set, the node must
+// be a pull request.
+func resolveNode(nodes []*Node, id string, pullRequest bool) (string, string) {
 	for _, n := range nodes {
 		if n == nil || n.ID != id {
 			continue
 		}
-		switch n.Type {
-		case NodeIssue, NodePullRequest:
-		case "":
+		switch {
+		case n.Type == NodePullRequest, n.Type == NodeIssue && !pullRequest:
+		case n.Type == "":
 			return "", "lookup failed"
 		default:
 			return "", "node is not of the expected type"

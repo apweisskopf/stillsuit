@@ -33,7 +33,7 @@ func (t NodeType) Cacheable() bool {
 }
 
 // Lookup is what the proxy must resolve before a mutation or a query with
-// node roots can be decided.
+// node ids can be decided.
 type Lookup struct {
 	// ID is the node id from variables.input. Empty for a query.
 	ID string
@@ -178,9 +178,11 @@ func classifyGraphQL(req Request) (target, *Decision) {
 		}
 	}
 	if reads {
-		roots, why := checkQuery(doc, fields["variables"], gqlTable)
+		roots, rule, why := checkQuery(doc, fields["variables"], gqlTable)
 		if why != "" {
-			return fail(why)
+			d := denyNoRule(rule, w, why)
+			d.Project = rule == ruleProject
+			return target{}, &d
 		}
 		return target{rule: "graphql-query", need: PermRead, what: w, roots: roots}, nil
 	}

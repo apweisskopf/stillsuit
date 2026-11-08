@@ -1,0 +1,30 @@
+# command: gh pr create, gh repo fork and others read the base repo
+
+# gh v2.103.3 api/queries_repo.go GitHubRepo
+# variables: {"name":"r","owner":"o"}
+fragment repo on Repository {
+		id
+		databaseId
+		name
+		owner { login }
+		sshUrl
+		hasIssuesEnabled
+		description
+		hasWikiEnabled
+		viewerPermission
+		defaultBranchRef {
+			name
+		}
+	}
+
+	query RepositoryInfo($owner: String!, $name: String!) {
+		repository(owner: $owner, name: $name) {
+			...repo
+			parent {
+				...repo
+			}
+			mergeCommitAllowed
+			rebaseMergeAllowed
+			squashMergeAllowed
+		}
+	}

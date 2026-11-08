@@ -288,3 +288,77 @@ func TestRESTSearch(t *testing.T) {
 		t.Errorf("query in text: %q", d.Reason)
 	}
 }
+
+// TestGraphQLSearch checks the search root field of a GraphQL query: the
+// search text goes through searchRepo, and the repo through the rules.
+func TestGraphQLSearch(t *testing.T) {
+	cfgOR := Config{HasSection: true, Rules: []Rule{{Match: "o/r", Permission: PermRead}}}
+	search := func(args string) string {
+		return `{ search(` + args + `) { issueCount nodes { ... on Issue { title } } } }`
+	}
+	textVar := func(q string) map[string]any { return map[string]any{"q": q} }
+	const withVar = `query($q: String!) { search(query: $q, type: ISSUE, first: 10) { issueCount } }`
+	tests := []struct {
+		name  string
+		cfg   Config
+		query string
+		vars  any
+		rule  string
+		want  string
+	}{
+		{"literal", cfgOR, search(`query: "repo:o/r is:open", type: ISSUE, first: 10`), nil, "graphql-query", ""},
+		{"variable", cfgOR, withVar, textVar("( fix crash ) repo:o/r state:open type:pr"), "graphql-query", ""},
+		{"last and after", cfgOR, search(`type: ISSUE, last: 10, after: "c", query: "repo:o/r"`), nil, "graphql-query", ""},
+		{"aliased", cfgOR, `{ a: search(query: "repo:o/r", type: ISSUE, first: 1) { n: issueCount } }`, nil, "graphql-query", ""},
+		{"edges", cfgOR, `{ search(query: "repo:o/r", type: ISSUE, first: 1) { edges { node { ... on PullRequest { title } } } } }`, nil, "graphql-query", ""},
+		{"default grant", Config{Defaults: []DefaultGrant{{Repo: "o/r", Permission: PermRead, Remote: "origin"}}},
+			withVar, textVar("repo:o/r"), "graphql-query", ""},
+
+		// The search text.
+		{"no repo", cfgOR, withVar, textVar("is:open"), "search", "no rule allows POST /graphql: search needs exactly one repo: qualifier"},
+		{"two repos", cfgOR, withVar, textVar("repo:o/r repo:o/s"), "search", "no rule allows POST /graphql: search needs exactly one repo: qualifier"},
+		{"repo in a group", cfgOR, withVar, textVar("(repo:o/r OR repo:o/s)"), "search",
+			"no rule allows POST /graphql: search needs exactly one repo: qualifier"},
+		{"org", cfgOR, withVar, textVar("repo:o/r org:o"), "search", "no rule allows POST /graphql: search text holds org:"},
+		{"or outside a group", cfgOR, withVar, textVar("repo:o/r OR x"), "search", "no rule allows POST /graphql: search text has OR outside a group"},
+		{"second root decides", cfgOR, `{ a: search(query: "repo:o/r", type: ISSUE, first: 1) { issueCount } b: search(query: "x", type: ISSUE, first: 1) { issueCount } }`,
+			nil, "search", "no rule allows POST /graphql: search needs exactly one repo: qualifier"},
+
+		// The arguments.
+		{"no query", cfgOR, search(`type: ISSUE, first: 10`), nil, "graphql", "no rule allows POST /graphql: search needs a query"},
+		{"query twice", cfgOR, search(`query: "repo:o/r", query: "repo:o/s", type: ISSUE`), nil, "graphql",
+			"no rule allows POST /graphql: search takes query, type, first, last and after only, each once"},
+		{"other argument", cfgOR, search(`query: "repo:o/r", type: ISSUE, before: "c"`), nil, "graphql",
+			"no rule allows POST /graphql: search takes query, type, first, last and after only, each once"},
+		{"query number", cfgOR, search(`query: 1, type: ISSUE`), nil, "graphql",
+			"no rule allows POST /graphql: search query must be a string literal or a string variable"},
+		{"query variable missing", cfgOR, withVar, map[string]any{}, "graphql",
+			"no rule allows POST /graphql: search query must be a string literal or a string variable"},
+
+		// The selection.
+		{"repository results", cfgOR, `{ search(query: "repo:o/r", type: REPOSITORY, first: 1) { nodes { ... on Repository { name } } } }`, nil, "graphql",
+			"no rule allows POST /graphql: fragment on Repository is not allowed at search.nodes"},
+		{"repositoryCount", cfgOR, `{ search(query: "repo:o/r", type: REPOSITORY, first: 1) { repositoryCount } }`, nil, "graphql",
+			"no rule allows POST /graphql: field SearchResultItemConnection.repositoryCount is not allowed"},
+
+		// The repo goes through the access rules.
+		{"repo without rule", cfgOR, withVar, textVar("repo:o/other"), "graphql-query", "POST /graphql, no github rule matches o/other"},
+		{"no section", cfgNone, withVar, textVar("repo:o/r"), "graphql-query", "POST /graphql, no github section in the config"},
+		// The search check comes before the config rule.
+		{"bad search no section", cfgNone, withVar, textVar("x"), "search", "no rule allows POST /graphql: search needs exactly one repo: qualifier"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Decide(mutReq(t, tt.query, tt.vars), tt.cfg)
+			if d.Allow != (tt.want == "") || d.Rule != tt.rule || d.Pending != Done {
+				t.Fatalf("got %+v", d)
+			}
+			if tt.want != "" && d.Reason != denyPrefix+tt.want {
+				t.Errorf("reason %q", d.Reason)
+			}
+			if tt.want == "" && d.Repo != "o/r" {
+				t.Errorf("repo %q", d.Repo)
+			}
+		})
+	}
+}

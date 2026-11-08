@@ -1,0 +1,13 @@
+# command: gh pr comment 1 --body b
+
+# gh v2.103.3 pkg/cmd/pr/shared/finder.go findByNumber
+# variables: {"owner":"o","pr_number":1,"repo":"r"}
+query PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {
+		repository(owner: $owner, name: $repo) {
+			pullRequest(number: $pr_number) {id,url,number}
+		}
+	}
+
+# gh v2.103.3 api/queries_comments.go CommentCreate
+# variables: {"input":{"body":"b","subjectId":"PR_1"}}
+mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}

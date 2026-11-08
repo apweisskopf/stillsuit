@@ -1,0 +1,13 @@
+# command: gh pr close 1
+
+# gh v2.103.3 pkg/cmd/pr/shared/finder.go findByNumber
+# variables: {"owner":"o","pr_number":1,"repo":"r"}
+query PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {
+		repository(owner: $owner, name: $repo) {
+			pullRequest(number: $pr_number) {state,number,title,isCrossRepository,headRefName,id}
+		}
+	}
+
+# gh v2.103.3 api/queries_pr.go PullRequestClose
+# variables: {"input":{"pullRequestId":"PR_1"}}
+mutation PullRequestClose($input:ClosePullRequestInput!){closePullRequest(input: $input){pullRequest{id}}}

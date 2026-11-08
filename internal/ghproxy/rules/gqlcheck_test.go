@@ -49,7 +49,7 @@ func checkWith(t *testing.T, tbl table, query string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, why := checkQuery(doc, nil, tbl)
+	_, _, why := checkQuery(doc, nil, tbl)
 	return why
 }
 
@@ -95,9 +95,7 @@ func TestQueryRoots(t *testing.T) {
 		{"repo escaped slash", `{ repository(owner: "o", name: "r\u002Fx") { name } }`, nil, "bad owner or repo name"},
 		{"viewer argument", `{ viewer(x: 1) { login } }`, nil, "viewer takes no arguments"},
 		{"typename selection", `{ __typename { x } }`, nil, "__typename takes no arguments and no selection"},
-
-		// Enabled later with the search check.
-		{"search", `{ search(query: "repo:o/r", type: ISSUE, first: 1) { issueCount } }`, nil, "root field search is not allowed"},
+		{"search", `{ search(query: "repo:o/r", type: ISSUE, first: 1) { issueCount } }`, nil, ""},
 
 		{"organization", `{ organization(login: "o") { name } }`, nil, "root field organization is not allowed"},
 		{"user", `{ user(login: "u") { login } }`, nil, "root field user is not allowed"},
@@ -423,7 +421,7 @@ func TestMutationPayload(t *testing.T) {
 		{"wrong type condition", `mutation($input: X!) { createIssue(input: $input) { issue { ... on PullRequest { url } } } }`, cin, "fragment on PullRequest is not allowed at CreateIssuePayload.issue"},
 		{"other directive", `mutation($input: X!) { createIssue(input: $input) { issue @x { url } } }`, cin, "directive @x is not allowed"},
 		{"payload argument", `mutation($input: X!) { createIssue(input: $input) { issue(x: 1) { url } } }`, cin, "argument x of CreateIssuePayload.issue is not allowed"},
-		{"query field in payload", `mutation($input: X!) { closeIssue(input: $input) { issue { url } } }`, input("issueId", "I_1"), "field CloseIssuePayload.issue is not allowed"},
+		{"query field in payload", `mutation($input: X!) { closeIssue(input: $input) { issue { url } } }`, input("issueId", "I_1"), "field Issue.url is not allowed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

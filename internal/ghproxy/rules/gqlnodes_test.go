@@ -66,7 +66,7 @@ func TestNodeRootChecks(t *testing.T) {
 		{"nodes empty literal", `{ nodes(ids: []) { id } }`, nil, "nodes ids must not be empty"},
 		{"nodes empty variable", `query($ids: [ID!]!) { nodes(ids: $ids) { id } }`, map[string]any{"ids": []string{}}, "nodes ids must not be empty"},
 		{"nodes empty next to viewer", `{ viewer { login } nodes(ids: []) { id } }`, nil, "nodes ids must not be empty"},
-		{"field not in the table", `{ node(id: "I_1") { ... on Issue { body } } }`, nil, "field Issue.body is not allowed"},
+		{"field not in the table", `{ node(id: "I_1") { ... on Issue { timelineItems { totalCount } } } }`, nil, "field Issue.timelineItems is not allowed"},
 		{"other type fragment", `{ node(id: "I_1") { ... on Repository { id } } }`, nil, "fragment on Repository is not allowed at node"},
 	})
 	// These pass the checks and wait for the lookup.
@@ -115,7 +115,7 @@ func TestNodeCountBoundsCost(t *testing.T) {
 	}
 	var why string
 	allocs := testing.AllocsPerRun(5, func() {
-		_, why = checkQuery(doc, vars, gqlTable)
+		_, _, why = checkQuery(doc, vars, gqlTable)
 	})
 	if why != "more than 100 node ids" {
 		t.Fatalf("why %q", why)
@@ -268,4 +268,84 @@ func TestNodeDeniedBeforeLookup(t *testing.T) {
 			t.Errorf("default %s: got %+v", p, d)
 		}
 	}
+}
+
+// isRequiredQuery reads isRequired(pullRequestId: arg) below the root
+// root, like gh pr checks.
+func isRequiredQuery(root, arg string) string {
+	return `query($id: ID) { ` + root + ` { commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { ` +
+		`... on CheckRun { name isRequired(pullRequestId: ` + arg + `) } } } } } } } } }`
+}
+
+// TestIsRequired checks that the pull request id of isRequired is looked
+// up with the node root ids and decided like a node root.
+func TestIsRequired(t *testing.T) {
+	cfg := Config{HasSection: true, Rules: []Rule{{Match: "o/r", Permission: PermRead}}}
+	onNode := `node(id: "PR_1") { ... on PullRequest`
+	q := func(arg string) string { return isRequiredQuery(onNode, arg) + " }" }
+	repoRoot := isRequiredQuery(`repository(owner: "o", name: "r") { pullRequest(number: 1)`, `"PR_2"`) + " }"
+	pr := func(id, repo string) *Node { return &Node{ID: id, Type: NodePullRequest, Repo: repo} }
+	for _, c := range []struct {
+		name  string
+		query string
+		vars  map[string]any
+		ids   []string
+		nodes []*Node
+		// want is the deny text, "" to allow.
+		want string
+	}{
+		{"same id as the root", q("$id"), map[string]any{"id": "PR_1"}, []string{"PR_1"},
+			[]*Node{pr("PR_1", "o/r")}, ""},
+		{"other id in the rule repo", q(`"PR_2"`), nil, []string{"PR_1", "PR_2"},
+			[]*Node{pr("PR_1", "o/r"), pr("PR_2", "o/r")}, ""},
+		{"below a repository root", repoRoot, nil, []string{"PR_2"},
+			[]*Node{pr("PR_2", "o/r")}, ""},
+		{"other repo names the id", q(`"PR_2"`), nil, []string{"PR_1", "PR_2"},
+			[]*Node{pr("PR_1", "o/r"), pr("PR_2", "p/q")},
+			"POST /graphql, no github rule matches the repo of node PR_2"},
+		{"below a repository root, other repo", repoRoot, nil, []string{"PR_2"},
+			[]*Node{pr("PR_2", "p/q")},
+			"POST /graphql, no github rule matches the repo of node PR_2"},
+		{"an issue id", q(`"I_2"`), nil, []string{"PR_1", "I_2"},
+			[]*Node{pr("PR_1", "o/r"), {ID: "I_2", Type: NodeIssue, Repo: "o/r"}},
+			"POST /graphql, could not tie the request to a repo: node is not of the expected type"},
+		{"unresolved id", q(`"PR_2"`), nil, []string{"PR_1", "PR_2"},
+			[]*Node{pr("PR_1", "o/r"), {ID: "PR_2"}},
+			"POST /graphql, could not tie the request to a repo: lookup failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			req := mutReq(t, c.query, c.vars)
+			d := Decide(req, cfg)
+			if d.Pending != NeedLookup || !reflect.DeepEqual(d.Lookup.IDs, c.ids) {
+				t.Fatalf("first call: %+v", d)
+			}
+			req.Nodes = c.nodes
+			d = Decide(req, cfg)
+			if c.want == "" {
+				if !d.Allow {
+					t.Fatalf("denied: %s", d.Reason)
+				}
+				return
+			}
+			if d.Allow || d.Reason != denyPrefix+c.want {
+				t.Fatalf("got %+v", d)
+			}
+		})
+	}
+
+	runGQL(t, cfgRead, []gqlCase{
+		{"pullRequestNumber", isRequiredQuery(onNode, `1`) + " }", nil,
+			"argument pullRequestId of CheckRun.isRequired must be a string literal or a string variable"},
+		{"variable missing", q("$id"), nil,
+			"argument pullRequestId of CheckRun.isRequired must be a string literal or a string variable"},
+		{"variable null", q("$id"), map[string]any{"id": nil},
+			"argument pullRequestId of CheckRun.isRequired must be a string literal or a string variable"},
+		{"bad id", q(`"a b"`), nil, "argument pullRequestId of CheckRun.isRequired holds a bad node id"},
+		{"other argument", `{ node(id: "PR_1") { ... on PullRequest { commits(last: 1) { nodes { commit { statusCheckRollup { ` +
+			`contexts(first: 100) { nodes { ... on CheckRun { isRequired(pullRequestNumber: 1) } } } } } } } } } }`, nil,
+			"argument pullRequestNumber of CheckRun.isRequired is not allowed"},
+		{"counts against the node id limit", `{ nodes(ids: ["` + strings.Join(ids(100), `","`) + `"]) { ... on PullRequest { ` +
+			`commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { ` +
+			`isRequired(pullRequestId: "PR_1") } } } } } } } } } }`, nil, "more than 100 node ids"},
+	})
 }

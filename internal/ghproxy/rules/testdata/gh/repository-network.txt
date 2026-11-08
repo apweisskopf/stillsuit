@@ -1,0 +1,25 @@
+# command: gh resolves the git remotes of the current dir
+
+# gh v2.103.3 api/queries_repo.go RepoNetwork
+fragment repo on Repository {
+		id
+		databaseId
+		name
+		owner { login }
+		viewerPermission
+		defaultBranchRef {
+			name
+		}
+		isPrivate
+	}
+	query RepositoryNetwork {
+		viewer { login }
+
+		repo_000: repository(owner: "o", name: "r") {
+			...repo
+			parent {
+				...repo
+			}
+		}
+
+	}

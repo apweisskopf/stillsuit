@@ -238,6 +238,12 @@ else
 fi
 read_case "gh repo view" gh repo view "$repo"
 read_case "gh issue list" gh issue list -R "$repo"
+read_case "gh search issues --repo" gh search issues --repo "$repo" --limit 5
+read_case "gh search issues --repo with a word" gh search issues --repo "$repo" --limit 5 fix
+
+# Reads that show repos outside the rules, in both modes.
+deny_case "gh repo list" "field User.repositories is not allowed" gh repo list --limit 5
+deny_case "gh api notifications" "could not tie the request to a repo" gh api notifications
 
 # gh api graphql --input must send Content-Type: application/json. The proxy
 # returns 403 otherwise. That is a FAIL of the rule, fix it in internal/ghproxy/rules.

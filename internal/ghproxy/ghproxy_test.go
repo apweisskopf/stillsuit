@@ -568,6 +568,47 @@ func TestGraphQLQueryLogsDefaultPerRoot(t *testing.T) {
 	)
 }
 
+// TestGraphQLProjectDenyIsJSON checks that a query denied for a project
+// field gets a JSON 403 with a message gh ignores, and that any other
+// deny stays plain text.
+func TestGraphQLProjectDenyIsJSON(t *testing.T) {
+	h := newHarness(t, withRules(rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "o/*", Permission: rules.PermRead}}}))
+	post := func(query string) (*http.Response, string) {
+		b, _ := json.Marshal(map[string]string{"query": query})
+		req, _ := http.NewRequest("POST", gqlURL, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := h.client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp, string(body)
+	}
+	for _, field := range []string{"projectItems", "projectCards"} {
+		resp, body := post(`{ repository(owner: "o", name: "r") { issue(number: 1) { ` + field + `(first: 1) { totalCount } } } }`)
+		if resp.StatusCode != 403 || resp.Header.Get("Content-Type") != "application/json" {
+			t.Fatalf("%s: got %d %q", field, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+		var m struct{ Message string }
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			t.Fatalf("%s: body %q: %v", field, body, err)
+		}
+		want := "stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Issue." + field + " is not allowed, Resource not accessible by proxy rules"
+		if m.Message != want {
+			t.Errorf("%s: message %q, want %q", field, m.Message, want)
+		}
+	}
+	resp, body := post(`{ repository(owner: "o", name: "r") { forks { totalCount } } }`)
+	if resp.StatusCode != 403 || resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" ||
+		body != "stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Repository.forks is not allowed\n" {
+		t.Errorf("other deny: got %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	if n := len(h.up.requests()); n != 0 {
+		t.Errorf("upstream saw %d requests", n)
+	}
+}
+
 func TestGraphQLContentTypeDenied(t *testing.T) {
 	h := newHarness(t, nil)
 	body := `{"query":"{ viewer { login } } #&query=mutation%7BaddStar%7D&x="}`

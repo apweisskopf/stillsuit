@@ -1,0 +1,10 @@
+# command: gh repo view
+
+# gh v2.103.3 api/queries_repo.go FetchRepository
+# variables: {"name":"r","owner":"o"}
+query RepositoryInfo($owner: String!, $name: String!) {
+		repository(owner: $owner, name: $name) {name,owner{id,login},description}
+	}
+
+# gh v2.103.3 pkg/cmd/repo/view/http.go RepositoryReadme
+GET /repos/o/r/readme

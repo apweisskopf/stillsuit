@@ -4,8 +4,8 @@
 // Decide applies the request tables of the GitHub proxy and the access
 // rules from the config. Some requests need a second call:
 //   - a GraphQL mutation needs the repo behind a node id
-//   - a GraphQL query with node or nodes roots needs the repos behind
-//     its node ids
+//   - a GraphQL query with node ids (node, nodes, isRequired) needs the
+//     repos behind them
 //   - a git push needs its ref commands
 //
 // Decide says so in Decision.Pending. The caller gets the missing piece,
@@ -108,7 +108,7 @@ type Request struct {
 	// Set it only after Decide returned NeedLookup.
 	Node *Node
 	// Nodes is the result of the lookup that a GraphQL query with node
-	// roots needs, one entry per id of Lookup.IDs. Set it only after
+	// ids needs, one entry per id of Lookup.IDs. Set it only after
 	// Decide returned NeedLookup.
 	Nodes []*Node
 	// Push holds the ref commands of a git push. Set it only after
@@ -138,6 +138,10 @@ type Decision struct {
 	Rule string
 	// Reason is the 403 body on deny. It is empty on allow.
 	Reason string
+	// Project is true when a GraphQL query is denied because it selects
+	// projectItems or projectCards. The proxy then sends Reason as a JSON
+	// message that gh ignores, see ruleProject.
+	Project bool
 	// Repo is "owner/repo" when the request is tied to a repo.
 	Repo string
 	// Cfg is the number of the matching config rule, counted from 1.
@@ -228,7 +232,7 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 		t.repo, t.node = repo, t.mut.id
 	}
 
-	// 4 for a GraphQL query with node roots, then 5 and 6 for each root
+	// 4 for a GraphQL query with node ids, then 5 and 6 for each root
 	if len(t.roots) > 0 {
 		if ids := t.nodeIDs(); len(ids) > 0 {
 			// Same text as a repo-less read with nothing to match.

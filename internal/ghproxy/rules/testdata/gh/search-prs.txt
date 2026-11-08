@@ -1,0 +1,7 @@
+# command: gh search prs --repo o/r crash
+
+# gh v2.103.3 internal/featuredetection/feature_detection.go detector.SearchFeatures
+query SearchType_enumValues{SearchType: __type(name: "SearchType"){enumValues(includeDeprecated: true){name}}}
+
+# gh v2.103.3 pkg/search/searcher.go searcher.search
+GET /search/issues?advanced_search=true&page=1&per_page=30&q=%28+crash+%29+repo%3Ao%2Fr+type%3Apr

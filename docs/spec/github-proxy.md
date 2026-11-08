@@ -97,7 +97,7 @@ When the current dir is a git repo with remotes on `github.com`, those repos get
 | REST search | the one `repo:` qualifier in the search text, see [Search](#search) |
 | REST path in the repo-less read list below | none, see below |
 | any other REST path, for example `/repositories/{id}/...`, `/orgs/{o}/repos` or `/notifications` | not possible, denied with rule `repo-unknown` |
-| GraphQL query | each root field, see [GraphQL queries](#graphql-queries) |
+| GraphQL query | each root field and each `isRequired(pullRequestId)`, see [GraphQL queries](#graphql-queries) |
 | GraphQL mutation | the node id in the input, resolved by the proxy, see [GraphQL mutations](#graphql-mutations) |
 
 A session reads only the repos its rules match, plus the repos the [default grant](#default-grant) covers. This holds for git, REST and GraphQL alike. A public repo needs a rule or the default grant, like a private one. A read that would show repo data without naming the repo is denied.
@@ -231,7 +231,7 @@ Every allow below also needs a matching [access rule](#access-rules), or the [de
 | `api.github.com` | any other write, for example pull request, issue or comment routes | deny | `rest-write` |
 | `api.github.com` | the requests in [Never allowed](#never-allowed) | deny | `never` |
 | `api.github.com` | `POST /graphql` where every operation is a `query` that passes [GraphQL queries](#graphql-queries) | read | `graphql-query` |
-| `api.github.com` | `POST /graphql` with a `query` that does not pass [GraphQL queries](#graphql-queries) | deny, `no rule allows` form | `graphql`, `search` for the search text |
+| `api.github.com` | `POST /graphql` with a `query` that does not pass [GraphQL queries](#graphql-queries) | deny, `no rule allows` form | `graphql`, `search` for the search text, `graphql-project` for a project field |
 | `api.github.com` | `POST /graphql` with an allowed mutation | write, see [GraphQL mutations](#graphql-mutations) | `graphql-mutation` |
 | `api.github.com` | `POST /graphql` with any other mutation, a `subscription`, or a document that does not parse | deny, `no rule allows` form | `graphql` |
 | `api.github.com` | `GET /graphql`, or any path variant of it | deny | `graphql` |
@@ -293,9 +293,11 @@ Root fields:
 - Aliases are fine. Several roots in one document are fine, also for different repos. Each repo needs a rule with `read`, or the default grant. The first repo that fails decides the denial.
 - Arguments that name a repo or a node are string literals or variables that hold strings. The `ids` argument of `nodes` is a list of strings, as a literal or in a variable. An empty list denies the document, it has no repo to tie. Owner and repo names follow the [name rules](#path-rules).
 - `repository` takes only `owner` and `name`, each once. Any other argument is denied, also `followRenames`.
+- `search` takes only `query`, `type`, `first`, `last` and `after`, each once. `query` is required and is a string literal or a variable that holds a string. Any other argument is denied.
 - `repository` follows renames. An old name that a rule matches can return the renamed repo, even when no rule matches its new name. This is an accepted risk, see [overview.md](overview.md). The REST rule is stricter, see [How a request is tied to a repo](#how-a-request-is-tied-to-a-repo).
+- `isRequired(pullRequestId)` on a status check (`gh pr checks`) names a pull request by node id. The id is a string literal or a variable that holds a string. It is looked up and decided like a node root id, in the same batched call: the node must be a PullRequest, and its repo must match a rule with `read`, or the default grant. A document is tied to every such repo too. `pullRequestNumber` is not allowed.
 - `node` and `nodes` take Issue and PullRequest ids only. An id that cannot be resolved, or a node of another type, denies the document with rule `repo-unknown`. So `gh discussion` commands that read a comment through `node` with a DiscussionComment id fail.
-- A document holds at most 100 node ids. Literal ids and ids in variables count, and so does every occurrence: a repeated id, or a fragment spread twice, counts each time. The lookup works as for [mutations](#graphql-mutations), with the same cache, but it is one upstream call per document:
+- A document holds at most 100 node ids, in `node`, `nodes` and `isRequired` together. Literal ids and ids in variables count, and so does every occurrence: a repeated id, or a fragment spread twice, counts each time. The lookup works as for [mutations](#graphql-mutations), with the same cache, but it is one upstream call per document:
   - PullRequest ids come from the cache when they are in it
   - all other ids go upstream together in one fixed `nodes(ids)` query
   - the call has the timeouts of a forwarded request, see [Timeouts](#timeouts)
@@ -309,7 +311,7 @@ Field allowlist:
 - A hand-written table lists the allowed fields at each place in a query that `gh` reads, and the type each field returns. It is tested against queries captured from `gh`.
 - A place is the path of fields from the root. The allowed fields depend on the place, not only on the type. For example, an Issue under `closingIssuesReferences` is not an Issue under `repository.issue`, and can allow fewer fields.
 - A field that is not in the table for its place is denied. So is a place that is not in the table. A new field or place is added by hand.
-- Each field takes only the arguments the table lists for it at its place. A field with no list takes none. Any other argument denies the document, also under an alias or with a variable. The values are not checked, apart from the root rules above. No field below the root may take an argument that picks a repo or a node, for example `name` on `User.repository`.
+- Each field takes only the arguments the table lists for it at its place. A field with no list takes none. Any other argument denies the document, also under an alias or with a variable. The values are not checked, apart from the root rules above. No field below the root may take an argument that picks a repo or a node, for example `name` on `User.repository`. The one exception is `isRequired(pullRequestId)`, see above.
 - Fragments and inline fragments are allowed. Their type condition must be a type the table knows for that place.
 - Only the directives `@include` and `@skip` are allowed, on fields, fragment spreads and inline fragments. They can only leave fields out. A directive on an operation, a fragment definition or a variable definition denies the document.
 - A fragment is checked again at every place it is used. Passing at one place says nothing about another.
@@ -323,6 +325,7 @@ Field allowlist:
   - `owner { repositories }`, `author { repositories }` and other repo lists on users and organizations
   - `forks`
   - `associatedPullRequests` on a commit
+  - `projectItems` and `projectCards`. A project belongs to an owner, not a repo, so project titles and field values could come from outside the rules. `gh issue view`, `gh pr view` and `gh pr edit` read projects in a query of their own, and that query is denied, with a body that `gh` ignores, so that `gh` shows the item without projects, see [Deny messages](#deny-messages).
 - Linked issues and pull requests can be in other repos. Examples are `parent`, `subIssues`, `blockedBy`, `blocking`, `closingIssuesReferences`, `closedByPullRequestsReferences` and the `source` of a timeline cross-reference. Below them the table allows only:
   - `id`, `number`, `title`, `state`, `url` and `__typename`
   - `repository` with `id`, `name`, `nameWithOwner` and `owner { id login }`
@@ -420,10 +423,10 @@ The lookup goes upstream like a forwarded request, through the same transport an
 
 | Mutation | Id field in `input` | Node type | Used by |
 | --- | --- | --- | --- |
-| `createPullRequest` | `repositoryId` | Repository | `gh pr create` (title, body, base, head, draft) |
-| `updatePullRequest` | `pullRequestId` | PullRequest | `gh pr edit` with title, body, base or milestone |
-| `closePullRequest` | `pullRequestId` | PullRequest | `gh pr close` |
-| `reopenPullRequest` | `pullRequestId` | PullRequest | `gh pr reopen` |
+| `createPullRequest` | `repositoryId` | Repository | `gh pr create` (title, body, base, head, draft, maintainer can modify) |
+| `updatePullRequest` | `pullRequestId` | PullRequest | `gh pr edit` with title, body, base or milestone, `gh pr create` to set labels, milestone, projects or assignees, `gh issue edit` on a PR number |
+| `closePullRequest` | `pullRequestId` | PullRequest | `gh pr close`, `gh issue close` on a PR number |
+| `reopenPullRequest` | `pullRequestId` | PullRequest | `gh pr reopen`, `gh issue reopen` on a PR number |
 | `convertPullRequestToDraft` | `pullRequestId` | PullRequest | `gh pr ready --undo` |
 | `markPullRequestReadyForReview` | `pullRequestId` | PullRequest | `gh pr ready` |
 | `createIssue` | `repositoryId` | Repository | `gh issue create` with title and body |
@@ -431,13 +434,13 @@ The lookup goes upstream like a forwarded request, through the same transport an
 | `closeIssue` | `issueId` | Issue | `gh issue close` |
 | `reopenIssue` | `issueId` | Issue | `gh issue reopen` |
 | `addComment` | `subjectId` | Issue or PullRequest | `gh pr comment`, `gh issue comment` |
-| `updateIssueComment` | `id` | IssueComment | `gh pr comment --edit-last` |
+| `updateIssueComment` | `id` | IssueComment | `gh pr comment --edit-last`, `gh issue comment --edit-last` |
 
-The list is the minimum for creating and editing PRs, issues and comments. The "Used by" column is from knowledge of the `gh` docs and was not checked against `gh` source. Verify it with the real `gh` when the tests are written. Flags that add labels, reviewers, assignees or projects (`--label`, `--reviewer`, `--assignee`, `--project`, `--add-label`, `--remove-label`, `--add-reviewer`) use mutations that are not listed. Those calls fail, and for `gh pr create` the PR may already exist when the second call is denied. Everything else stays denied, for example merge, auto merge, reviews, the label, assignee and project mutations, and every `delete*` mutation.
+The list is the minimum for creating and editing PRs, issues and comments. The "Used by" column was checked against the `gh` v2.103.3 source. Flags that add labels, reviewers, assignees or projects (`--label`, `--reviewer`, `--assignee`, `--project`, `--add-label`, `--remove-label`, `--add-reviewer`) use mutations that are not listed. Those calls fail, and for `gh pr create` the PR may already exist when the second call is denied. Everything else stays denied, for example merge, auto merge, reviews, the label, assignee and project mutations, and every `delete*` mutation.
 
 ## Deny messages
 
-A denied request gets status 403, `text/plain`, and a body that says which rule or missing permission caused the denial. The upstream is not contacted. The one exception is the node lookup for a GraphQL mutation or a `node` or `nodes` root of a query, see [GraphQL mutations](#graphql-mutations). It is the only upstream call made before a deny. The formats:
+A denied request gets status 403, `text/plain`, and a body that says which rule or missing permission caused the denial. The upstream is not contacted. The one exception is the node lookup for a GraphQL mutation or the node ids of a query (`node`, `nodes`, `isRequired`), see [GraphQL mutations](#graphql-mutations). It is the only upstream call made before a deny. The formats:
 
 ```
 stillsuit: denied by GitHub proxy: POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read
@@ -460,14 +463,21 @@ stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request 
 - The last form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
 - The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule or the default grant matched with too little. `no github rule matches` and `no github section` mean that neither a rule nor the default grant covers the repo.
 - A GraphQL query names the repo of the root that failed.
-- A repo found by the node lookup, for a mutation or a `node` or `nodes` root, is not named. The text names the node id instead: `POST /graphql, no github rule matches the repo of node <id>`. Otherwise any node id would tell the client the name of a private repo the token can see. The repo is in the `lookup` line of the session log, which the container cannot read.
+- A repo found by the node lookup, for a mutation or a node id of a query, is not named. The text names the node id instead: `POST /graphql, no github rule matches the repo of node <id>`. Otherwise any node id would tell the client the name of a private repo the token can see. The repo is in the `lookup` line of the session log, which the container cannot read.
 - A request with no repo, such as `GET /user`, leaves the repo out: `GET /user, no github section in the config` or `GET /user, no github rule matches`.
 - All denial bodies start with `stillsuit: denied by GitHub proxy`.
+- One deny has another format: a GraphQL query denied because it selects `projectItems` or `projectCards`. It answers 403 with `Content-Type: application/json` and a body like this one, with the usual deny text and `, Resource not accessible by proxy rules` at the end:
+
+  ```
+  {"message":"stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Issue.projectItems is not allowed, Resource not accessible by proxy rules"}
+  ```
+
+  `gh issue view`, `gh pr view` and `gh pr edit` send that query on its own. `gh` fails the whole command on a plain text 403, but ignores a project error whose text contains `Resource not accessible by`. So the issue or pull request shows without project info. The project data stays denied. This relies on that `gh` string match, the pinned fixture version catches a change on a bump. The rule name in the log is `graphql-project`.
 - Decision order, for table tests:
   1. request checks (host, path, headers, a body on a REST read)
   2. `never` (`is never allowed`)
   3. the table lookup (`no rule allows`)
-  4. for a GraphQL mutation, or a query with a `node` or `nodes` root, the node lookup. When no rule at all grants `write` and no default grant gives `write`, the mutation is denied here before any lookup, with `no rule grants write`. When no rule exists at all and no default grant gives `read` or `write`, the query is denied here before any lookup, with the text of step 5.
+  4. for a GraphQL mutation, or a query with node ids, the node lookup. When no rule at all grants `write` and no default grant gives `write`, the mutation is denied here before any lookup, with `no rule grants write`. When no rule exists at all and no default grant gives `read` or `write`, the query is denied here before any lookup, with the text of step 5.
   5. the config rule, then the default grant (`no github rule matches`, `no github section`)
   6. the permission (`needs permission`)
   7. body checks of a push (`is never allowed: <reason>`), because the body is read last

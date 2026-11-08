@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -87,6 +88,20 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 		w.WriteHeader(http.StatusForbidden)
 		io.WriteString(w, reason+"\n")
 	}
+	// denyProject answers a query denied for a project field. gh fails
+	// the whole command on a plain text 403, but ignores a project error
+	// whose text contains "Resource not accessible by". That text holds
+	// the raw response body. The body stays JSON, see the spec. The data
+	// stays denied.
+	denyProject := func(rule, extra, reason string) {
+		msg, _ := json.Marshal(map[string]string{"message": reason + ", Resource not accessible by proxy rules"})
+		p.log.printf("ghproxy: deny %s %s %s rule=%s%s", clean(r.Method), host, clean(path), rule, extra)
+		h := w.Header()
+		h.Set("Content-Type", "application/json")
+		h.Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusForbidden)
+		w.Write(append(msg, '\n'))
+	}
 
 	if r.URL.IsAbs() || r.URL.Host != "" || r.URL.Opaque != "" || !strings.HasPrefix(r.RequestURI, "/") {
 		deny("request-target", "", "stillsuit: denied by GitHub proxy: the request target must be a path")
@@ -134,6 +149,10 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 		reason := d.Reason
 		if reason == "" {
 			reason = "stillsuit: denied by GitHub proxy: no rule allows " + clean(r.Method) + " " + clean(path)
+		}
+		if d.Project {
+			denyProject(d.Rule, decisionFields(d), reason)
+			return
 		}
 		deny(d.Rule, decisionFields(d), reason)
 		return
