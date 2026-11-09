@@ -99,7 +99,7 @@ func TestAddAsksForWhatIsMissing(t *testing.T) {
 		t.Errorf("github: %v", got)
 	}
 	e := h.errb.String()
-	if !strings.Contains(e, "Add what?\n1  aws\n2  github\n3  ssh\n") || !strings.Contains(e, "Value: ") {
+	if !strings.Contains(e, "Add what?\n1  aws\n2  github\n3  gitlab\n4  ssh\n") || !strings.Contains(e, "Value: ") {
 		t.Errorf("stderr %q", e)
 	}
 	// The kind is given, the value is asked.
@@ -139,7 +139,7 @@ func TestAddWithoutTerminal(t *testing.T) {
 	h := newHarness(t)
 	s := h.startSession(sessionOpts{kinds: allKinds()})
 	// No kind.
-	if code := h.run("1\n", "add"); code != 2 || !strings.Contains(h.errb.String(), "add needs a kind: aws, github, ssh") {
+	if code := h.run("1\n", "add"); code != 2 || !strings.Contains(h.errb.String(), "add needs a kind: aws, github, gitlab, ssh") {
 		t.Errorf("no kind: %d %q", code, h.errb.String())
 	}
 	// No value.

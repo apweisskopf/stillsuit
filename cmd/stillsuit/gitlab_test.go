@@ -12,18 +12,74 @@ import (
 )
 
 // gitlabSessionKind is the session side of gitlab in these tests. It lists
-// what it has and counts like the real kind.
+// what it has, counts like the real kind and keeps the payloads it got.
 type gitlabSessionKind struct {
-	mu   sync.Mutex
-	list gitlab.ListItems
+	mu      sync.Mutex
+	list    gitlab.ListItems
+	adds    []gitlab.AddArgs
+	removes []gitlab.RemoveArgs
+	// addAnswer and removeAnswer replace the result when set.
+	addAnswer, removeAnswer *json.RawMessage
+	// addErr and removeErr fail the change.
+	addErr, removeErr error
+	// block makes a change wait until it is closed or the request ends.
+	// entered gets a value when a change waits.
+	block   chan struct{}
+	entered chan struct{}
 }
 
-func (k *gitlabSessionKind) Add(context.Context, json.RawMessage) (json.RawMessage, error) {
-	return nil, control.UsageError("no")
+func (k *gitlabSessionKind) wait(ctx context.Context) {
+	if k.block == nil {
+		return
+	}
+	k.entered <- struct{}{}
+	select {
+	case <-k.block:
+	case <-ctx.Done():
+	}
 }
 
-func (k *gitlabSessionKind) Remove(context.Context, json.RawMessage) (json.RawMessage, error) {
-	return nil, control.UsageError("no")
+func (k *gitlabSessionKind) Add(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+	var a gitlab.AddArgs
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return nil, control.UsageError("bad")
+	}
+	k.wait(ctx)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.addErr != nil {
+		return nil, k.addErr
+	}
+	k.adds = append(k.adds, a)
+	if k.addAnswer != nil {
+		return *k.addAnswer, nil
+	}
+	n := 1
+	if a.Last {
+		n = len(k.list.Rules) + 1
+	}
+	return json.Marshal(gitlab.AddResult{Number: n, Read: 3, Write: 2,
+		Rule:     gitlab.ListRule{Match: a.Match, Permissions: a.Permissions, Source: gitlab.SourceAdded},
+		Replaced: []gitlab.ListRule{{Match: "T/App", Permissions: "read", Source: gitlab.SourceConfig}}})
+}
+
+func (k *gitlabSessionKind) Remove(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+	var a gitlab.RemoveArgs
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return nil, control.UsageError("bad")
+	}
+	k.wait(ctx)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.removeErr != nil {
+		return nil, k.removeErr
+	}
+	k.removes = append(k.removes, a)
+	if k.removeAnswer != nil {
+		return *k.removeAnswer, nil
+	}
+	return json.Marshal(gitlab.RemoveResult{Removed: []gitlab.ListRule{{Match: a.Matches[0], Permissions: "write", Source: gitlab.SourceAdded}},
+		Read: 1, Write: 1})
 }
 
 func (k *gitlabSessionKind) List() (json.RawMessage, error) {
@@ -95,25 +151,8 @@ func TestGitLabListAndPS(t *testing.T) {
 	}
 }
 
-func TestGitLabCannotBeAddedOrRemoved(t *testing.T) {
-	h := newHarness(t)
-	h.startKindSession(control.KindGitLab, &gitlabSessionKind{list: gitlab.ListItems{Section: true}})
-	for _, args := range [][]string{{"add", "gitlab"}, {"add", "gitlab", "a/b", "read"}, {"remove", "gitlab", "a/b"}} {
-		if code := h.run("", args...); code != 2 || !strings.Contains(h.errb.String(), "gitlab is not available yet") {
-			t.Errorf("%v: code %d, %q", args, code, h.errb.String())
-		}
-	}
-	// The hooks refuse too, in case a command line gets past the parser.
-	if _, err := (gitlabCmd{}).AddArgs(nil, nil, false); err == nil {
-		t.Error("AddArgs worked")
-	}
-	if _, err := (gitlabCmd{}).RemoveArgs(nil); err == nil {
-		t.Error("RemoveArgs worked")
-	}
-}
-
 // list with no kind shows all five kinds in order, and add and remove
-// menus have only the three kinds they can change.
+// menus have only the four kinds they can change.
 func TestListAllKindsAndMenus(t *testing.T) {
 	useFakeCmds(t)
 	h := newHarness(t)
@@ -142,12 +181,12 @@ func TestListAllKindsAndMenus(t *testing.T) {
 		t.Fatal(h.errb.String())
 	}
 	h.run("\n", "add")
-	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  ssh\n") || strings.Contains(menu, "gitlab") || strings.Contains(menu, "dir") {
+	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  gitlab\n4  ssh\n") || strings.Contains(menu, "dir") {
 		t.Errorf("add menu %q", menu)
 	}
 	h.run("\n", "remove")
 	menu := h.errb.String()
-	if !strings.Contains(menu, "ssh     h") || strings.Contains(menu, "gitlab") || strings.Contains(menu, "gl\n") || strings.Contains(menu, "dir") {
+	if !strings.Contains(menu, "ssh     h") || !strings.Contains(menu, "gitlab  gl") || strings.Contains(menu, "dir") {
 		t.Errorf("remove menu %q", menu)
 	}
 }

@@ -117,7 +117,7 @@ The kind menu shows `aws`, `github`, `gitlab` and `ssh`, with one exception belo
 ```
 
 - Default grants are not in the `remove` menu. They cannot be removed, see [remove github](#remove-github).
-- `add gitlab` in a session without a `gitlab` section fails before it asks for anything, see [add gitlab](#add-gitlab). The command learns this from the counts of the session, the same request that `ps` uses, before the first prompt. The kind menu of `add` then leaves `gitlab` out.
+- `add gitlab` in a session without a `gitlab` section fails before it asks for anything, see [add gitlab](#add-gitlab). The command learns this from the counts of the session, the same request that `ps` uses, before the first prompt. The kind menu of `add` then leaves `gitlab` out. The section check comes first. Without a section, a missing or bad value also exits 1.
 
 A menu takes one choice. To add or remove several at once, give them as arguments.
 

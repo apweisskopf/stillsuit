@@ -58,7 +58,7 @@ func TestInitAndReservedKinds(t *testing.T) {
 	useFakeCmds(t)
 	h := newHarness(t)
 	h.startSession(sessionOpts{kinds: allKinds()})
-	for _, args := range [][]string{{"init"}, {"add", "gitlab"}, {"add", "dir"}, {"remove", "gitlab", "x"}, {"add", "foo"}} {
+	for _, args := range [][]string{{"init"}, {"add", "dir"}, {"remove", "dir", "x"}, {"add", "foo"}} {
 		if code := h.run("", args...); code != 2 {
 			t.Errorf("%v: code %d", args, code)
 		}

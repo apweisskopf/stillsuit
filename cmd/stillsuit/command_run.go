@@ -33,6 +33,8 @@ type cmdEnv struct {
 	Getenv   func(string) string
 	// PSTimeout is how long ps waits for each session. Zero means 2 s.
 	PSTimeout time.Duration
+	// GitLabTimeout is how long a GitLab change waits. Zero means 3 min.
+	GitLabTimeout time.Duration
 
 	p *prompter
 }

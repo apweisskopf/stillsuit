@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"stillsuit/internal/config"
 	"stillsuit/internal/control"
+	"stillsuit/internal/gitlab"
 )
 
 // registeredKinds returns the kind words that have a command side, in menu
@@ -62,6 +66,61 @@ func (e *cmdEnv) done(k kindCmd, kind, op string, result json.RawMessage) {
 	}
 }
 
+// gitlabTimeout is how long add gitlab and remove gitlab wait for the
+// session, see docs/spec/control.md#control-channel.
+const gitlabTimeout = 3 * time.Minute
+
+// permSets are the permission sets of the menu, in menu order.
+var permSets = []string{config.PermRead, config.PermWrite}
+
+// changeClient returns the client for a change of kind. A GitLab change
+// waits longer than the others.
+func (e *cmdEnv) changeClient(kind string) *control.Client {
+	if kind != control.KindGitLab {
+		return e.Client
+	}
+	c := *e.Client
+	c.Timeout = e.GitLabTimeout
+	if c.Timeout <= 0 {
+		c.Timeout = gitlabTimeout
+	}
+	return &c
+}
+
+// hasGitLabSection asks the session, with the request of ps, whether it has
+// a gitlab section.
+func (e *cmdEnv) hasGitLabSection(ctx context.Context, info control.Info) (bool, error) {
+	counts, err := e.Client.Counts(ctx, info.Dir)
+	if err != nil {
+		return false, err
+	}
+	return counts[control.KindGitLab] != nil, nil
+}
+
+func errNoGitLabSection() error {
+	return failf("%s", gitlab.NoSection)
+}
+
+// listHint adds the way to look up a result to a wait that ran out. The
+// client also returns ErrNoAnswer for a dial timeout before anything was
+// sent. The hint says "may", so it stays correct then.
+func listHint(err error) error {
+	if errors.Is(err, control.ErrNoAnswer) {
+		return fmt.Errorf("%w. The change may have been applied. Run stillsuit list to see it", err)
+	}
+	return err
+}
+
+// changeErr prints the warnings of a failed change, then returns the error
+// with the list hint for a wait that ran out.
+func (e *cmdEnv) changeErr(err error) error {
+	var ce *control.Error
+	if errors.As(err, &ce) && ce.Code == control.CodeFailed {
+		printWarnings(e.Stderr, ce.Warnings)
+	}
+	return listHint(err)
+}
+
 func (e *cmdEnv) runAdd(ctx context.Context, info control.Info, c Command) error {
 	kind := c.Kind
 	if kind == "" {
@@ -69,20 +128,36 @@ func (e *cmdEnv) runAdd(ctx context.Context, info control.Info, c Command) error
 			return usagef("add needs a kind: %s", strings.Join(kindWords, ", "))
 		}
 		kinds := registeredKinds()
+		ok, err := e.hasGitLabSection(ctx, info)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			kinds = slices.DeleteFunc(kinds, func(k string) bool { return k == control.KindGitLab })
+		}
 		i, err := e.pick(ctx, "kind", "Add what?", kinds)
 		if err != nil {
 			return err
 		}
 		kind = kinds[i]
 	}
+	if kind == control.KindGitLab && c.Kind != "" {
+		ok, err := e.hasGitLabSection(ctx, info)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errNoGitLabSection()
+		}
+	}
 	k := kindCmds[kind]
 	payload, err := k.AddArgs(e.kindEnv(ctx, info), c.Values, c.Last)
 	if err != nil {
 		return err
 	}
-	res, err := e.Client.Add(ctx, info.Dir, kind, payload)
+	res, err := e.changeClient(kind).Add(ctx, info.Dir, kind, payload)
 	if err != nil {
-		return err
+		return e.changeErr(err)
 	}
 	e.done(k, kind, control.OpAdd, res)
 	return nil
@@ -90,6 +165,15 @@ func (e *cmdEnv) runAdd(ctx context.Context, info control.Info, c Command) error
 
 func (e *cmdEnv) runRemove(ctx context.Context, info control.Info, c Command) error {
 	kind, values := c.Kind, c.Values
+	if kind == control.KindGitLab {
+		ok, err := e.hasGitLabSection(ctx, info)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errNoGitLabSection()
+		}
+	}
 	if len(values) == 0 {
 		if !e.Interactive {
 			if kind == "" {
@@ -107,9 +191,9 @@ func (e *cmdEnv) runRemove(ctx context.Context, info control.Info, c Command) er
 	if err != nil {
 		return err
 	}
-	res, err := e.Client.Remove(ctx, info.Dir, kind, payload)
+	res, err := e.changeClient(kind).Remove(ctx, info.Dir, kind, payload)
 	if err != nil {
-		return err
+		return e.changeErr(err)
 	}
 	e.done(k, kind, control.OpRemove, res)
 	return nil
