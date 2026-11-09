@@ -244,13 +244,16 @@ Not handled:
 | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | from the host git config, each only if set |
 | `GIT_TERMINAL_PROMPT` | `0`, so git fails at once instead of asking for a password |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and lowercase | only if the host has a proxy, see below |
+| `TERM_PROGRAM` | the host value, only if set and not empty |
 
 Rules:
 
 - stillsuit sets no `AWS_PROFILE`. The default profile is a `[default]` section in the files, so it can follow changes during the session, see [credentials.md](credentials.md#aws).
+- `TERM_PROGRAM` passes because Claude Code enables extended keys, such as shift-enter, only for a terminal name it knows, for example `tmux`. With no name it probes the terminal, and tmux does not answer the probe. The container talks to the same terminal as the host, so the value is true there.
+- `TMUX` and `TMUX_PANE` are not passed. `TMUX` holds the host socket path, and it makes Claude Code call a `tmux` binary that the image does not have. `TERM`, `COLORTERM` and `TERM_PROGRAM_VERSION` are not passed either. With `-t`, podman sets `TERM` to `xterm` by default.
 - No other host variable passes. `GH_TOKEN` is not passed and no GitHub token is set. The host `SSH_AUTH_SOCK` is not passed.
 - Values reach podman through its own environment, so secrets do not show in the process list.
-- A package cannot set a variable that the container package owns (`HOME`, proxy variables, git identity, `GIT_TERMINAL_PROMPT`). That is an error.
+- A package cannot set a variable that the container package owns (`HOME`, proxy variables, git identity, `GIT_TERMINAL_PROMPT`, `TERM_PROGRAM`). That is an error.
 - The `env` block of the host Claude `settings.json` still applies inside Claude Code and can override these. See [overview.md](overview.md).
 
 ### Git

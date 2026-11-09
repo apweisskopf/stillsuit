@@ -91,6 +91,36 @@ func TestExecTerminalAndTERM(t *testing.T) {
 	}
 }
 
+func TestExecTermProgram(t *testing.T) {
+	for name, c := range map[string]struct {
+		val  string
+		want []string
+	}{
+		"set":   {"tmux", []string{"--env", "TERM_PROGRAM=tmux"}},
+		"unset": {"", nil},
+	} {
+		useFakeCmds(t)
+		out := fakePodman(t)
+		h := newHarness(t)
+		h.env.Getenv = func(k string) string {
+			if k == "TERM_PROGRAM" {
+				return c.val
+			}
+			return ""
+		}
+		proj := h.home
+		h.startSession(sessionOpts{project: proj, exec: running("c1")})
+		if code := h.run("", "exec"); code != 0 {
+			t.Fatalf("%s: code %d, %s", name, code, h.errb.String())
+		}
+		want := append([]string{"exec", "-i", "--user", "1000:1001", "--workdir", proj}, c.want...)
+		want = append(want, "c1", "bash")
+		if got := podmanArgs(t, out); strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestExecCommandNoShellNoArgsLogged(t *testing.T) {
 	useFakeCmds(t)
 	out := fakePodman(t)

@@ -111,6 +111,7 @@ func TestBuildArgsErrors(t *testing.T) {
 		"owned no_proxy": func(s *Spec) { s.Contribution.Env["no_proxy"] = "x" },
 		"owned git name": func(s *Spec) { s.Contribution.Env["GIT_AUTHOR_NAME"] = "x" },
 		"owned prompt":   func(s *Spec) { s.Contribution.Env["GIT_TERMINAL_PROMPT"] = "1" },
+		"owned term":     func(s *Spec) { s.Contribution.Env["TERM_PROGRAM"] = "x" },
 		"owned mise":     func(s *Spec) { s.Contribution.Env["MISE_TRUSTED_CONFIG_PATHS"] = "/" },
 		"negative count": func(s *Spec) {
 			s.Contribution.Env["GIT_CONFIG_COUNT"] = "-1"
@@ -381,6 +382,42 @@ func TestHostProxyEnv(t *testing.T) {
 	for _, k := range []string{"NO_PROXY", "no_proxy", "HTTP_PROXY"} {
 		if _, ok := b.Env[k]; ok {
 			t.Errorf("%s set without a host proxy", k)
+		}
+	}
+}
+
+func TestTermProgramEnv(t *testing.T) {
+	for name, c := range map[string]struct {
+		host []string
+		want string
+		set  bool
+	}{
+		"set":   {[]string{"TERM_PROGRAM=tmux"}, "tmux", true},
+		"unset": {[]string{"PATH=/bin"}, "", false},
+		"empty": {[]string{"TERM_PROGRAM="}, "", false},
+	} {
+		b, err := BuildArgs(baseSpec(), c.host, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := b.Env["TERM_PROGRAM"]
+		if ok != c.set || got != c.want {
+			t.Errorf("%s: TERM_PROGRAM = %q, set %v, want %q, set %v", name, got, ok, c.want, c.set)
+		}
+	}
+
+	// The other terminal vars never pass.
+	host := []string{
+		"TERM_PROGRAM=tmux", "TERM=tmux-256color", "COLORTERM=truecolor", "TERM_PROGRAM_VERSION=3.5",
+		"TMUX=/tmp/tmux-1000/default,1,0", "TMUX_PANE=%0",
+	}
+	b, err := BuildArgs(baseSpec(), host, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"TERM", "COLORTERM", "TERM_PROGRAM_VERSION", "TMUX", "TMUX_PANE"} {
+		if _, ok := b.Env[k]; ok {
+			t.Errorf("host %s passed", k)
 		}
 	}
 }

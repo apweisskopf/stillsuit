@@ -210,7 +210,7 @@ var noProxyVars = []string{"NO_PROXY", "no_proxy"}
 // ownedEnv are the keys that BuildArgs sets itself. A contribution must not
 // set them, because one of the two values would silently win.
 var ownedEnv = func() map[string]bool {
-	m := map[string]bool{"HOME": true, "SSH_AUTH_SOCK": true, "MISE_TRUSTED_CONFIG_PATHS": true}
+	m := map[string]bool{"HOME": true, "SSH_AUTH_SOCK": true, "MISE_TRUSTED_CONFIG_PATHS": true, "TERM_PROGRAM": true}
 	for _, k := range append(append([]string{}, proxyVars...), noProxyVars...) {
 		m[k] = true
 	}
@@ -278,6 +278,15 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 		for _, k := range noProxyVars {
 			env[k] = fixNoProxy(noProxy)
 		}
+	}
+
+	// The terminal name. Claude Code enables extended keys, such as
+	// shift-enter, only for a known name. Under tmux it gets none in the
+	// container and tmux does not answer its probe. The container talks to
+	// the same terminal, so the host value is true there. TERM, TMUX and
+	// the other terminal vars stay out. TMUX holds the host socket path.
+	if v := host["TERM_PROGRAM"]; v != "" {
+		env["TERM_PROGRAM"] = v
 	}
 
 	// Git identity. HOME is an empty volume, so there is no .gitconfig.

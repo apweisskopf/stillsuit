@@ -24,6 +24,11 @@ func (e *cmdEnv) execArgs(container, workdir string, command []string) []string 
 	if term := e.Getenv("TERM"); term != "" {
 		args = append(args, "--env", "TERM="+term)
 	}
+	// Claude Code needs the terminal name for extended keys, see
+	// docs/spec/container.md.
+	if tp := e.Getenv("TERM_PROGRAM"); tp != "" {
+		args = append(args, "--env", "TERM_PROGRAM="+tp)
+	}
 	args = append(args, container)
 	if len(command) == 0 {
 		return append(args, "bash")

@@ -238,6 +238,19 @@ Details: [docs/spec/ssh.md](docs/spec/ssh.md).
 - Symlinked skills, agents, commands or plugins that point outside `~/.claude` do not work in the container.
 - The Claude token lives 1 year. stillsuit warns 30 days before it expires. To replace it, delete `~/.config/stillsuit/claude-token`, run `stillsuit`, then revoke the old token in the claude.ai settings. The agent can read the token.
 
+## tmux
+
+Shift-enter and copy inside tmux need this tmux config, tmux 3.2 or later:
+
+```
+set -g extended-keys on
+set -g set-clipboard on
+```
+
+- `extended-keys on` lets tmux pass shift-enter on to claude as its own key. Without it shift-enter arrives as a plain enter.
+- `set-clipboard on` lets claude copy text to the clipboard of the outer terminal.
+- stillsuit passes `TERM_PROGRAM` from the host, so claude knows it runs in tmux.
+
 ## Upstream proxy
 
 `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container as they are. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.

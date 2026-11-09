@@ -254,7 +254,7 @@ What the shell gets:
 - The user is the developer, the same uid and gid as claude.
 - The dir is the project dir.
 - The shell is plain `bash` from the image, not a login shell and not `bash -i`. bash is interactive when `podman exec` gets `-t`, which needs stdin and stdout to be terminals. With piped input it runs quietly.
-- The env is the env of the container, see [container.md](container.md#environment). It holds the same values that claude got at start, also the Claude token and the proxy passwords. `TERM` comes from the env of the command when it is set.
+- The env is the env of the container, see [container.md](container.md#environment). It holds the same values that claude got at start, also the Claude token and the proxy passwords. `TERM` and `TERM_PROGRAM` come from the env of the command when they are set and not empty.
 - `podman exec` always gets `-i`. It gets `-t` only when stdin and stdout are both terminals, the same rule as for the container start.
 - The exit code is the code of the shell or command. 125, 126 and 127 come from podman, as for a session start.
 - The process ends when the session ends. podman removes it with the container. A running `exec` does not keep the session alive and does not delay its stop. The exit code is then the one podman returns.
