@@ -89,7 +89,7 @@ Costs, accepted for now:
 | project dir, symlinks resolved. Not mounted when an added dir contains it | same path | rw |
 | each added dir, symlinks resolved, see [cli.md](cli.md#added-dirs) | same path | rw |
 | session `aws/`, empty files with no AWS profile | `~/.aws` | ro |
-| session `gitlab/` (only with a GitLab token), see [gitlab.md](gitlab.md#in-the-container) | `/etc/stillsuit/gitlab` | ro |
+| session `gitlab/` (only with a `gitlab` section, empty with no GitLab token), see [gitlab.md](gitlab.md#in-the-container) | `/etc/stillsuit/gitlab` | ro |
 | session `ssh/`, also with no SSH host, see [ssh.md](ssh.md#in-the-container) | `/etc/stillsuit/ssh` | ro |
 | session `ssh/config`, also with no SSH host | `/etc/ssh/ssh_config.d/stillsuit.conf` | ro |
 | session `claude/` | `~/.claude` | rw |
@@ -236,8 +236,8 @@ Not handled:
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | `1` |
 | `STILLSUIT_GITHUB_PROXY` | the GitHub proxy URL with the session password |
 | `SSH_AUTH_SOCK` | `/tmp/stillsuit-ssh/agent.sock`, also with no SSH host, see [ssh.md](ssh.md) |
-| `STILLSUIT_GITLAB_HOST` | the GitLab host name in lowercase, without the context root, only when a GitLab token was minted. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
-| `STILLSUIT_GITLAB_ROOT` | the GitLab context root without leading or trailing `/`, only when a GitLab token was minted and the config has a context root. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
+| `STILLSUIT_GITLAB_HOST` | the GitLab host name in lowercase, without the context root, only with a `gitlab` section, also when no GitLab token was minted. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
+| `STILLSUIT_GITLAB_ROOT` | the GitLab context root without leading or trailing `/`, only with a `gitlab` section that has a context root. The `glab` wrapper uses it, see [gitlab.md](gitlab.md#glab) |
 | `STILLSUIT_SSH_AGENT` | `host.containers.internal:<port>` of the SSH agent filter |
 | `STILLSUIT_SSH_AGENT_PASSWORD` | the filter password |
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` | git config, see below |
@@ -263,7 +263,7 @@ Rules:
   - `http.https://github.com/.proxy` = the GitHub proxy URL
   - `url.https://github.com/.insteadOf` = `git@github.com:`
   - `url.https://github.com/.insteadOf` = `ssh://git@github.com/`
-  - only when a GitLab token was minted, for the GitLab host and its context root: the credential helper, `followRedirects` and the two `insteadOf` rules, see [gitlab.md](gitlab.md#in-the-container)
+  - only with a `gitlab` section, also when no GitLab token was minted, for the GitLab host and its context root: the credential helper, `followRedirects` and the two `insteadOf` rules, see [gitlab.md](gitlab.md#in-the-container)
 - The `insteadOf` rules send SSH GitHub remotes through the GitHub proxy, and SSH GitLab remotes to HTTPS with the session token.
 
 ## Network

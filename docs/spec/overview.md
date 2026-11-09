@@ -12,7 +12,7 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 - AWS: role credentials for chosen profiles
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
 - Claude Code: works with a regular Anthropic subscription
-- Session control: change AWS profiles, GitHub rules and SSH hosts of a running session from the host, and open a shell in its container, see [control.md](control.md)
+- Session control: change AWS profiles, GitHub rules, GitLab rules and SSH hosts of a running session from the host, and open a shell in its container, see [control.md](control.md)
 - Works with and without an upstream proxy
 - macOS and Linux hosts, podman only (no docker)
 
@@ -58,7 +58,7 @@ Rule: nothing long-lived goes into the container, except the Claude token. Short
 
 | Requirement | GitHub | GitLab | AWS | SSH | Claude |
 | --- | --- | --- | --- | --- | --- |
-| Narrow | yes, git, REST and GraphQL reach only the repos in the session rules and the current repo. User profiles stay readable. | yes, git only, the projects in the config and the current repo as of session start | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
+| Narrow | yes, git, REST and GraphQL reach only the repos in the session rules and the current repo. User profiles stay readable. | yes, git only, the projects of the session rules and the current repo, as of the last mint | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
 | Short-lived | yes, no credential in the container | revoked at exit, at most 48 hours after a crash or a failed revoke | until the credentials expire (1 to 12 hours) | yes, no key in the container. Changes made on the remote host can last. | no, the token lives 1 year |
 | Not extractable | yes | no, readable and copyable | no, readable and copyable | yes | no, readable and copyable |
 | Universal | yes | needs GitLab 19.2 or later | yes | yes, needs only the host agent and `known_hosts` | yes |
@@ -89,12 +89,12 @@ These are project decisions. Do not raise them again without new facts.
 | Symlinks inside `skills/`, `agents/`, `commands/` or `plugins/` that point outside `~/.claude` are dead in the container. | No warning. Mounting link targets can come later with an opt-in file list. |
 | A hook or status line file under `~/.claude` can be swapped for a link or another file between the check and the container start. | It needs write access to the host `~/.claude`, which already allows more direct harm. |
 | GraphQL queries can use up the developer's GitHub rate limit. | Rare. |
-| GitLab: the agent can copy the session token, which stays valid until revoked or for at most 48 hours. There is no push check, so branch deletes and tag moves are stopped only by protected branches and tags. `write` lets the agent edit and comment on any merge request in the project. The host token has full `api` scope. One inactive token per session stays in the developer's token list. | See [gitlab.md](gitlab.md#accepted-risks). |
+| GitLab: the agent can copy the session token, which stays valid until revoked or for at most 48 hours. There is no push check, so branch deletes and tag moves are stopped only by protected branches and tags. `write` lets the agent edit and comment on any merge request in the project. The host token has full `api` scope. One inactive token per session, and one more per GitLab change, stays in the developer's token list. | See [gitlab.md](gitlab.md#accepted-risks). |
 | Session logs are mode 0600 and never rotated. | The log is on the developer's own machine. A retention rule can come later. |
 | Tunnels through an upstream proxy skip the loopback check, because the upstream proxy resolves the name. | Loopback IP literals and `localhost` never go through the upstream proxy. |
 | Tunnel clients that half-close a connection may hang until the idle timeout. | Tunnel clients are TLS clients that do not half-close. |
 | An added repo with its own `user.name` or `user.email` on the host commits with the identity of the project dir. | The identity is passed as env vars, which apply in every dir. One identity per session keeps it simple. |
-| A remove during a session does not take back what already happened. Copied AWS credentials stay valid until they expire. Clones, pushes and reads stay done. Open ssh connections stay open, and connection sharing can reuse them. | Remove narrows what comes next. Pick narrow profiles and rules from the start. See [control.md](control.md). |
+| A remove during a session does not take back what already happened. Copied AWS credentials stay valid until they expire. A copied GitLab token stays valid until it is revoked. Clones, pushes and reads stay done. Open ssh connections stay open, and connection sharing can reuse them. | Remove narrows what comes next. Pick narrow profiles and rules from the start. See [control.md](control.md). |
 | Every process of the developer's user on the host can use the control channel of a session, also code the agent planted in the project dir. | The file system is the boundary. With `--userns=keep-id` the container runs under the developer's uid, but the socket is outside every mount, so the container cannot reach it. Code that runs on the host as the developer can do more harm directly. |
 | A remove from two AWS profiles to one makes the last one the default. The agent then reaches that account without `--profile`. | One profile is always the default, see [credentials.md](credentials.md#aws). The developer chose the profile for the session. |
 | A project dir or added dir under `~/.local`, `~/.cache` or `~/.config` leaves that parent dir root-owned in the container. `mise install` then cannot write its dirs and the start fails with exit 123. Tools that write config under `~/.config` fail. | podman creates implicit mount parents as root and only the project dir and added dirs trigger it. Common layouts like `~/projects/x` are not affected. Later: own volumes for these parents, see [../roadmap.md](../roadmap.md). See [container.md](container.md#home-dir). |

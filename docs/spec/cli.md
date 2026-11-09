@@ -236,7 +236,7 @@ Before any side effect or slow step, stillsuit checks the host. It prints one li
 
 - podman is missing or not usable (for example the podman machine is stopped)
 - `gh` is missing or not logged in to github.com
-- with a `gitlab` section: `glab` is missing, has no token for the host, cannot read it from the keyring or takes longer than 10 seconds. This is the only `glab` call at start. At exit `glab` runs at most once more, after a 401 on the revoke, see [gitlab.md](gitlab.md#host-token)
+- with a `gitlab` section: `glab` is missing, has no token for the host, cannot read it from the keyring or takes longer than 10 seconds. This is the only `glab` call at start. Later `glab` runs only after a 401: at most once at exit and at most once per GitLab change during the session, see [gitlab.md](gitlab.md#host-token)
 - `aws` is missing while AWS profiles are set
 - `claude` is missing while no Claude token file exists
 - `proxy_ca_file` does not exist

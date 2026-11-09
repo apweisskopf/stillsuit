@@ -1,6 +1,6 @@
 # Session
 
-A session is one container run. Its scope comes from the config and the flags at start. While it runs, the developer can change its AWS profiles, GitHub rules and SSH hosts from the host, see [control.md](control.md). Changes end with the session. When `claude` exits, everything stillsuit set up is removed.
+A session is one container run. Its scope comes from the config and the flags at start. While it runs, the developer can change its AWS profiles, GitHub rules, GitLab rules and SSH hosts from the host, see [control.md](control.md). Changes end with the session. When `claude` exits, everything stillsuit set up is removed.
 
 ## Start
 
@@ -13,7 +13,7 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 5. On the first start in the dir, write its entry to `pins.json` and print the pinned remotes. Print the GitHub default grants and, without a `gitlab` section, the GitLab hint. See [current-repo.md](current-repo.md#output).
 6. Remove containers and session dirs left by crashed runs (sweep, below).
 7. Create the session dir and write the session record `session.json`, see [control.md](control.md#session-record). Check that the project, added dir and home paths can be mounted.
-8. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). The GitLab default grants are printed after the project list. Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
+8. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). The `gitlab/` dir is created also when nothing is minted. The GitLab default grants are printed after the project list. Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
 9. Load or create the CA, then make sure the image exists, see [image.md](image.md). After a build, remove the old images that no container uses, see [image.md](image.md#old-images).
 10. Write the AWS files, empty with no profile, and the credentials for each profile.
 11. Prepare the Claude dir, see [container.md](container.md).
@@ -27,10 +27,10 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 
 Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
-1. Mark the session as ending: always create the empty file `stopping`. Then close the listener of the control channel if there is one, see [control.md](control.md#control-channel). A change that is still running is finished or undone first. Later requests fail.
+1. Mark the session as ending: always create the empty file `stopping`. Then close the listener of the control channel if there is one, see [control.md](control.md#control-channel). A change that is still running is finished or undone first. For a GitLab change the stop cancels its HTTP calls, so it does not hold up the exit. An `add gitlab` is then undone. A `remove gitlab` fails closed and deletes the token file. Step 4 revokes every token that was minted or may have been minted, by its record. Later requests fail.
 2. Remove the container with its `HOME` volume (`podman rm -f -v --ignore`), see [container.md](container.md#home-dir). It is registered before the container starts, so a container that podman left behind after an error is removed too. This also ends every `exec` process.
 3. Stop the GitHub proxy and the SSH agent filter. Each closes its listener and all open connections.
-4. Revoke the GitLab session token, if a token record was written, also a pending one. A failed revoke keeps the token record for the next start, see [gitlab.md](gitlab.md#revoke-at-exit).
+4. Revoke every GitLab token of the session that has a token record, also a pending one. Normally that is the current token. A failed revoke keeps the token record for the next start, see [gitlab.md](gitlab.md#revoke-at-exit).
 5. Delete the session dir. The lock is released before the lock file is deleted, see [Session dir](#session-dir):
    1. Delete everything in the dir except `.lock` and `stopping`, while the lock is held.
    2. Delete `stopping`, still while the lock is held. It goes last, so a command that finds the lock held sees an ending session, not a starting one.
@@ -51,6 +51,7 @@ One exception on NFS: another stillsuit process can have `.lock` open in the sho
 - While the container runs, stillsuit ignores SIGINT. With a terminal, podman puts it in raw mode and Ctrl-C reaches claude as a key press. Without a terminal, podman gets the signal and forwards it.
 - SIGHUP is passed on to podman.
 - A signal during the GitLab revoke in the stop step aborts the revoke and keeps the token record. The next start revokes, see [gitlab.md](gitlab.md#revoke-at-exit).
+- The second-signal rule also covers the undo or the failed remove of a running GitLab change in stop step 1. The token records of the session stay, and the next start revokes them.
 - On SIGTERM stillsuit signals podman. If podman does not stop within 10 seconds, it is killed. The container is removed in the stop step.
 
 ## Session dir

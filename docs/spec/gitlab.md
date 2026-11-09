@@ -6,7 +6,7 @@ stillsuit gives the agent git over HTTPS and `glab` for one self-hosted GitLab h
 - `glab` reads of projects, merge requests, pipelines and jobs
 - `glab` creates, edits and comments on merge requests
 
-GitLab enforces the rules itself. At session start stillsuit mints a fine-grained personal access token for exactly the projects in the config, plus the default grant for the current repo, see [current-repo.md](current-repo.md). The token goes into the container, like the AWS credentials. git and `glab` use it for the GitLab host only. stillsuit revokes it when the session ends.
+GitLab enforces the rules itself. At session start stillsuit mints a fine-grained personal access token for exactly the projects in the config, plus the default grant for the current repo, see [current-repo.md](current-repo.md). The token goes into the container, like the AWS credentials. git and `glab` use it for the GitLab host only. stillsuit revokes it when the session ends. A change of the rules in a running session swaps the token for a new one, see [Changes during a session](#changes-during-a-session).
 
 The model is a short-lived, scoped credential in the container plus the filesystem limits. It is not about hiding the token from the agent. There is no GitLab proxy. This differs from GitHub, where the proxy holds the token and enforces the rules, see [github-proxy.md](github-proxy.md).
 
@@ -95,7 +95,7 @@ So the names and their boundaries are fixed in stillsuit and covered by tests, n
 
 The developer's own GitLab token is the host token. It comes from `glab` only, like the GitHub token comes from `gh`. There is no env var and no file fallback.
 
-- stillsuit calls `glab` once at start, in the preflight, see [cli.md](cli.md#preflight), and at most once more at exit, see below. It runs `glab config get token --host <host>` and reads the token from stdout. `<host>` is the host name without the context root. `glab` keys its host entries by host name and keeps the root in the `subfolder` setting or in the path of `api_host`. The command reads the system keyring when `glab` keeps the token there (`use_keyring: true` for the host), and the `glab` config file otherwise.
+- stillsuit calls `glab` once at start, in the preflight, see [cli.md](cli.md#preflight). It calls it again only after a 401: at most once at exit and at most once per change during the session, see below. It runs `glab config get token --host <host>` and reads the token from stdout. `<host>` is the host name without the context root. `glab` keys its host entries by host name and keeps the root in the `subfolder` setting or in the path of `api_host`. The command reads the system keyring when `glab` keeps the token there (`use_keyring: true` for the host), and the `glab` config file otherwise.
 - `glab` also reads the token from `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN`. stillsuit removes these from the environment of the `glab` call, so the token comes from the `glab` login.
 - The call runs in the home dir, not in the project dir. `glab` falls back to a repo-local config in `.git/glab-cli/`, which the agent can write.
 - The call has a timeout of 10 seconds. A keyring that asks for an unlock prompt can take longer. The timeout then fails the preflight.
@@ -108,6 +108,7 @@ The developer's own GitLab token is the host token. It comes from `glab` only, l
 
 - At start, if GitLab rejects the host token with 401, the error says to run `glab auth status --hostname <host>`, which refreshes it, and to try again.
 - At exit, the session may have outlived the token read at start. If the revoke gets 401, stillsuit reads the token from `glab` again, with the same rules and timeout as in the preflight, and retries the revoke once. If that fails too, the record stays for the next start, see [Revoke at exit](#revoke-at-exit).
+- A change during the session does the same. If a call gets 401, stillsuit reads the token from `glab` again and retries that call once. The new host token is kept for later calls.
 
 ## Host API calls
 
@@ -140,7 +141,7 @@ The request body, verbatim apart from the values in angle brackets:
 
 ```json
 {
-  "name": "stillsuit-<session id>",
+  "name": "<token name>",
   "description": "stillsuit session token. Revoked when the session ends.",
   "expires_at": "<today in UTC plus 2 days, YYYY-MM-DD>",
   "granular_scopes": [
@@ -162,18 +163,19 @@ The request body, verbatim apart from the values in angle brackets:
 }
 ```
 
+- The token name is `stillsuit-<session id>` at start. A token minted during the session is named `stillsuit-<session id>-<n>`, see [Token record](#token-record).
 - Project ids are sorted ascending.
 - The permissions come from the [permission sets](#rules), in the order of the table.
 - Each project sits in exactly one entry. GitLab refuses a token with two entries for the same project with 422. So the `write` entry holds the full `read` list plus the write names, and a project is never also in the `read` entry. The first matching rule puts each project in one set, so this holds by construction.
 - A project entry with no projects is left out. If no project matched at all, nothing is minted and no record is written, see [Failures](#failures). The `read_user` entry alone is never minted.
 - The GitLab docs give no limit on the number of project ids per entry or per token. This is not verified. A mint that GitLab refuses fails the start with GitLab's status and message.
 
-The rules and the default grant become project ids once, at start. A project created or renamed during the session is not covered until the next start. A project that the developer can see but is not a member of, for example an `internal` project, is not covered. This holds for the default grant too.
+The rules and the default grant become project ids at start and again at each `add gitlab` during the session. A `remove gitlab` reuses the last project list, see [On remove](#on-remove). A project created or renamed during the session is not covered until the next start or the next add. A project that the developer can see but is not a member of, for example an `internal` project, is not covered. This holds for the default grant too.
 
 Token facts:
 
 - The `stillsuit-` prefix shows the developer which tokens stillsuit made.
-- GitLab ends a token at midnight UTC at the start of its expiry date. So the token lives at least 24 hours and at most 48 hours, even when no revoke happens. A session longer than that loses GitLab access. Quit and run `stillsuit --resume` for a new token.
+- GitLab ends a token at midnight UTC at the start of its expiry date. So the token lives at least 24 hours and at most 48 hours, even when no revoke happens. A session longer than that loses GitLab access. Quit and run `stillsuit --resume` for a new token, or make a change, for example `stillsuit add gitlab` with an existing rule. Every change mints a token with a new expiry date.
 - The token has no permission on personal access tokens. The agent holds it, but cannot list, mint or revoke tokens with it. stillsuit uses the host token for that.
 - The token has no permission on issues, project settings, member changes or other users' profiles.
 - `--resume` is a new session and mints a new token.
@@ -185,7 +187,9 @@ Ctrl-C or a signal during the mint aborts the request and the start, see [sessio
 stillsuit stores the token id, never the token.
 
 - Path: `~/.local/state/stillsuit/gitlab-tokens/<session id>.json`, mode 0600, in a dir with mode 0700.
-- Fields: `session`, `host`, `name`, `expires_at`, and `id` once known.
+- Each token has its own record. The token minted at start has the path above and the name `stillsuit-<session id>`. A token minted during the session gets `<session id>-<n>.json` and the name `stillsuit-<session id>-<n>`. So every token name is unique, which a revoke by name needs, see [Revoke](#revoke).
+- `n` goes up by one for every mint attempt during the session, that is every pending record written. A failed or aborted mint uses up its number too. A number is never used twice in a session. The first mint during the session gets 2, also when the start minted nothing.
+- Fields: `session`, `host`, `name`, `expires_at`, and `id` once known. `session` is the session id in every record of the session.
 - `host` holds the configured `host` as loaded: the lowercase host name, plus `/<root>` when there is a context root, for example `gitlab.example.com/git`. A record from before context roots holds the host name only and matches a config without a root.
 - Before the mint request, stillsuit writes a pending record with no `id`. After the mint it writes the record again with the `id`.
 - Every write goes to a temp file in the same dir, then a rename. A reader never sees half a record.
@@ -209,7 +213,7 @@ Otherwise the record is deleted when every revoke of it succeeded. A record that
 
 ### Revoke at exit
 
-The stop step revokes the session token, see [session.md](session.md#stop).
+The stop step revokes every token of the session that has a record, see [session.md](session.md#stop). Normally that is the current token only. A token whose revoke failed during the session has its record too, see [Changes during a session](#changes-during-a-session). The stop step revokes those old tokens first.
 
 - On success the record is deleted.
 - A 401 gets one new read of the host token from `glab` and one retry, see [Host token](#host-token).
@@ -221,7 +225,7 @@ The stop step revokes the session token, see [session.md](session.md#stop).
 
 At start, before the mint, stillsuit goes through the token records of other sessions. It uses the dead-session rule of the sweep, see [session.md](session.md#sweep):
 
-- A record of a live session is skipped. That is a session whose dir exists and whose lock is held, or whose dir has no lock file and is at most 1 minute old.
+- A record of a live session is skipped. That is a session whose dir exists and whose lock is held, or whose dir has no lock file and is at most 1 minute old. The session is the one in the `session` field, for every record of that session.
 - A record whose session is dead is revoked as in [Revoke](#revoke). A session is dead when its dir is gone, its lock is free, or its dir has no lock file and is older than 1 minute.
 - A record whose expiry date has passed is deleted without a call, whatever the session state. Passed means today in UTC is on or after `expires_at`.
 - A record for another host is skipped until it expires. stillsuit has a host token for the configured host only. The record's `host` must equal the configured `host` as loaded, context root included. A record with another context root is skipped too, so a revoke never goes to another base URL than its mint.
@@ -233,23 +237,75 @@ Cleanup errors never stop the start. Each failure gets one warning line and the 
 
 A `stillsuit-` token without a record is never touched. It can belong to a live session on another machine.
 
-Revoked and expired tokens stay in the developer's token list. GitLab cannot delete a token, only revoke it, and keeps revoked and expired tokens for audit. The GitLab UI shows only active tokens by default. stillsuit makes one token per session, so the list grows by one inactive token per session.
+Revoked and expired tokens stay in the developer's token list. GitLab cannot delete a token, only revoke it, and keeps revoked and expired tokens for audit. The GitLab UI shows only active tokens by default. stillsuit makes one token per session and one per change, so the list grows by one inactive token for each.
+
+## Changes during a session
+
+`stillsuit add gitlab` and `remove gitlab` change the rules of a running session, see [control.md](control.md#gitlab). A token cannot change its scope, so each change swaps the token. An add keeps the old token until the new one is in place. A remove fails closed: it takes the old token away first.
+
+The session keeps the record of an old token whose revoke failed. Every later change retries the revoke of these records first, as in [Revoke](#revoke). A retry that fails keeps the record and gets one warning line. It does not stop the change. The stop step retries them too, see [Revoke at exit](#revoke-at-exit).
+
+### On add
+
+1. Change the rules of the session.
+2. List the projects again, with the same rules as at start, see [Mint](#mint). Match them against the new rules and the default grants from the start.
+3. Write the pending record of the new token, then mint it, then write its record with the `id`.
+4. Write the new token to `gitlab/token`, in place. If the write fails, write the old token back. If that fails too, delete the file, so no reader gets a cut token. The session then has no token in the container until the next change, and the command says so.
+5. Revoke the old token and delete its record, as in [Revoke](#revoke).
+
+Steps 2 to 5 have a time budget of 2 minutes 30 seconds, below the wait of the command, see [control.md](control.md#control-channel). The project list keeps its own cap of 2 minutes within it. When the budget runs out in steps 2 to 4, the change fails. When it runs out in step 5, the revoke fails.
+
+A failure in steps 2 to 4 undoes the change. The rules stay as they were. A new token that was minted or may have been minted is revoked as at exit. The old token stays in the file. A failure in step 5 keeps the change. The record of the old token stays for the next change or the stop step. The old token stays valid at GitLab until a revoke succeeds.
+
+### On remove
+
+A remove only takes rules away, so it lists no projects. It uses the project list of the start or of the last kept add. A project created or renamed since then is matched as it was in that list. Reusing the list never adds a project. It also keeps a slow or failing project list out of the remove.
+
+1. Change the rules of the session.
+2. Delete `gitlab/token`. Then revoke the old token and delete its record, as in [Revoke](#revoke).
+3. Match the known projects against the new rules and the default grants from the start.
+4. Write the pending record of the new token, then mint it, then write its record with the `id`.
+5. Write the new token to `gitlab/token`.
+
+Steps 2 to 5 have the same time budget of 2 minutes 30 seconds. When it runs out, the remove fails. A revoke cut off by the budget counts as a failed revoke. The record of the old token stays for the next change or the stop step.
+
+A failure in any step keeps the change and leaves the session without a token:
+
+- The rules stay as changed.
+- When the file cannot be deleted in step 2, the remove still revokes the old token, then fails.
+- When the revoke of the old token fails, nothing is minted. The record of the old token stays for the next change or the stop step. The old token stays valid at GitLab until a revoke succeeds.
+- When the mint or the write fails, a new token that was minted or may have been minted is revoked as at exit. The file is deleted.
+- The command exits 1. git and `glab` then have no token, as in a session that minted nothing at start. A later change can mint again.
+
+So the agent may have no GitLab access for a moment, during a remove or after a failed one. When the revoke of the old token succeeds, it never has wider access than the rules ask for. When the revoke fails, the token file is still deleted, so git and `glab` lose the token. A copy the agent made stays usable, see [Accepted risks](#accepted-risks).
+
+### No project left
+
+When no project matches after a change, nothing is minted. The old token is revoked and `gitlab/token` is deleted. git and `glab` then have no token, as in a session that minted nothing at start. A later change can mint again.
+
+### Other rules
+
+- The default grants and their remotes are the ones from the start. A remote changed during the session changes nothing, see [current-repo.md](current-repo.md).
+- A rule that matches no project gets the same warning as at start. A new rule from `add gitlab` that matches no project fails the change, see [control.md](control.md#add-gitlab).
+- Warnings of a change go to the stderr of the command and to the session log, never to the terminal of the session. This holds for every warning above, for example a rule that matches no project or a failed revoke of the old token. The stderr of a `glab` re-read during a change is captured too. On failure it goes into the error of the command.
+- Each change runs alone, like every change through the control channel. The stop step does not wait for the HTTP calls of a running change. It cancels them. An add is then undone and a remove fails, as on a failure. A token that was minted or may have been minted keeps its record, and the stop step revokes it by that record, see [session.md](session.md#stop).
+- A git or `glab` call in the container that runs during a change can still use the old token. Once the old token is revoked, such a call gets 401. A retry uses the new token.
 
 ## In the container
 
 The session token reaches the container as a file, the same way as the AWS credentials:
 
-- stillsuit writes it to `<session>/gitlab/token`, mode 0600, in a dir with mode 0700, right after the mint. It is written once, in place, and holds only the token.
-- The dir is mounted read-only at `/etc/stillsuit/gitlab`.
-- No env var holds the token. An env var would be inherited by every child process of the agent and shows up in env dumps, as the Claude token does, see [credentials.md](credentials.md). A file in a mounted dir also leaves room for a refresh in a running session later.
-- When no token was minted, there is no file, no `STILLSUIT_GITLAB_HOST`, no `STILLSUIT_GITLAB_ROOT` and no git config for GitLab.
+- stillsuit writes it to `<session>/gitlab/token`, mode 0600, in a dir with mode 0700, right after the mint. It holds only the token. A change during the session writes the new token in place, never by atomic rename, or deletes the file when nothing is minted, see [Changes during a session](#changes-during-a-session). A reader can see a half-written file during a rewrite. The call then fails, and a retry works. This is accepted, as for the AWS files.
+- The dir is mounted read-only at `/etc/stillsuit/gitlab` in every session with a `gitlab` section, also when nothing was minted at start. The dir is then empty.
+- No env var holds the token. An env var would be inherited by every child process of the agent and shows up in env dumps, as the Claude token does, see [credentials.md](credentials.md). A file in a mounted dir also lets a running session swap the token.
+- With a `gitlab` section, the session always sets `STILLSUIT_GITLAB_HOST`, `STILLSUIT_GITLAB_ROOT` with a context root, and the git config below, also when nothing was minted. The env of a running container cannot change, so a later change could not set them, see [control.md](control.md#gitlab-setup-at-start). Without a `gitlab` section none of them is set.
 
 git config, set through `GIT_CONFIG_*` in this order, see [container.md](container.md#git). `<host>` is the host name in lowercase. `<base>` is `https://<host>/<root>` with a context root and `https://<host>` without one, see [Context root](#context-root).
 
 | Key | Value |
 | --- | --- |
 | `credential.<base>.helper` | empty |
-| `credential.<base>.helper` | `!f() { if [ "$1" = get ]; then printf 'username=oauth2\npassword=%s\n' "$(cat /etc/stillsuit/gitlab/token)"; fi; }; f` |
+| `credential.<base>.helper` | `!f() { if [ "$1" = get ] && [ -s /etc/stillsuit/gitlab/token ]; then printf 'username=oauth2\npassword=%s\n' "$(cat /etc/stillsuit/gitlab/token)"; fi; }; f` |
 | `http.<base>/.followRedirects` | `false` |
 | `url.<base>/.insteadOf` | `git@<host>:` |
 | `url.<base>/.insteadOf` | `ssh://git@<host>/` |
@@ -262,6 +318,7 @@ How the token stays on the GitLab host:
 - With a context root, the helper and `followRedirects` apply only under the root. git matches the path of a `credential.<url>` or `http.<url>` key by whole segments, without `credential.useHttpPath`. `https://<host>/git` covers `https://<host>/git/team/app.git`, but not `https://<host>/gitx/...` or `https://<host>/other/...`. Other paths on the host get no session token.
 - The empty helper value resets the helper list. `GIT_CONFIG_*` entries are read after the system, global and repo config, so helpers from those files neither answer for the host nor get its credential to store.
 - The helper answers only `get`. It ignores `store` and `erase`.
+- The helper answers only when the token file exists and is not empty. Otherwise git gets no credential and, with `GIT_TERMINAL_PROMPT=0`, fails at once for a project that needs one. A public project can still be cloned.
 - git follows no redirects under `<base>`. Other paths on the host get no token, so their redirects carry none. A renamed project answers with a redirect, so use the new path.
 
 Other rules:
@@ -275,7 +332,7 @@ Other rules:
 
 The image has `glab` and a wrapper at `/usr/local/bin/glab`, ahead of the real `glab` in `PATH`, see [image.md](image.md#the-glab-wrapper). The wrapper runs the real `glab` with the session token for the GitLab host.
 
-- Without the token file or without `STILLSUIT_GITLAB_HOST`, it exits 1 with a message and does not run `glab`.
+- Without the token file, with an empty token file or without `STILLSUIT_GITLAB_HOST`, it exits 1 with a message and does not run `glab`. Without a token the message says that the session has no GitLab token and to run `stillsuit add gitlab` on the host.
 - It unsets `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN`.
 - It reads the token from `/etc/stillsuit/gitlab/token` on each call and sets `GITLAB_TOKEN` to it. The token is in the env of `glab` and its child processes only, never in the env of the agent.
 - It sets `GITLAB_HOST` to the value of `STILLSUIT_GITLAB_HOST`, the host name in lowercase, without scheme, port or context root.
@@ -301,7 +358,7 @@ The test route is a fake `glab` on `PATH` that records its env and args. It chec
 - the outer `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` are removed
 - the `GLAB_*` values
 - `GITLAB_SUBFOLDER` with and without `STILLSUIT_GITLAB_ROOT`
-- exit 1 when the token file or `STILLSUIT_GITLAB_HOST` is missing
+- exit 1 when the token file or `STILLSUIT_GITLAB_HOST` is missing, or the token file is empty
 
 The image integration test runs the wrapper with and without the token file.
 
@@ -340,7 +397,7 @@ Basic auth works with user `oauth2` and the token. Not verified: whether the tok
 | Case | Result |
 | --- | --- |
 | `gitlab` section, `glab` missing | preflight error, exit 1 |
-| `glab` in the container without a session token | the wrapper exits 1 with a message |
+| `glab` in the container without a session token | the wrapper exits 1. The message points to `stillsuit add gitlab` on the host |
 | `glab` has no token for the host | preflight error, exit 1. The message says to run `glab auth login --hostname <host>`, with `/<root>` added when there is a context root. `glab` splits that into the host name and its `subfolder` setting |
 | the keyring cannot be read, or `glab` times out | preflight error, exit 1, with the `glab` error |
 | the host token is rejected (401) or lacks `api` (403) | start error, exit 1, with a hint, see [Host token](#host-token) |
@@ -348,21 +405,25 @@ Basic auth works with user `oauth2` and the token. Not verified: whether the tok
 | the first project list page answers 404 or a redirect (3xx) | the project list fails. The message says to check the context root in `gitlab.host` |
 | a rule matches no project | one warning line per rule, with its number and `match`. The start goes on |
 | a default grant of `read` or `write` names a project that is not in the project list | one warning line with the project path and the remote. The start goes on |
-| no project matches any rule or default grant | one warning line, only when the config has rules or a default grant names a project. Nothing is minted and no GitLab git config is set |
+| no project matches any rule or default grant | one warning line, only when the config has rules or a default grant names a project. Nothing is minted. The mount, the env and the git config are set all the same, see [In the container](#in-the-container) |
 | the pending record cannot be written | start error, exit 1. Nothing is minted |
 | the token record or `gitlab/token` cannot be written after the mint | start error, exit 1. The token is revoked as at exit |
 | the mint fails or times out | start error, exit 1, with the GitLab status and message. The pending record is handled as at exit |
 | Ctrl-C during the mint | the start aborts with exit 130. The pending record is handled as at exit |
 | revoke at exit fails | one warning line, the record stays, see [Revoke at exit](#revoke-at-exit) |
+| an add fails to list, mint or write, or runs out of time | the add is undone, the old token stays, exit 1 for the command, see [On add](#on-add) |
+| the write of the new token file fails during an add, and so does the write back of the old token | the file is deleted, the add is undone, exit 1. The session has no token in the container until the next change |
+| the revoke of the old token after an add fails | one warning line, the add stays, the record stays for the next change or the stop step |
+| a remove fails to delete the file, revoke the old token, mint or write, or runs out of time | the remove stays, the token file is deleted, a new token is revoked, exit 1. A failed revoke keeps the record of the old token for the next change or the stop step. The session has no token in the container until the next change, see [On remove](#on-remove) |
 | cleanup at start fails | one warning line per record, the start goes on |
 
-Errors and log lines never hold a token. They may hold the token name, the token id and the GitLab message. The log writer scrubs the session token and every host token read from `glab`, also the one read again at exit, from every line, as it does for the GitHub token.
+Errors and log lines never hold a token. They may hold the token name, the token id and the GitLab message. The log writer scrubs every session token minted in the session and every host token read from `glab`, at start, during a change and at exit, from every line, as it does for the GitHub token.
 
 ## Logging
 
 The session log gets:
 
-- one `gitlab: token minted id=<id> name=<name> expires=<date> read=<n> write=<n>` line, with the number of projects per set
+- one `gitlab: token minted id=<id> name=<name> expires=<date> read=<n> write=<n>` line, with the number of projects per set, at start and at each change
 - one `gitlab: rule <n> (<match>) matches no project` line per such rule
 - one `gitlab: default <level> for <path> (remote <name>)` line per project that got the default grant, or `not in project list` in place of the level
 - the project paths per set, one line each
@@ -379,8 +440,10 @@ The session log gets:
 | `write` lets the agent create, edit and comment on any merge request in the project, also those of other people. It can change title, description, labels, draft state and target branch. | The agent needs to update its own merge requests. GitLab has no permission for own merge requests only. Merging stays under the project's approval and protected branch rules. Give `write` only to projects where that is acceptable. |
 | `read` also gives the member list, labels and tags of each project. | Low risk. The agent can reach the same facts through git and the merge requests. |
 | `read_user` lets the agent read the developer's own profile through `GET /user`. | `glab` needs it for `@me`, `repo clone` and more. It covers the developer only, not other users. |
-| Projects created during the session are not covered until the next start. | Rules become project ids at start. |
-| One inactive `stillsuit-<session id>` token per session stays in the developer's token list. | GitLab cannot delete tokens, only revoke them. The UI hides inactive tokens by default. |
+| Projects created during the session are not covered until the next start or the next `add gitlab`. | Rules become project ids at start and at each add. A remove reuses the last list. Reusing the list never adds a project. |
+| One inactive `stillsuit-<session id>` token per session, and one more per change, stays in the developer's token list. | GitLab cannot delete tokens, only revoke them. The UI hides inactive tokens by default. |
+| After a change, the old token stays valid at GitLab when its revoke fails, until a later revoke succeeds. After a remove, the token file is still deleted, so git and `glab` lose the token. A copy the agent made stays usable. A `remove gitlab` does not take back access the agent already used. | An add warns, a remove fails with exit 1 and leaves the session without a token. Every later change and the stop step retry the revoke first. The token still expires after at most 48 hours. Remove narrows what comes next, as for GitHub. |
+| A failed `remove gitlab` leaves the session without a GitLab token until the next change. A successful one leaves it without a token for a moment. | A remove fails closed. The agent may lose access for a while. When the revoke of the old token succeeds, it never gets wider access than the rules ask for. |
 | `http.<url>.*` settings in git use the most specific URL, unlike credential helpers. A repo config such as `http.<base>/group/.followRedirects=true` overrides the stillsuit entry. | Only the agent can write repo config, and it can read the token anyway. |
 
 ## Rejected ideas
