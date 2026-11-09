@@ -200,7 +200,7 @@ func Start(ctx context.Context, cfg Config) (*Token, error) {
 	rec := record{
 		Session:   id,
 		Host:      cfg.GitLab.Loaded(),
-		Name:      tokenName(id),
+		Name:      tokenName(id, 0),
 		ExpiresAt: cfg.now().UTC().AddDate(0, 0, tokenDays).Format(dateLayout),
 	}
 	if err := writeRecord(cfg.Home, rec); err != nil {
@@ -251,7 +251,7 @@ func (t *Token) revoke(ctx context.Context) error {
 		}
 	}
 	if err == nil && len(ids) > 0 {
-		err = removeRecord(t.cfg.Home, t.rec.Session)
+		err = removeRecord(t.cfg.Home, t.rec.stem())
 	}
 	return logRevoke(t.cfg.Log, "revoke", t.rec, ids, err)
 }

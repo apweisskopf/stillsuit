@@ -645,20 +645,25 @@ func TestGlabWrapperRereadsToken(t *testing.T) {
 	}
 }
 
+func ptr(s string) *string { return &s }
+
 func TestGlabWrapperRefusesWithoutConfig(t *testing.T) {
 	for name, tc := range map[string]struct {
-		token bool
+		// token is nil for no file, "" for an empty file.
+		token *string
 		env   []string
 		want  string
 	}{
-		"no token file": {false, []string{"STILLSUIT_GITLAB_HOST=h.example.com"}, "no GitLab session token file"},
-		"no host var":   {true, nil, session.EnvGitLabHost + " is not set"},
-		"empty host":    {true, []string{session.EnvGitLabHost + "="}, session.EnvGitLabHost + " is not set"},
+		"no token file":    {nil, []string{"STILLSUIT_GITLAB_HOST=h.example.com"}, "session has no GitLab token"},
+		"empty token file": {ptr(""), []string{"STILLSUIT_GITLAB_HOST=h.example.com"}, "session has no GitLab token"},
+		"no host var":      {ptr("tok"), nil, session.EnvGitLabHost + " is not set"},
+		"empty host":       {ptr("tok"), []string{session.EnvGitLabHost + "="}, session.EnvGitLabHost + " is not set"},
+		"nothing":          {nil, nil, session.EnvGitLabHost + " is not set"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, wrapper, tokenFile := glabWrapperSetup(t)
-			if tc.token {
-				if err := os.WriteFile(tokenFile, []byte("tok"), 0o600); err != nil {
+			if tc.token != nil {
+				if err := os.WriteFile(tokenFile, []byte(*tc.token), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

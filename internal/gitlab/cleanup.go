@@ -33,26 +33,29 @@ func cleanup(ctx context.Context, cfg Config, c *client) {
 	if err := removeStaleTemps(cfg.Home, cfg.now()); err != nil {
 		warn(cfg, fmt.Sprintf("gitlab: cleanup: temp files: %v", err))
 	}
-	ids, err := recordIDs(cfg.Home)
+	stems, err := recordStems(cfg.Home)
 	if err != nil {
 		warn(cfg, fmt.Sprintf("gitlab: cleanup: %v", err))
 		return
 	}
-	for _, id := range ids {
+	for _, stem := range stems {
+		// The session of the record is the session of every record with
+		// the same session id, so a live session keeps all its records.
+		id, _ := splitStem(stem)
 		if id == cfg.SessionID {
 			continue
 		}
-		r, err := readRecord(recordPath(cfg.Home, id), id)
+		r, err := readRecord(recordPath(cfg.Home, stem), stem)
 		if errors.Is(err, fs.ErrNotExist) {
 			// Deleted by a parallel start.
 			continue
 		}
 		if err != nil {
-			warn(cfg, fmt.Sprintf("gitlab: cleanup: token record %s.json kept, cannot read it: %v", clean(id), err))
+			warn(cfg, fmt.Sprintf("gitlab: cleanup: token record %s.json kept, cannot read it: %v", clean(stem), err))
 			continue
 		}
 		if r.expired(cfg.now()) {
-			if err := removeRecord(cfg.Home, id); err != nil {
+			if err := removeRecord(cfg.Home, stem); err != nil {
 				warn(cfg, fmt.Sprintf("gitlab: cleanup name=%s id=%s expired, delete record failed: %v", r.Name, r.idText(), err))
 				continue
 			}
@@ -64,7 +67,7 @@ func cleanup(ctx context.Context, cfg Config, c *client) {
 		}
 		ids, err := revokeRecord(ctx, c, r)
 		if err == nil && len(ids) > 0 {
-			err = removeRecord(cfg.Home, id)
+			err = removeRecord(cfg.Home, stem)
 		}
 		if err := logRevoke(cfg.Log, "cleanup", r, ids, err); err != nil {
 			fmt.Fprintf(cfg.Stderr, "stillsuit: warning: %s\n", err)

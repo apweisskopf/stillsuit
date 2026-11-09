@@ -230,7 +230,7 @@ At start, before the mint, stillsuit goes through the token records of other ses
 - A record whose expiry date has passed is deleted without a call, whatever the session state. Passed means today in UTC is on or after `expires_at`.
 - A record for another host is skipped until it expires. stillsuit has a host token for the configured host only. The record's `host` must equal the configured `host` as loaded, context root included. A record with another context root is skipped too, so a revoke never goes to another base URL than its mint.
 - A record that cannot be read or parsed gets one warning line and is kept.
-- A temp file of a record write, `.<id>.tmp-*` in the records dir, is deleted when it is older than 1 minute. A younger one may belong to a write in progress.
+- A temp file of a record write, `.<id>.tmp-*` or `.<id>-<n>.tmp-*` in the records dir, is deleted when it is older than 1 minute. A younger one may belong to a write in progress.
 - On a system without working file locks, for example some NFS homes, the sweep does nothing, and the cleanup revokes nothing either. It only deletes expired records and stale temp files.
 
 Cleanup errors never stop the start. Each failure gets one warning line and the record stays.

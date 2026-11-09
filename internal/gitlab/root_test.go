@@ -319,9 +319,9 @@ func TestContextRootCleanup(t *testing.T) {
 
 // With a context root the git config keys hold <base> and
 // STILLSUIT_GITLAB_ROOT is set.
-func TestWriteTokenContextRoot(t *testing.T) {
+func TestSetupContextRoot(t *testing.T) {
 	s := newSession(t)
-	c, err := WriteToken(s, config.GitLab{Host: "gitlab.example.com", Root: "git/sub"}, fakeToken)
+	c, err := Setup(s, config.GitLab{Host: "gitlab.example.com", Root: "git/sub"})
 	if err != nil {
 		t.Fatal(err)
 	}

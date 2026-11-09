@@ -156,8 +156,11 @@ func runGitLabSession(t *testing.T, h *sessionHarness, tag, network string, g co
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	contrib, err := gitlab.WriteToken(s, g, fakeGitLabTok)
+	contrib, err := gitlab.Setup(s, g)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gitlab.WriteToken(s, fakeGitLabTok); err != nil {
 		t.Fatal(err)
 	}
 

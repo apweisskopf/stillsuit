@@ -2,12 +2,13 @@
 # Runs the real glab with the stillsuit session token for the GitLab host.
 # The token is only in the env of glab, never in the env of the agent.
 token_file=/etc/stillsuit/gitlab/token
-if [ ! -f "$token_file" ]; then
-    echo "glab: no GitLab session token file. GitLab is not configured for this session." >&2
-    exit 1
-fi
 if [ -z "${STILLSUIT_GITLAB_HOST:-}" ]; then
     echo "glab: STILLSUIT_GITLAB_HOST is not set. GitLab is not configured for this session." >&2
+    exit 1
+fi
+# A missing or empty file means no token.
+if [ ! -s "$token_file" ]; then
+    echo "glab: this session has no GitLab token. Run stillsuit add gitlab on the host." >&2
     exit 1
 fi
 # Outer values must not win over the session token.

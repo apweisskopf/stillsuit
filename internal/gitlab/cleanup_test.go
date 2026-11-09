@@ -30,7 +30,7 @@ func cleanupSetup(t *testing.T) (*fakeGitLab, Config, *syncBuffer, *bytes.Buffer
 // in the fake.
 func otherRecord(t *testing.T, f *fakeGitLab, home, id string, tokenID int64, expires string) {
 	t.Helper()
-	r := record{Session: id, Host: testHost, Name: tokenName(id), ExpiresAt: expires, ID: tokenID}
+	r := record{Session: id, Host: testHost, Name: tokenName(id, 0), ExpiresAt: expires, ID: tokenID}
 	if err := writeRecord(home, r); err != nil {
 		t.Fatal(err)
 	}

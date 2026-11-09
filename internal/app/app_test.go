@@ -253,11 +253,12 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			}
 			return fakeGitLabToken{r}, r.step("gitlab mint")
 		},
-		writeGitLabToken: func(s *session.Session, g config.GitLab, token string) (session.Contribution, error) {
+		setupGitLab: gitlab.Setup,
+		writeGitLabToken: func(s *session.Session, token string) error {
 			if err := r.step("gitlab write"); err != nil {
-				return session.Contribution{}, err
+				return err
 			}
-			return gitlab.WriteToken(s, g, token)
+			return gitlab.WriteToken(s, token)
 		},
 		revokeContext: revokeContext,
 		startProxy: func(context.Context, ghproxy.Config) (proxy, error) {
@@ -831,28 +832,43 @@ func TestRunWithoutGitLab(t *testing.T) {
 	}
 }
 
+// A gitlab section with no matching project still sets up GitLab in the
+// container: the mount, the env and the git config. Only the token file
+// and the revoke are missing.
 func TestRunGitLabNoMint(t *testing.T) {
 	r := &recorder{gitlabNoMint: true}
 	r.home = t.TempDir()
-	if _, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), gitlabOptions(r, t, io.Discard)); err != nil {
+	o := gitlabOptions(r, t, io.Discard)
+	o.GitLab.Root = "git"
+	if _, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), o); err != nil {
 		t.Fatal(err)
 	}
 	if contains(r.events, "gitlab write") || contains(r.events, "revoke gitlab") {
 		t.Errorf("events: %v", r.events)
 	}
-	for _, m := range r.spec.Contribution.Mounts {
-		if m.Container == gitlab.ContainerDir {
-			t.Errorf("gitlab mount without a token: %+v", m)
-		}
+	want := filepath.Join(r.session.Dir, "gitlab")
+	if !slices.ContainsFunc(r.spec.Contribution.Mounts, func(m session.Mount) bool {
+		return m.Container == gitlab.ContainerDir && m.ReadOnly && m.Host == want
+	}) {
+		t.Errorf("no gitlab mount in %+v", r.spec.Contribution.Mounts)
 	}
-	if len(r.spec.Contribution.GitConfig) != 0 {
-		t.Errorf("git config without a token: %+v", r.spec.Contribution.GitConfig)
+	wantC, err := gitlab.Setup(r.session, *o.GitLab)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := r.spec.Contribution.Env[session.EnvGitLabHost]; ok {
-		t.Errorf("%s without a token", session.EnvGitLabHost)
+	var wantKeys, gotKeys []string
+	for _, e := range wantC.GitConfig {
+		wantKeys = append(wantKeys, e.Key)
 	}
-	if _, ok := r.spec.Contribution.Env[session.EnvGitLabRoot]; ok {
-		t.Errorf("%s without a token", session.EnvGitLabRoot)
+	for _, e := range r.spec.Contribution.GitConfig {
+		gotKeys = append(gotKeys, e.Key)
+	}
+	if !slices.Equal(gotKeys, wantKeys) || len(wantKeys) != 5 {
+		t.Errorf("git config keys %v, want the 5 GitLab entries %v", gotKeys, wantKeys)
+	}
+	env := r.spec.Contribution.Env
+	if env[session.EnvGitLabHost] != "gitlab.example.test" || env[session.EnvGitLabRoot] != "git" {
+		t.Errorf("env %s=%q %s=%q", session.EnvGitLabHost, env[session.EnvGitLabHost], session.EnvGitLabRoot, env[session.EnvGitLabRoot])
 	}
 }
 

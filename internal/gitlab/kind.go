@@ -9,9 +9,59 @@ import (
 	"stillsuit/internal/control"
 )
 
-// SourceConfig is the source of every GitLab rule. A running session
-// cannot add rules yet.
-const SourceConfig = "config"
+// Sources of a rule in the session list.
+const (
+	// SourceConfig is a rule from the gitlab section of the config.
+	SourceConfig = "config"
+	// SourceAdded is a rule added with stillsuit add gitlab.
+	SourceAdded = "added"
+)
+
+// AddArgs is the payload of add gitlab.
+type AddArgs struct {
+	Match       string `json:"match"`
+	Permissions string `json:"permissions"`
+	// Last puts the rule at the end of the list instead of the front.
+	Last bool `json:"last,omitempty"`
+}
+
+// AddResult is the answer to add gitlab.
+type AddResult struct {
+	// Number is the number of the new rule, counted from 1.
+	Number int `json:"number"`
+	// Rule is the new rule.
+	Rule ListRule `json:"rule"`
+	// Replaced are the rules with the same match that the add removed.
+	Replaced []ListRule `json:"replaced,omitempty"`
+	// Read and Write are the numbers of projects per permission set of
+	// the new token.
+	Read  int `json:"read"`
+	Write int `json:"write"`
+	// Warnings are the warnings of the change, for example a failed
+	// revoke of the old token with its name and id. The command prints
+	// them to stderr.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// RemoveArgs is the payload of remove gitlab.
+type RemoveArgs struct {
+	Matches []string `json:"matches"`
+}
+
+// RemoveResult is the answer to remove gitlab.
+type RemoveResult struct {
+	// Removed are the rules that the remove took, in list order.
+	Removed []ListRule `json:"removed"`
+	// Read and Write are the numbers of projects per permission set of
+	// the new token. Both are 0 when no project is left.
+	Read  int `json:"read"`
+	Write int `json:"write"`
+	// NoProject is true when no project is left, so nothing was minted and
+	// the session has no GitLab token.
+	NoProject bool `json:"no_project,omitempty"`
+	// Warnings are the warnings of the change, see AddResult.
+	Warnings []string `json:"warnings,omitempty"`
+}
 
 // ListItems is the list of gitlab. Rules are in order, so rule n is
 // Rules[n-1].
@@ -28,7 +78,7 @@ type ListItems struct {
 type ListRule struct {
 	Match       string `json:"match"`
 	Permissions string `json:"permissions"`
-	// Source is SourceConfig.
+	// Source is SourceConfig or SourceAdded.
 	Source string `json:"source"`
 }
 

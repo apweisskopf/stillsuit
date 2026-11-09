@@ -4,7 +4,7 @@
 // Start: project dir and added dir guard, log, pin check of the current
 // repo, preflight with the GitLab host token, pin write and default
 // grant lines, container sweep, dir sweep, session and session record,
-// GitHub token, GitLab cleanup, mint and token file, Claude token, CA,
+// GitHub token, GitLab setup, cleanup, mint and token file, Claude token, CA,
 // image, AWS credentials, Claude dir, GitHub proxy, SSH dir and SSH agent
 // filter, control channel, NFS check, container. The cheap checks come
 // first, so a missing login fails before the slow image build.
@@ -152,8 +152,11 @@ type steps struct {
 	ghToken     func(ctx context.Context) (string, error)
 	// gitlabStart returns a nil token when nothing was minted, see
 	// gitlab.Start.
-	gitlabStart      func(ctx context.Context, c gitlab.Config) (gitlabToken, error)
-	writeGitLabToken func(s *session.Session, g config.GitLab, token string) (session.Contribution, error)
+	gitlabStart func(ctx context.Context, c gitlab.Config) (gitlabToken, error)
+	// setupGitLab makes the gitlab/ dir and returns the mount, env and git
+	// config, see gitlab.Setup.
+	setupGitLab      func(s *session.Session, g config.GitLab) (session.Contribution, error)
+	writeGitLabToken func(s *session.Session, token string) error
 	// revokeContext is the context of the GitLab revoke at exit.
 	revokeContext  func() (context.Context, context.CancelFunc)
 	startProxy     func(ctx context.Context, c ghproxy.Config) (proxy, error)
@@ -200,6 +203,7 @@ func realSteps() steps {
 			}
 			return t, err
 		},
+		setupGitLab:      gitlab.Setup,
 		writeGitLabToken: gitlab.WriteToken,
 		revokeContext:    revokeContext,
 		startProxy: func(ctx context.Context, c ghproxy.Config) (proxy, error) {
@@ -506,11 +510,15 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("github token: %w", err))
 	}
 	log.Add(ghTok)
-	// Nothing GitLab-related without a gitlab section, and nothing in the
-	// container when no project matched.
+	// Nothing GitLab-related without a gitlab section. With one, the
+	// mount, env and git config are always set, also when no project
+	// matched, because the env of a running container cannot change.
 	var gitlabC session.Contribution
 	var gitlabDefaults []gitlab.ListDefault
 	if o.GitLab != nil {
+		if gitlabC, err = st.setupGitLab(s, *o.GitLab); err != nil {
+			return fail(fmt.Errorf("gitlab setup: %w", err))
+		}
 		tok, err := st.gitlabStart(startCtx, gitlab.Config{
 			GitLab:      o.GitLab,
 			Defaults:    defaults.gitlab,
@@ -539,7 +547,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			return fail(err)
 		}
 		if tok != nil {
-			if gitlabC, err = st.writeGitLabToken(s, *o.GitLab, tok.Value()); err != nil {
+			if err = st.writeGitLabToken(s, tok.Value()); err != nil {
 				return fail(fmt.Errorf("gitlab token file: %w", err))
 			}
 		}

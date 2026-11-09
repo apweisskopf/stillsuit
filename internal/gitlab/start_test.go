@@ -287,7 +287,7 @@ func TestStartNoProjectMatches(t *testing.T) {
 		t.Errorf("%d mints", n)
 	}
 	if _, err := os.Stat(RecordsDir(cfg.Home)); err == nil {
-		if ids, _ := recordIDs(cfg.Home); len(ids) != 0 {
+		if ids, _ := recordStems(cfg.Home); len(ids) != 0 {
 			t.Errorf("records %v", ids)
 		}
 	}
@@ -332,7 +332,7 @@ func TestStartRejectedHostToken(t *testing.T) {
 			!strings.Contains(err.Error(), "GET /api/v4/projects") || strings.Contains(err.Error(), fakeHostToken) {
 			t.Errorf("%d: got %v %v", status, tok, err)
 		}
-		if ids, _ := recordIDs(cfg.Home); len(ids) != 0 {
+		if ids, _ := recordStems(cfg.Home); len(ids) != 0 {
 			t.Errorf("%d: records %v", status, ids)
 		}
 	}

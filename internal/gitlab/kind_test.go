@@ -136,3 +136,27 @@ func TestStartOnDefaults(t *testing.T) {
 		})
 	}
 }
+
+// The payloads of add and remove keep their JSON shape. The command side
+// and the session side share these types.
+func TestChangePayloadsJSON(t *testing.T) {
+	b, err := json.Marshal(AddArgs{Match: "team/app", Permissions: "read", Last: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"match":"team/app","permissions":"read","last":true}` {
+		t.Errorf("AddArgs %s", b)
+	}
+	b, _ = json.Marshal(RemoveArgs{Matches: []string{"a/b", "c/d"}})
+	if string(b) != `{"matches":["a/b","c/d"]}` {
+		t.Errorf("RemoveArgs %s", b)
+	}
+	b, _ = json.Marshal(AddResult{Number: 1, Rule: ListRule{Match: "a/b", Permissions: "write", Source: SourceAdded}, Read: 2, Write: 3})
+	if string(b) != `{"number":1,"rule":{"match":"a/b","permissions":"write","source":"added"},"read":2,"write":3}` {
+		t.Errorf("AddResult %s", b)
+	}
+	b, _ = json.Marshal(RemoveResult{Removed: []ListRule{}, NoProject: true})
+	if string(b) != `{"removed":[],"read":0,"write":0,"no_project":true}` {
+		t.Errorf("RemoveResult %s", b)
+	}
+}
