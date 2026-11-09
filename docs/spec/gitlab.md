@@ -243,7 +243,7 @@ Revoked and expired tokens stay in the developer's token list. GitLab cannot del
 
 `stillsuit add gitlab` and `remove gitlab` change the rules of a running session, see [control.md](control.md#gitlab). A token cannot change its scope, so each change swaps the token. An add keeps the old token until the new one is in place. A remove fails closed: it takes the old token away first.
 
-The session keeps the record of an old token whose revoke failed. Every later change retries the revoke of these records first, as in [Revoke](#revoke). A retry that fails keeps the record and gets one warning line. It does not stop the change. The stop step retries them too, see [Revoke at exit](#revoke-at-exit).
+The session keeps the record of an old token whose revoke failed. Every later change retries the revoke of these records first, as in [Revoke](#revoke). The retry runs inside the time budget of the change, with a cap of 20 seconds for all records together. A retry that fails or that the cap cuts off keeps the record and gets one warning line. It does not stop the change. The stop step retries them too, see [Revoke at exit](#revoke-at-exit).
 
 ### On add
 
@@ -253,7 +253,7 @@ The session keeps the record of an old token whose revoke failed. Every later ch
 4. Write the new token to `gitlab/token`, in place. If the write fails, write the old token back. If that fails too, delete the file, so no reader gets a cut token. The session then has no token in the container until the next change, and the command says so.
 5. Revoke the old token and delete its record, as in [Revoke](#revoke).
 
-Steps 2 to 5 have a time budget of 2 minutes 30 seconds, below the wait of the command, see [control.md](control.md#control-channel). The project list keeps its own cap of 2 minutes within it. When the budget runs out in steps 2 to 4, the change fails. When it runs out in step 5, the revoke fails.
+The retry of old records and steps 2 to 5 have a time budget of 2 minutes 30 seconds, below the wait of the command, see [control.md](control.md#control-channel). The project list keeps its own cap of 2 minutes within it. The revoke of a new token after a failure gets its own 20 seconds after the budget. So a change ends within 2 minutes 50 seconds. When the budget runs out in steps 2 to 4, the change fails. When it runs out in step 5, the revoke fails.
 
 A failure in steps 2 to 4 undoes the change. The rules stay as they were. A new token that was minted or may have been minted is revoked as at exit. The old token stays in the file. A failure in step 5 keeps the change. The record of the old token stays for the next change or the stop step. The old token stays valid at GitLab until a revoke succeeds.
 
@@ -267,15 +267,16 @@ A remove only takes rules away, so it lists no projects. It uses the project lis
 4. Write the pending record of the new token, then mint it, then write its record with the `id`.
 5. Write the new token to `gitlab/token`.
 
-Steps 2 to 5 have the same time budget of 2 minutes 30 seconds. When it runs out, the remove fails. A revoke cut off by the budget counts as a failed revoke. The record of the old token stays for the next change or the stop step.
+The retry of old records and steps 2 to 5 have the same time budget of 2 minutes 30 seconds, and the revoke of a new token the same 20 seconds after it. When the budget runs out, the remove fails. A revoke cut off by the budget counts as a failed revoke. The record of the old token stays for the next change or the stop step.
 
 A failure in any step keeps the change and leaves the session without a token:
 
 - The rules stay as changed.
-- When the file cannot be deleted in step 2, the remove still revokes the old token, then fails.
+- When the file cannot be deleted in step 2, the remove still revokes the old token. Then it tries the delete again. When that fails too, it empties the file. Then the remove fails.
 - When the revoke of the old token fails, nothing is minted. The record of the old token stays for the next change or the stop step. The old token stays valid at GitLab until a revoke succeeds.
 - When the mint or the write fails, a new token that was minted or may have been minted is revoked as at exit. The file is deleted.
 - The command exits 1. git and `glab` then have no token, as in a session that minted nothing at start. A later change can mint again.
+- The error ends with "The session has no GitLab token until the next change". When the file can be neither deleted nor emptied, it ends with "The token file still holds the old token" instead.
 
 So the agent may have no GitLab access for a moment, during a remove or after a failed one. When the revoke of the old token succeeds, it never has wider access than the rules ask for. When the revoke fails, the token file is still deleted, so git and `glab` lose the token. A copy the agent made stays usable, see [Accepted risks](#accepted-risks).
 
@@ -288,6 +289,7 @@ When no project matches after a change, nothing is minted. The old token is revo
 - The default grants and their remotes are the ones from the start. A remote changed during the session changes nothing, see [current-repo.md](current-repo.md).
 - A rule that matches no project gets the same warning as at start. A new rule from `add gitlab` that matches no project fails the change, see [control.md](control.md#add-gitlab).
 - Warnings of a change go to the stderr of the command and to the session log, never to the terminal of the session. This holds for every warning above, for example a rule that matches no project or a failed revoke of the old token. The stderr of a `glab` re-read during a change is captured too. On failure it goes into the error of the command.
+- A failed change sends its warnings with the error. The command prints them before the error. A change that the stop step cuts off answers that the session is ending. Its warnings stay in the log.
 - Each change runs alone, like every change through the control channel. The stop step does not wait for the HTTP calls of a running change. It cancels them. An add is then undone and a remove fails, as on a failure. A token that was minted or may have been minted keeps its record, and the stop step revokes it by that record, see [session.md](session.md#stop).
 - A git or `glab` call in the container that runs during a change can still use the old token. Once the old token is revoked, such a call gets 401. A retry uses the new token.
 

@@ -1,9 +1,12 @@
 package gitlab
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"stillsuit/internal/config"
@@ -26,7 +29,7 @@ func listOf(t *testing.T, k control.Kind) ListItems {
 func TestKindList(t *testing.T) {
 	gl := &config.GitLab{Host: testHost, Rules: []config.GitLabRule{rule("team/**", "write"), rule("x/y", "read")}}
 	defs := []ListDefault{{Path: "g/app", Permissions: "read", Remote: "origin"}}
-	k := NewKind(gl, defs)
+	k := NewKind(gl, defs, nil)
 	want := ListItems{Section: true, Rules: []ListRule{
 		{Match: "team/**", Permissions: "write", Source: "config"},
 		{Match: "x/y", Permissions: "read", Source: "config"},
@@ -43,7 +46,7 @@ func TestKindList(t *testing.T) {
 }
 
 func TestKindListNoSection(t *testing.T) {
-	k := NewKind(nil, nil)
+	k := NewKind(nil, nil, nil)
 	if got := listOf(t, k); got.Section || len(got.Rules) != 0 || len(got.Defaults) != 0 {
 		t.Errorf("got %+v", got)
 	}
@@ -53,7 +56,7 @@ func TestKindListNoSection(t *testing.T) {
 }
 
 func TestKindSectionWithoutRules(t *testing.T) {
-	k := NewKind(&config.GitLab{Host: testHost, Rules: []config.GitLabRule{}}, nil)
+	k := NewKind(&config.GitLab{Host: testHost, Rules: []config.GitLabRule{}}, nil, nil)
 	if got := listOf(t, k); !got.Section || len(got.Rules) != 0 {
 		t.Errorf("got %+v", got)
 	}
@@ -62,13 +65,25 @@ func TestKindSectionWithoutRules(t *testing.T) {
 	}
 }
 
-func TestKindCannotChange(t *testing.T) {
-	k := NewKind(nil, nil)
-	if _, err := k.Add(context.Background(), nil); err == nil {
-		t.Error("add worked")
-	}
-	if _, err := k.Remove(context.Background(), nil); err == nil {
-		t.Error("remove worked")
+// Without a gitlab section a change fails with exit code 1 and a fail
+// line.
+func TestKindNoSection(t *testing.T) {
+	var log bytes.Buffer
+	k := NewKind(nil, nil, &log)
+	for _, op := range []string{"add", "remove"} {
+		var err error
+		if op == "add" {
+			_, err = k.Add(context.Background(), json.RawMessage(`{"match":"a/b","permissions":"read"}`))
+		} else {
+			_, err = k.Remove(context.Background(), json.RawMessage(`{"matches":["a/b"]}`))
+		}
+		var ce *control.Error
+		if !errors.As(err, &ce) || ce.Code != control.CodeFailed || !strings.Contains(ce.Message, "no gitlab section") {
+			t.Errorf("%s: %v", op, err)
+		}
+		if !strings.Contains(log.String(), "control: fail "+op+" gitlab reason=no-gitlab-section\n") {
+			t.Errorf("%s: log %q", op, log.String())
+		}
 	}
 }
 

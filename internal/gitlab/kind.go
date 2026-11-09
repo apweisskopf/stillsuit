@@ -3,6 +3,8 @@ package gitlab
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"slices"
 
 	"stillsuit/internal/config"
@@ -92,11 +94,16 @@ type ListDefault struct {
 	Remote string `json:"remote"`
 }
 
-// NewKind returns the session side of the gitlab kind. It only lists, the
-// rules and the default grants are fixed at start. gl is nil without a
-// gitlab section. defaults are the ones that Config.OnDefaults got.
-func NewKind(gl *config.GitLab, defaults []ListDefault) control.Kind {
-	k := &gitlabKind{defaults: slices.Clone(defaults)}
+// NewKind returns the gitlab kind of a session without a Live: one with
+// no gitlab section. It lists only. A change fails with exit code 1 and a
+// fail line in log. gl is nil without a gitlab section. defaults are the
+// ones that Config.OnDefaults got. A session with a section uses its Live
+// as the kind, see Open.
+func NewKind(gl *config.GitLab, defaults []ListDefault, log io.Writer) control.Kind {
+	if log == nil {
+		log = io.Discard
+	}
+	k := &gitlabKind{defaults: slices.Clone(defaults), log: log}
 	if gl != nil {
 		k.section = true
 		for _, r := range gl.Rules {
@@ -110,14 +117,28 @@ type gitlabKind struct {
 	section  bool
 	rules    []ListRule
 	defaults []ListDefault
+	log      io.Writer
 }
 
 func (k *gitlabKind) Add(context.Context, json.RawMessage) (json.RawMessage, error) {
-	return nil, control.UsageError("gitlab cannot be changed in a running session yet")
+	return nil, k.cannot("add")
 }
 
 func (k *gitlabKind) Remove(context.Context, json.RawMessage) (json.RawMessage, error) {
-	return nil, control.UsageError("gitlab cannot be changed in a running session yet")
+	return nil, k.cannot("remove")
+}
+
+// NoSection is the failure text when the session has no gitlab section.
+// The host commands use it too.
+const NoSection = "the session has no gitlab section. Add one to the config and start a new session"
+
+func (k *gitlabKind) cannot(op string) error {
+	if !k.section {
+		fmt.Fprintf(k.log, "control: fail %s gitlab reason=no-gitlab-section\n", op)
+		return control.FailedError(NoSection)
+	}
+	fmt.Fprintf(k.log, "control: fail %s gitlab reason=no-gitlab\n", op)
+	return control.FailedError("gitlab cannot be changed in this session")
 }
 
 func (k *gitlabKind) List() (json.RawMessage, error) {

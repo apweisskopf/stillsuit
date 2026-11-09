@@ -872,6 +872,57 @@ func TestRunGitLabNoMint(t *testing.T) {
 	}
 }
 
+// liveGitLab is a GitLab state that minted nothing at start and is the
+// gitlab kind of the session.
+type liveGitLab struct {
+	fakeGitLabToken
+	control.Kind
+}
+
+func (liveGitLab) Value() string { return "" }
+
+// A GitLab state with no token at start: no token file, but the revoke
+// step runs, since a change can mint later, and the state is the gitlab
+// kind. The token file path is the one the setup makes.
+func TestRunGitLabLiveWithoutMint(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	live := liveGitLab{fakeGitLabToken{r}, gitlab.NewKind(nil, nil, nil)}
+	st.gitlabStart = func(_ context.Context, c gitlab.Config) (gitlabToken, error) {
+		r.gitlabConfig = c
+		r.events = append(r.events, "gitlab")
+		return live, nil
+	}
+	if _, err := run(t.Context(), t.Context(), st, gitlabOptions(r, t, io.Discard)); err != nil {
+		t.Fatal(err)
+	}
+	if contains(r.events, "gitlab write") || !contains(r.events, "revoke gitlab") {
+		t.Errorf("events: %v", r.events)
+	}
+	if k, ok := r.controlConfig.Kinds.Get(control.KindGitLab); !ok || k != control.Kind(live) {
+		t.Errorf("gitlab kind %T", k)
+	}
+	if want := filepath.Join(r.session.Dir, "gitlab", "token"); r.gitlabConfig.TokenFile != want {
+		t.Errorf("token file %q, want %q", r.gitlabConfig.TokenFile, want)
+	}
+}
+
+// Each failed revoke at exit gets its own warning line.
+func TestRunGitLabRevokeFailuresOneLineEach(t *testing.T) {
+	r := &recorder{revokeErr: errors.New("gitlab: revoke name=stillsuit-x id=7 failed\ngitlab: revoke name=stillsuit-x-2 id=8 failed")}
+	r.home = t.TempDir()
+	var stderr bytes.Buffer
+	if _, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), gitlabOptions(r, t, &stderr)); err != nil {
+		t.Fatal(err)
+	}
+	want := "stillsuit: warning: gitlab: revoke name=stillsuit-x id=7 failed\n" +
+		"stillsuit: warning: gitlab: revoke name=stillsuit-x-2 id=8 failed\n"
+	if stderr.String() != want {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
 func TestRunGitLabFailingStep(t *testing.T) {
 	// For each failing step, the cleanup events that must follow it.
 	tests := []struct {

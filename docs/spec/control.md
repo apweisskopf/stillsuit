@@ -464,9 +464,9 @@ A session without a `gitlab` section has no host and no host token. `add gitlab`
 
 `remove gitlab` fails closed:
 
-- The delete of the token file, the revoke of the old token, the mint or the new token file fails, or the change runs out of its time budget: the remove stays. stillsuit still revokes the old token and revokes a new token that was minted or may have been minted. It deletes the token file, or tries again to delete it when the delete was the failing step. The command exits 1 with the error and says that the session has no GitLab token, see [gitlab.md](gitlab.md#on-remove).
+- The delete of the token file, the revoke of the old token, the mint or the new token file fails, or the change runs out of its time budget: the remove stays. stillsuit still revokes the old token and revokes a new token that was minted or may have been minted. It deletes the token file. When the delete was the failing step, it tries again, and empties the file when that fails too. The command exits 1 with the error of the session. The session ends it with "The session has no GitLab token until the next change", or with "The token file still holds the old token" when the file can be neither deleted nor emptied, see [gitlab.md](gitlab.md#on-remove).
 - When the revoke of the old token fails, nothing is minted. The command names the old token and its id. The old token stays valid at GitLab until a revoke succeeds. Every later GitLab change and the stop step retry it first.
-- The session has no GitLab token until the next change. The agent may lose access. When the revoke of the old token succeeds, it never gets wider access than the rules ask for. When the revoke fails, the token file is still deleted, but a copy the agent made stays usable, see [gitlab.md](gitlab.md#accepted-risks).
+- The session has no GitLab token until the next change. The agent may lose access. When the revoke of the old token succeeds, it never gets wider access than the rules ask for. When the revoke fails, the token file is still deleted or emptied, but a copy the agent made stays usable, see [gitlab.md](gitlab.md#accepted-risks).
 
 For both, the host token is the one read at start. The env of the command plays no part, like for `add ssh`. A 401 gets one new read of the host token from `glab` and one retry, as at exit, see [gitlab.md](gitlab.md#host-token).
 
@@ -548,7 +548,9 @@ control: fail add gitlab team/new reason=no-project
   - `no-project`: a new rule matches no project
   - `gitlab-api`: the project list or the mint fails, or the change runs out of time outside the revoke
   - `token-file`: the new token file cannot be written, or deleted in a remove
-  - `revoke`: the revoke of the old token fails in a remove, also when the delete of the token file fails too
+  - `revoke`: the revoke of the old token fails in a remove, also when the delete of the token file fails too, also when the time budget cuts it off
+  - `record`: a token record cannot be written
+  - `ending`: the stop step cut the change off
 - A failed `remove gitlab` keeps the change. So it gets the `gitlab rules` line before its `fail` line.
 - A refused `exec` gets a `fail exec` line with the first word of the command and `reason=no-container`.
 - A refused version mismatch gets a `fail` line with `reason=version`, because the session sees the request. The mode check of the session dir and socket runs in the command before it connects. The session never sees it, so it is not logged.

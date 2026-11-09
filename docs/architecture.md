@@ -275,7 +275,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
 | `internal/claudetoken` | Claude token |
 | `internal/awscreds` | AWS credential writer and the `aws` kind of the control channel |
-| `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint with the default grants, revoke, the `gitlab/` dir and the git config |
+| `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint with the default grants, revoke, the `gitlab/` dir and the git config, the `gitlab` kind that swaps the token on `add` and `remove` |
 | `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
 | `internal/container` | container run |
 | `internal/proxyenv` | proxy helpers shared by `container`, `image`, `ghproxy` and `gitlab`: the loopback rewrite and the safe upstream proxy lookup |
