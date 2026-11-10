@@ -6,8 +6,8 @@
 // grant lines, container sweep, dir sweep, session and session record,
 // GitHub token, GitLab setup, cleanup, mint and token file, Claude token, CA,
 // image, AWS credentials, Claude dir, GitHub proxy, SSH dir and SSH agent
-// filter, control channel, NFS check, container. The cheap checks come
-// first, so a missing login fails before the slow image build.
+// filter, control channel, NFS check, container, dir record. The cheap
+// checks come first, so a missing login fails before the slow image build.
 // Stop, also after a failed start: first mark the session as ending and
 // close the control channel, then in reverse: container, SSH agent
 // filter, proxy, GitLab revoke, session dir, log file.
@@ -180,6 +180,8 @@ type steps struct {
 	// containerRunning reports whether the container runs. A container
 	// that does not exist does not run.
 	containerRunning func(ctx context.Context, name string) (bool, error)
+	// dirs is the platform side of the dir kind.
+	dirs dirPlatform
 }
 
 func realSteps() steps {
@@ -234,6 +236,7 @@ func realSteps() steps {
 		runContainer:     container.Run,
 		removeContainer:  removeContainer,
 		containerRunning: containerRunning,
+		dirs:             realDirPlatform(),
 	}
 }
 
@@ -672,31 +675,44 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	})); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
-	if err := kinds.Register(control.KindDir, newDirKind(s.ProjectPath, home, added)); err != nil {
+	// exec and the dir kind get the container name only while the
+	// container runs. podman creates it some time after the run starts, so
+	// they ask podman.
+	var execName atomic.Pointer[string]
+	runningContainer := func(ctx context.Context) (string, error) {
+		n := execName.Load()
+		if n == nil {
+			return "", errors.New("the container does not run")
+		}
+		running, err := st.containerRunning(ctx, *n)
+		if err != nil {
+			return "", fmt.Errorf("the container state is unknown: %w", err)
+		}
+		if !running {
+			return "", errors.New("the container does not run")
+		}
+		return *n, nil
+	}
+	dirs := newDirKind(dirKindConfig{
+		Project:   s.ProjectPath,
+		Home:      home,
+		ConfigDir: o.ConfigDir,
+		Added:     added,
+		Container: runningContainer,
+		Platform:  st.dirs,
+		Log:       s.Log,
+	})
+	if err := kinds.Register(control.KindDir, dirs); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
 
 	// Changes made before the container runs apply to it from the start.
-	// exec gets the container name only while the container runs. podman
-	// creates it some time after the run starts, so exec asks podman.
-	var execName atomic.Pointer[string]
 	ctl, err = st.startControl(control.Config{
 		Dir:     s.Dir,
 		Version: o.Version,
 		Kinds:   kinds,
 		Exec: func(ctx context.Context, _ string) (string, error) {
-			n := execName.Load()
-			if n == nil {
-				return "", errors.New("the container does not run")
-			}
-			running, err := st.containerRunning(ctx, *n)
-			if err != nil {
-				return "", fmt.Errorf("the container state is unknown: %w", err)
-			}
-			if !running {
-				return "", errors.New("the container does not run")
-			}
-			return *n, nil
+			return runningContainer(ctx)
 		},
 		Log: s.Log,
 	})
@@ -741,6 +757,11 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	cl.add("remove container", func() error { return st.removeContainer(name) })
 	s.Logf("container start name=%s image=%s", name, tag)
 	execName.Store(&name)
+	// Step 17 runs once the container runs. It ends with the container
+	// and never ends the start.
+	recordCtx, endRecord := context.WithCancel(ctx)
+	defer endRecord()
+	go dirs.record(recordCtx, name)
 	code, err = st.runContainer(ctx, container.Spec{
 		Image:        tag,
 		Workdir:      s.ProjectPath,
@@ -757,6 +778,8 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		Stderr:       o.Stderr,
 	})
 	execName.Store(nil)
+	endRecord()
+	<-dirs.recordDone
 	release()
 	s.Logf("container exit code=%d err=%v", code, err)
 	if err != nil && code == 0 {

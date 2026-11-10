@@ -65,7 +65,7 @@ func TestDirKind(t *testing.T) {
 			for _, p := range tc.added {
 				dirs = append(dirs, AddedDir{Given: p, Path: p})
 			}
-			k := newDirKind(tc.proj, home, planAddedDirs(tc.proj, dirs))
+			k := newDirKind(dirKindConfig{Project: tc.proj, Home: home, Added: planAddedDirs(tc.proj, dirs)})
 			got := dirLines(t, k)
 			for i := range got {
 				got[i].Abs = ""
@@ -77,16 +77,6 @@ func TestDirKind(t *testing.T) {
 				t.Errorf("count %d %v, want %d %v", n, ok, tc.count, tc.ok)
 			}
 		})
-	}
-}
-
-func TestDirKindCannotChange(t *testing.T) {
-	k := newDirKind("/p", "/h", nil)
-	if _, err := k.Add(context.Background(), nil); err == nil {
-		t.Error("add worked")
-	}
-	if _, err := k.Remove(context.Background(), nil); err == nil {
-		t.Error("remove worked")
 	}
 }
 

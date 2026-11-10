@@ -137,7 +137,7 @@ Rules:
 - On Linux, at start, stillsuit checks the dirs it did not create, see [session.md](session.md#start) step 15. For each nested mount whose outer mount source is on NFS, every dir from the root of the outer mount down to the parent of the target must allow `go+x`. stillsuit finds NFS with `statfs`. Dirs on a local file system are never checked. On macOS podman machine reaches the home dir through the VM share, not as a subuid, so there is no check.
 - If a dir fails the check, stillsuit exits with code 1 before the container starts. The message says the dirs are on NFS and need `go+x`, and names each one. It prints the command to fix it: `chmod go+x` followed by all failing dirs as absolute paths, quoted for the shell where needed.
 
-With the mounts above, the only dir of the developer that the check can fail on is an existing `~/.claude/projects/<this project>/`. At start the project dir and the added dirs never nest, because a dir inside another one gets no mount of its own, see [cli.md](cli.md#added-dirs). A dir added during the session runs the same check, see [Dirs in a running session](#dirs-in-a-running-session).
+With the mounts above, the only dir of the developer that the check can fail on is an existing `~/.claude/projects/<this project>/`. At start the project dir and the added dirs never nest, because a dir inside another one gets no mount of its own, see [cli.md](cli.md#added-dirs). A dir added during the session needs no check. The dir mount helper creates and opens its mount targets as the developer, not as a subuid, so no `go+x` check applies, see [Dirs in a running session](#dirs-in-a-running-session).
 
 ### Dirs in a running session
 
@@ -199,6 +199,9 @@ After the container starts, the session runs the helper once, on rootless podman
 - While the record still runs, `add dir` and `remove dir` fail with exit code 1 and say that the session is starting.
 - After a failed record there is no namespace id, and every `add dir` and `remove dir` of the session fails with exit code 1. The message says to start a new session to change dirs. When the record failed because the kernel lacks a call, the message names that call instead, see the kernel note below.
 - A start dir with no mount id cannot be removed. `remove dir` refuses it with exit code 1, see [control.md](control.md#remove-dir).
+- On macOS the record also reads the machine shares once, after the rootless check. A failed read is logged. Each later add that needs a mount then fails with exit code 1 and the error of the read.
+- A record that the end of the container cuts off logs a cancelled line.
+- Without a helper runner the record is skipped and the session log says so. Dir changes then fail, see above.
 - With rootful podman the step does not run. Dir changes fail there anyway.
 
 #### Rules

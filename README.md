@@ -90,7 +90,7 @@ stillsuit remove [KIND [VALUE...]]
 stillsuit exec [-- COMMAND [ARGS...]]
 ```
 
-KIND is `aws`, `github`, `gitlab` or `ssh`. Dirs cannot be changed yet.
+KIND is `aws`, `github`, `gitlab`, `ssh` or `dir`.
 
 ```
 stillsuit add github myorg/app write   # new rule, goes to the front of the list
@@ -98,7 +98,9 @@ stillsuit add github --last myorg/app read
 stillsuit add gitlab team/app write
 stillsuit add aws dev                  # adds a profile, or refreshes one the session has
 stillsuit add ssh deploy@build.example.com
+stillsuit add dir ../shared-lib        # mounted read-write, without a restart
 stillsuit remove aws dev
+stillsuit remove dir ../shared-lib
 stillsuit exec                         # a shell in the container, in the project dir
 stillsuit exec -- git status           # one command, no shell
 ```
@@ -108,6 +110,7 @@ stillsuit exec -- git status           # one command, no shell
 - `-s ID` picks a session, with the id from `ps`. With one session, it is used. With several, a terminal gets a menu.
 - In a terminal, missing values are asked for. In a script, give all values.
 - `remove` does not undo what already happened. Copied AWS credentials stay valid, pushes stay done and open ssh connections stay open.
+- `add dir` and `remove dir` need rootless podman and Linux 6.8 or later, on macOS in the podman machine. On macOS the dir must be under a share of the machine, by default the home dir. After `add dir`, run `/add-dir PATH` in claude, the command prints it.
 - `exec` runs as you, with the same environment as claude. That includes the tokens.
 - `stillsuit COMMAND -h` shows the usage of one command.
 

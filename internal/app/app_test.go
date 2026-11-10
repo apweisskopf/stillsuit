@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -22,6 +23,7 @@ import (
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/control"
+	"stillsuit/internal/dirmount"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/gitlab"
@@ -83,6 +85,46 @@ type recorder struct {
 	// check returns.
 	containerStopped bool
 	containerErr     error
+	// rootful is what the dir record step hears from podman info.
+	// dirRecord answers the record, nil records every dir with an id.
+	// dirRequests are the helper runs.
+	rootful     bool
+	dirRecord   func(dirmount.Request) (dirmount.Result, error)
+	dirRequests []dirmount.Request
+	// started is closed when the fake container runs.
+	started chan struct{}
+}
+
+// runnerFunc is a dirmount.Runner.
+type runnerFunc func(ctx context.Context, req dirmount.Request) (dirmount.Result, error)
+
+func (f runnerFunc) Run(ctx context.Context, req dirmount.Request) (dirmount.Result, error) {
+	return f(ctx, req)
+}
+
+// recordAll answers a record with a mount id for each dir.
+func recordAll(req dirmount.Request) (dirmount.Result, error) {
+	res := dirmount.Result{MntNS: 4026531840}
+	for i, it := range req.Items {
+		res.Items = append(res.Items, dirmount.ItemResult{Path: it.Path, State: dirmount.StateRecorded, MountID: uint64(100 + i)})
+	}
+	return res, nil
+}
+
+// waitRecord waits until the dir record step of the session ended, so the
+// events of the step come right after "run".
+func (r *recorder) waitRecord() {
+	if r.containerStopped || r.controlConfig.Kinds == nil {
+		return
+	}
+	k, ok := r.controlConfig.Kinds.Get(control.KindDir)
+	if !ok {
+		return
+	}
+	select {
+	case <-k.(*dirKind).recordDone:
+	case <-time.After(10 * time.Second):
+	}
 }
 
 // Fake tokens. None is real.
@@ -160,6 +202,7 @@ func (r *recorder) step(name string) error {
 }
 
 func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
+	r.started = make(chan struct{})
 	return steps{
 		geteuid: func() int { return 1000 },
 		openLog: func(string) (io.WriteCloser, string, error) {
@@ -295,6 +338,8 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			if err := r.step("run"); err != nil {
 				return 0, err
 			}
+			close(r.started)
+			r.waitRecord()
 			return r.code, r.runErr
 		},
 		removeContainer: func(name string) error {
@@ -303,6 +348,33 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 		},
 		containerRunning: func(_ context.Context, name string) (bool, error) {
 			return !r.containerStopped && r.containerErr == nil, r.containerErr
+		},
+		dirs: dirPlatform{
+			rootless: func(context.Context) (bool, error) {
+				return !r.rootful, r.step("dir rootless")
+			},
+			pid: func(context.Context, string) (int, error) {
+				if r.containerStopped {
+					return 0, nil
+				}
+				select {
+				case <-r.started:
+					return 4242, nil
+				default:
+					return 0, nil
+				}
+			},
+			runner: runnerFunc(func(_ context.Context, req dirmount.Request) (dirmount.Result, error) {
+				r.dirRequests = append(r.dirRequests, req)
+				if err := r.step("dir " + string(req.Op)); err != nil {
+					return dirmount.Result{}, err
+				}
+				if r.dirRecord != nil {
+					return r.dirRecord(req)
+				}
+				return recordAll(req)
+			}),
+			poll: time.Millisecond,
 		},
 	}
 }
@@ -337,7 +409,7 @@ func TestRunOrderAndCleanup(t *testing.T) {
 	}
 	want := []string{
 		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
-		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run",
+		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run", "dir rootless", "dir record",
 		"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
@@ -718,7 +790,7 @@ func TestRunGitLabOrderAndCleanup(t *testing.T) {
 	}
 	want := []string{
 		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
-		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run",
+		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run", "dir rootless", "dir record",
 		"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
