@@ -157,9 +157,9 @@ How a dir is attached:
 
 1. The helper clones the host dir as a detached recursive mount, with `open_tree`. This runs in podman's rootless namespace.
 2. It enters the mount namespace of the container and checks it, see [Record at start](#record-at-start).
-3. It walks the path in the container without following symlinks and creates missing dirs on the way. The walk ends with an fd of the target dir.
-4. It attaches the clone onto that fd with `move_mount`. The path is not resolved again.
-5. It reads the mount id of the new mount and reports it to the session.
+3. It reads the mount id of the clone. The clone keeps this id when it is attached. It reads the id before the attach, so a failed read leaves nothing attached.
+4. It walks the path in the container without following symlinks and creates missing dirs on the way. The walk ends with an fd of the target dir.
+5. It attaches the clone onto that fd with `move_mount`. The path is not resolved again. It reports the mount id to the session.
 
 How a dir is removed:
 
@@ -175,7 +175,7 @@ Dirs from `--add-dir` are removed the same way.
 
 #### Where the helper runs
 
-Linux: on the host, as the developer. The helper is the stillsuit binary itself. The session runs its own executable, `/proc/<pid>/exe` of the session, under `podman unshare`, with `STILLSUIT_DIR_HELPER=1` in the env. The env var switches the binary into helper mode. It is not a command word, so the CLI does not change. The helper is always the binary the session was started from, also after an upgrade of stillsuit on disk.
+Linux: on the host, as the developer. The helper is the stillsuit binary itself. The session opens its own executable and passes it to `podman unshare` as fd 3, with `STILLSUIT_DIR_HELPER=1` in the env. The helper runs as `/proc/self/fd/3`. The env var switches the binary into helper mode. It is not a command word, so the CLI does not change. The helper is always the binary the session was started from, also after an upgrade of stillsuit on disk.
 
 macOS: in the podman machine, as its user.
 
@@ -222,6 +222,7 @@ Accepted risks:
 - A process that holds a file open in a removed dir keeps that handle. It can still read and write the file. The same holds for a working dir.
 - Swap before mount: the dir is checked on the host before the clone. A process on the host can swap it for a symlink to a refused dir in between, as at start, see [overview.md](overview.md#accepted-risks).
 - A helper that runs out of time is killed, see [control.md](control.md#control-channel). It can have attached dirs just before. The session counts the add as failed and does not know the mounts. Such a dir stays visible in the container until the container ends, and `remove dir` cannot detach it.
+- Two start dirs with the same last name, for example `/w/a/src` and `/w/b/src`, can have their parents swapped by the agent with two renames before the record step. Their mount ids are then recorded the wrong way round, and a later remove detaches the other granted dir. This only takes access away, never adds any.
 - On macOS any process of the developer on the host can replace the helper copy in the machine, through `podman machine ssh`. The session checks the hash before each run, but not against a change in between. Such a process can do more harm directly, as with the control channel.
 
 ### Why the Claude dir looks like this

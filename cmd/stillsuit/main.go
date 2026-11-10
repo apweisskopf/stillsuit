@@ -13,6 +13,7 @@ import (
 	"stillsuit/internal/app"
 	"stillsuit/internal/config"
 	"stillsuit/internal/control"
+	"stillsuit/internal/dirmount"
 	"stillsuit/internal/ghproxy"
 )
 
@@ -20,6 +21,11 @@ import (
 var version = "dev"
 
 func main() {
+	// The session runs this binary as the dir mount helper. The env var
+	// switches it into helper mode before any argument parsing.
+	if os.Getenv(dirmount.EnvHelper) == "1" {
+		os.Exit(dirmount.HelperMain(os.Stdin, os.Stdout))
+	}
 	// os.Exit skips defers, so run returns the code and all cleanup is
 	// done before.
 	os.Exit(run(os.Args[1:]))
