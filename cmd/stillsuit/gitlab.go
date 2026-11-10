@@ -56,7 +56,7 @@ func (gitlabCmd) AddArgs(e *kindEnv, values []string, last bool) (any, error) {
 	return gitlab.AddArgs{Match: match, Permissions: perm, Last: last}, nil
 }
 
-func (gitlabCmd) RemoveArgs(values []string) (any, error) {
+func (gitlabCmd) RemoveArgs(_ *kindEnv, values []string) (any, error) {
 	for _, v := range values {
 		if err := config.CheckGitLabMatch(v); err != nil {
 			return nil, usagef("%v", err)

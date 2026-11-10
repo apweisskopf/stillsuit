@@ -22,14 +22,10 @@ func isCommandWord(s string) bool {
 }
 
 // kindWords are the kinds add and remove can name, in menu order.
-var kindWords = []string{control.KindAWS, control.KindGitHub, control.KindGitLab, control.KindSSH}
+var kindWords = []string{control.KindAWS, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}
 
-// listKinds are all kinds, in the order of list and ps. dir works with list
-// only.
-var listKinds = []string{control.KindAWS, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}
-
-// laterKinds are reserved for add and remove in a later feature.
-var laterKinds = []string{control.KindDir}
+// listKinds are all kinds, in the order of list and ps.
+var listKinds = kindWords
 
 // Command is a parsed command line, from the command word on.
 type Command struct {
@@ -134,13 +130,6 @@ loop:
 		}
 	}
 
-	if len(pos) > 0 && (c.Name == "add" || c.Name == "remove") {
-		for _, k := range laterKinds {
-			if pos[0] == k {
-				return c, &cmdError{code: 2, msg: fmt.Sprintf("%s is not available yet", k)}
-			}
-		}
-	}
 	switch c.Name {
 	case "ps":
 		if len(pos) > 0 {
@@ -162,12 +151,8 @@ loop:
 		}
 	}
 	if c.Kind != "" {
-		words := kindWords
-		if c.Name == "list" {
-			words = listKinds
-		}
-		if !slices.Contains(words, c.Kind) {
-			return c, bad("unknown kind %q, use %s", c.Kind, strings.Join(words, ", "))
+		if !slices.Contains(kindWords, c.Kind) {
+			return c, bad("unknown kind %q, use %s", c.Kind, strings.Join(kindWords, ", "))
 		}
 	}
 	if c.Last && (c.Name != "add" || (c.Kind != control.KindGitHub && c.Kind != control.KindGitLab)) {
@@ -202,6 +187,7 @@ Missing values are asked for in a terminal.
   stillsuit add github [--last] [MATCH PERMISSIONS]
   stillsuit add gitlab [--last] [MATCH PERMISSIONS]
   stillsuit add ssh [USER@HOST[:PORT]...]
+  stillsuit add dir [PATH...]
 
   -s, --session ID  The session, see stillsuit list -h.
   --last            Put the new GitHub or GitLab rule at the end of the list
@@ -216,6 +202,7 @@ from a menu in a terminal.
   stillsuit remove github [MATCH...]
   stillsuit remove gitlab [MATCH...]
   stillsuit remove ssh [USER@HOST[:PORT]...]
+  stillsuit remove dir [PATH...]
 
   -s, --session ID  The session, see stillsuit list -h.
 `,

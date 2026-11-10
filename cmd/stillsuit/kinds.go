@@ -23,8 +23,9 @@ type kindCmd interface {
 	// error for a bad one, before anything runs.
 	AddArgs(e *kindEnv, values []string, last bool) (any, error)
 	// RemoveArgs returns the payload of Client.Remove for the values. It
-	// asks for nothing, the menu is generic.
-	RemoveArgs(values []string) (any, error)
+	// asks for nothing, the menu is generic. It checks the values like
+	// AddArgs.
+	RemoveArgs(e *kindEnv, values []string) (any, error)
 	// RemoveChoices turns the items of ListResult for this kind into the
 	// lines of the remove menu. Each choice holds the values that go to
 	// RemoveArgs.

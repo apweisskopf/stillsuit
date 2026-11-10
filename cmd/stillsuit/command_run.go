@@ -22,6 +22,9 @@ type cmdEnv struct {
 	Stdout, Stderr io.Writer
 	// Home is the home dir. The sessions are found under it.
 	Home string
+	// Cwd is the current dir, which a relative dir path is relative to.
+	// Empty means the dir of the process.
+	Cwd string
 	// Client talks to the sessions. ps copies it with a shorter timeout.
 	Client *control.Client
 	// Interactive is true when stdin and stderr are terminals. TTY is true

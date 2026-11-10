@@ -117,11 +117,11 @@ func TestGitHubAddArgs(t *testing.T) {
 }
 
 func TestGitHubRemoveArgs(t *testing.T) {
-	got, err := githubCmd{}.RemoveArgs([]string{"o/r", "x/*"})
+	got, err := githubCmd{}.RemoveArgs(nil, []string{"o/r", "x/*"})
 	if err != nil || !reflect.DeepEqual(got, ghproxy.RemoveArgs{Matches: []string{"o/r", "x/*"}}) {
 		t.Errorf("got %+v, %v", got, err)
 	}
-	if _, err := (githubCmd{}).RemoveArgs([]string{"o/r", "bad"}); err == nil || err.(*cmdError).code != 2 {
+	if _, err := (githubCmd{}).RemoveArgs(nil, []string{"o/r", "bad"}); err == nil || err.(*cmdError).code != 2 {
 		t.Errorf("bad match: %v", err)
 	}
 }

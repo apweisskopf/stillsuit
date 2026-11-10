@@ -66,7 +66,11 @@ func TestDirKind(t *testing.T) {
 				dirs = append(dirs, AddedDir{Given: p, Path: p})
 			}
 			k := newDirKind(tc.proj, home, planAddedDirs(tc.proj, dirs))
-			if got := dirLines(t, k); !reflect.DeepEqual(got, tc.want) {
+			got := dirLines(t, k)
+			for i := range got {
+				got[i].Abs = ""
+			}
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 			if n, ok := k.Count(); n != tc.count || ok != tc.ok {
@@ -117,9 +121,9 @@ func TestControlRegistersGitLabAndDir(t *testing.T) {
 	resolvedProj, _ := filepath.EvalSymlinks(proj)
 	resolvedOther, _ := filepath.EvalSymlinks(other)
 	want := []DirItem{
-		{Path: resolvedProj, Mode: "rw", Role: "project"},
-		{Path: filepath.Join(resolvedProj, "sub"), Mode: "rw", Role: "added"},
-		{Path: resolvedOther, Mode: "rw", Role: "added"},
+		{Path: resolvedProj, Mode: "rw", Role: "project", Abs: resolvedProj},
+		{Path: filepath.Join(resolvedProj, "sub"), Mode: "rw", Role: "added", Abs: filepath.Join(resolvedProj, "sub")},
+		{Path: resolvedOther, Mode: "rw", Role: "added", Abs: resolvedOther},
 	}
 	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Errorf("dir list %+v, want %+v", got, want)

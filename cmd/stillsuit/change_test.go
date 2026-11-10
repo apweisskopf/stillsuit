@@ -99,7 +99,7 @@ func TestAddAsksForWhatIsMissing(t *testing.T) {
 		t.Errorf("github: %v", got)
 	}
 	e := h.errb.String()
-	if !strings.Contains(e, "Add what?\n1  aws\n2  github\n3  gitlab\n4  ssh\n") || !strings.Contains(e, "Value: ") {
+	if !strings.Contains(e, "Add what?\n1  aws\n2  github\n3  gitlab\n4  ssh\n5  dir\n") || !strings.Contains(e, "Value: ") {
 		t.Errorf("stderr %q", e)
 	}
 	// The kind is given, the value is asked.

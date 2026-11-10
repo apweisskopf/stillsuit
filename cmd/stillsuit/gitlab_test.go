@@ -181,12 +181,12 @@ func TestListAllKindsAndMenus(t *testing.T) {
 		t.Fatal(h.errb.String())
 	}
 	h.run("\n", "add")
-	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  gitlab\n4  ssh\n") || strings.Contains(menu, "dir") {
+	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  gitlab\n4  ssh\n5  dir\n") {
 		t.Errorf("add menu %q", menu)
 	}
 	h.run("\n", "remove")
 	menu := h.errb.String()
-	if !strings.Contains(menu, "ssh     h") || !strings.Contains(menu, "gitlab  gl") || strings.Contains(menu, "dir") {
+	if !strings.Contains(menu, "ssh     h") || !strings.Contains(menu, "gitlab  gl") || !strings.Contains(menu, "dir     d") {
 		t.Errorf("remove menu %q", menu)
 	}
 }
