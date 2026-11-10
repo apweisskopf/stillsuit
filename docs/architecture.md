@@ -4,7 +4,7 @@ stillsuit is one Go binary. It runs on the host, starts a rootless podman contai
 
 ## Components
 
-The parts below are packages inside the `stillsuit` binary. All of them run on the host, except the tools in the last row.
+The parts below are packages inside the `stillsuit` binary. All of them run on the host, except the SSH relay, the tools in the last row and, on macOS, the dir mount helper.
 
 | Component | What it does | Runs on |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the project dir, the added dirs and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
 | Control channel | Serves `control.sock` in the session dir. The stillsuit commands on the host use it to change a running session. Checks the uid of each peer and answers one request at a time. Writes the session record `session.json`. See [control.md](spec/control.md). | host |
+| Dir mount helper | Attaches and detaches added dirs in the running container, for `stillsuit add dir` and `remove dir`. Runs under `podman unshare`, clones the host dir there and attaches it in the mount namespace of the container. Pure Go. On Linux it is the stillsuit binary itself. On macOS it is a Linux build embedded in the binary and copied into the podman machine. Rootless podman only. See [container.md](spec/container.md#dirs-in-a-running-session). | host on Linux, the podman machine on macOS |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
 | SSH relay | Turns the TCP port of the agent filter into the unix socket in `SSH_AUTH_SOCK`. Runs in every session, also with no SSH host. See [image.md](spec/image.md#the-ssh-relay). | container |
 | Claude Code, git, gh, aws | The agent and its tools. They see only the mounts, the env and the proxy. | container |
@@ -249,6 +250,15 @@ The control channel has its own boundary, the file system:
 - The state dir and the session dir are 0700, the socket is 0600. The command checks the owner and the mode before it connects.
 - The session checks the uid of each peer with the kernel, a second layer against other users.
 - Accepted risk: every process of the developer's user on the host can use the channel, also code the agent planted in the project dir. Such code can do more harm directly.
+
+The dir mount helper crosses into the container:
+
+- It is started by the session, never by a process in the container. It runs with the rights of the developer's rootless podman, through `podman unshare`. It reads no podman state file such as `pause.pid`.
+- It enters only the mount namespace of the container init. It does not join the user namespace, so dirs it creates belong to the developer. It does not join the PID namespace, so processes in the container cannot see or signal it.
+- It checks that it entered the mount namespace the session recorded at start. A reused pid cannot point it at another namespace.
+- It walks the path in the container without following symlinks, because the agent controls that file system. It attaches onto the fd from that walk and detaches through it. The path is never resolved twice.
+- It detaches only a mount whose mount id the session recorded, checked on that fd.
+- On macOS it runs in the podman machine. The agent has no access to the machine, and no mount of the container reaches the copy of the helper. The session checks the SHA-256 of the copy before each run.
 
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 
