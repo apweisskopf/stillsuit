@@ -179,11 +179,12 @@ Linux: on the host, as the developer. The helper is the stillsuit binary itself.
 
 macOS: in the podman machine, as its user.
 
-- The macOS binary embeds a Linux build of the helper for amd64 and for arm64. The release builds both before the macOS binary. The session picks the one for the arch of the machine.
+- The macOS binary embeds a Linux build of the helper for amd64 and for arm64. The release builds both before the macOS binary. The session picks the one for the arch of the machine, from `uname -m` in the machine. Another arch than x86_64 or aarch64 fails with exit code 1.
 - The session copies the helper into the machine with `podman machine ssh` and runs it there under `podman unshare`, also with `podman machine ssh`.
 - The copy lives in a dir of the machine user that no share of the machine covers. The dir and the file are mode 0700. The file name holds the SHA-256 of the helper.
+- The session checks this in each ssh call, with the shares from the machine config. When a share is the dir or a parent of it, the change fails with exit code 1 and the copy is neither written nor run.
 - The agent has no access to the machine. The container sees only its own mounts, and these come from host dirs through the shares. No mount reaches the copy. Only processes on the host can change it, through `podman machine ssh`.
-- Before each run the session checks, in the same ssh call, that the copy exists and has the expected SHA-256. A missing copy or one with another hash, for example from another stillsuit version or a broken write, is written again. The new file is written to a temp name and then renamed. If the check still fails, the change fails with exit code 1 and the copy is not run.
+- Before each run the session checks, in the same ssh call, that the copy exists and has the expected SHA-256. The script opens the copy once and hashes and runs that same open file. A missing copy or one with another hash, for example from another stillsuit version or a broken write, is written again. The new file is written to a temp name and then renamed. If the check still fails, the change fails with exit code 1 and the copy is not run.
 - Copies of other stillsuit versions stay in the machine. Each has its own name, so sessions of different versions do not get in each other's way.
 - A macOS build without the embedded helper, for example a plain `go build`, still builds. There `add dir` and `remove dir` fail with exit code 1 and say that the helper is not built in.
 - Only dirs under a share of the machine work, at the same path. The home dir is shared by default. A new share needs a restart of the machine. The session reads the shares from the machine config, see [control.md](control.md#add-dir).
@@ -197,9 +198,14 @@ After the container starts, the session runs the helper once, on rootless podman
 - In the same run the helper reads the mount id of each dir that got a mount of its own at start: the project dir when no added dir contains it, and each dir from `--add-dir` with a mount of its own. It uses the same walk, without creating anything. The fd at the end of the walk must be the root of a mount (`STATX_ATTR_MOUNT_ROOT`). Otherwise the agent could point the record at another mount, and no id is recorded for that dir.
 - A failure does not end the start. The session writes it to the session log. It prints nothing, because claude already has the terminal.
 - While the record still runs, `add dir` and `remove dir` fail with exit code 1 and say that the session is starting.
-- After a failed record there is no namespace id, and every `add dir` and `remove dir` of the session fails with exit code 1. The message says to start a new session to change dirs. When the record failed because the kernel lacks a call, the message names that call instead, see the kernel note below.
+- After a failed record there is no namespace id, and every `add dir` and `remove dir` of the session fails with exit code 1. The message says to start a new session to change dirs. Four cases give another message:
+  - the kernel lacks a call: the message names that call, see the kernel note below
+  - the read of the machine shares failed: the message is the error of the read, with the reason `machine-config`
+  - the helper is not built in: the message says so, with the reason `no-helper`
+  - a share covers the dir of the helper copy: the message says so, with the reason `helper-shared`
+- A copy error or a copy timeout at the record ends dir changes for the session. Start a new session. The copy stays in the machine, so this is rare.
 - A start dir with no mount id cannot be removed. `remove dir` refuses it with exit code 1, see [control.md](control.md#remove-dir).
-- On macOS the record also reads the machine shares once, after the rootless check. A failed read is logged. Each later add that needs a mount then fails with exit code 1 and the error of the read.
+- On macOS the record also reads the machine shares once, after the rootless check. A failed read fails the record. Every later `add dir` and `remove dir` then fails with exit code 1 and the reason `machine-config`. The message is the error of the read, and it names the config file when that is the problem.
 - A record that the end of the container cuts off logs a cancelled line.
 - Without a helper runner the record is skipped and the session log says so. Dir changes then fail, see above.
 - With rootful podman the step does not run. Dir changes fail there anyway.

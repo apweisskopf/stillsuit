@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -24,31 +23,31 @@ type dirPlatform struct {
 	// pid returns the pid of the container init. It is 0 while the
 	// container does not run.
 	pid func(ctx context.Context, name string) (int, error)
-	// runner runs the dir mount helper. It is nil where no helper is built
-	// in. Then add dir and remove dir fail, and the start record does not
-	// run.
+	// runner runs the dir mount helper on Linux. It is nil elsewhere.
 	runner dirmount.Runner
-	// shares returns the dirs the podman machine shares at the same path.
-	// It is nil where there is no podman machine, on Linux. The record
-	// step calls it once per session.
-	shares func(ctx context.Context) ([]string, error)
+	// machine reads the podman machine on macOS. It returns the dirs the
+	// machine shares at the same path, and the runner of the helper in
+	// that machine. It is nil elsewhere. The record step calls it once per
+	// session.
+	machine func(ctx context.Context) ([]string, dirmount.Runner, error)
 	// poll is the wait between two looks at the container in the record
 	// step.
 	poll time.Duration
 }
 
-// realDirPlatform returns the dir platform of this host. On macOS the
-// runner is still missing, see newDirRunner.
+// builtIn reports whether this host has a dir mount helper. Without one,
+// add dir and remove dir fail, and the start record does not run.
+func (p dirPlatform) builtIn() bool { return p.runner != nil || p.machine != nil }
+
+// realDirPlatform returns the dir platform of this host, see
+// setDirRunner.
 func realDirPlatform() dirPlatform {
 	p := dirPlatform{
 		rootless: podmanRootless,
 		pid:      containerPid,
-		runner:   newDirRunner(),
 		poll:     200 * time.Millisecond,
 	}
-	if runtime.GOOS == "darwin" {
-		p.shares = machineShares
-	}
+	setDirRunner(&p)
 	return p
 }
 
@@ -111,31 +110,35 @@ func containerPid(ctx context.Context, name string) (int, error) {
 	return pid, nil
 }
 
-// machineShares reads the shares of the podman machine of the active
-// connection from its config file. podman machine inspect does not show
-// them. The machine has the name of the connection. CONTAINER_CONNECTION
-// picks the connection as it does for podman.
-func machineShares(ctx context.Context) ([]string, error) {
+// activeMachine returns the name of the podman machine of the active
+// connection and its shares, read from its config file. podman machine
+// inspect does not show them. The machine has the name of the connection.
+// CONTAINER_CONNECTION picks the connection as it does for podman.
+func activeMachine(ctx context.Context) (string, []string, error) {
 	name := os.Getenv("CONTAINER_CONNECTION")
 	if name == "" {
 		out, err := podmanOutput(ctx, "system", "connection", "list", "--format", "{{.Name}} {{.Default}}")
 		if err != nil {
-			return nil, fmt.Errorf("stillsuit cannot find the active podman connection: %w", err)
+			return "", nil, fmt.Errorf("stillsuit cannot find the active podman connection: %w", err)
 		}
 		name = defaultConnection(out)
 		if name == "" {
-			return nil, fmt.Errorf("stillsuit cannot find the active podman connection, podman lists no default")
+			return "", nil, fmt.Errorf("stillsuit cannot find the active podman connection, podman lists no default")
 		}
 	}
 	out, err := podmanOutput(ctx, "machine", "inspect", "--format", "{{.ConfigDir.Path}}", name)
 	if err != nil {
-		return nil, fmt.Errorf("stillsuit cannot find the podman machine of the connection %s: %w", name, err)
+		return "", nil, fmt.Errorf("stillsuit cannot find the podman machine of the connection %s: %w", name, err)
 	}
 	dir := strings.TrimSpace(out)
 	if dir == "" || !filepath.IsAbs(dir) {
-		return nil, fmt.Errorf("stillsuit cannot find the podman machine of the connection %s: config dir %q", name, dir)
+		return "", nil, fmt.Errorf("stillsuit cannot find the podman machine of the connection %s: config dir %q", name, dir)
 	}
-	return readShares(filepath.Join(dir, name+".json"))
+	shares, err := readShares(filepath.Join(dir, name+".json"))
+	if err != nil {
+		return "", nil, err
+	}
+	return name, shares, nil
 }
 
 // defaultConnection returns the name of the default connection from the

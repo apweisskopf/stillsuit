@@ -170,12 +170,17 @@ type dirKind struct {
 	state   recordState
 	pid     int
 	mntNS   uint64
-	// shares are the machine shares from the record, or sharesErr. Only
-	// on macOS.
+	// runner runs the dir mount helper, after a record that worked. On
+	// macOS the record makes it for the machine it read.
+	runner dirmount.Runner
+	// shares are the machine shares from the record. sharesErr is the
+	// failed read of them, which fails the record. Only on macOS.
 	shares    []string
 	sharesErr error
 	// missingCall names the call the kernel lacks, after a failed record.
 	missingCall string
+	// recordErr is the error of a failed record.
+	recordErr error
 	// recordDone is closed when the record step ends.
 	recordDone chan struct{}
 }
@@ -227,14 +232,15 @@ func logPaths(ps []string) string {
 // record is start step 17. It waits until the container runs, then asks
 // podman for the rootless mode and runs the helper once. It records the
 // mount namespace of the container and the mount id of each start dir
-// with a mount of its own. On macOS it also reads the machine shares, once
-// for the session. A change of the shares needs a restart of the machine,
+// with a mount of its own. On macOS it first reads the machine and its
+// shares, once for the session, and makes the runner for that machine. A
+// change of the shares needs a restart of the machine,
 // which ends the container too. A failure goes to the session log only.
 // ctx ends when the container ends.
 func (k *dirKind) record(ctx context.Context, name string) {
 	defer close(k.recordDone)
 	p := k.cfg.Platform
-	if p.runner == nil {
+	if !p.builtIn() {
 		fmt.Fprintf(k.cfg.Log, "dir record: skipped, the dir mount helper is not built in\n")
 		return
 	}
@@ -263,12 +269,21 @@ func (k *dirKind) record(ctx context.Context, name string) {
 		fmt.Fprintf(k.cfg.Log, "dir record: skipped, podman runs rootful\n")
 		return
 	}
+	// Without the shares the helper cannot check its copy in the machine,
+	// so a failed read fails the record.
+	runner := p.runner
 	var shares []string
-	var sharesErr error
-	if p.shares != nil {
-		shares, sharesErr = p.shares(ctx)
+	if p.machine != nil {
+		shares, runner, err = p.machine(ctx)
 		if ctx.Err() != nil {
 			k.recordCancelled()
+			return
+		}
+		if err != nil {
+			k.mu.Lock()
+			k.sharesErr = err
+			k.mu.Unlock()
+			k.recordFail(err, "")
 			return
 		}
 	}
@@ -280,7 +295,7 @@ func (k *dirKind) record(ctx context.Context, name string) {
 		}
 	}
 	k.mu.Unlock()
-	res, err := p.runner.Run(ctx, dirmount.Request{Op: dirmount.OpRecord, Pid: pid, Items: items})
+	res, err := runner.Run(ctx, dirmount.Request{Op: dirmount.OpRecord, Pid: pid, Items: items})
 	if ctx.Err() != nil {
 		k.recordCancelled()
 		return
@@ -300,7 +315,7 @@ func (k *dirKind) record(ctx context.Context, name string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.state, k.pid, k.mntNS = recordDone, pid, res.MntNS
-	k.shares, k.sharesErr = shares, sharesErr
+	k.runner, k.shares = runner, shares
 	fmt.Fprintf(k.cfg.Log, "dir record: pid=%d mnt_ns=%d\n", pid, res.MntNS)
 	for _, it := range res.Items {
 		i := k.find(it.Path)
@@ -313,9 +328,6 @@ func (k *dirKind) record(ctx context.Context, name string) {
 		} else {
 			fmt.Fprintf(k.cfg.Log, "dir record: %s no mount id: %s\n", logPath(it.Path), oneLine(it.Err))
 		}
-	}
-	if sharesErr != nil {
-		fmt.Fprintf(k.cfg.Log, "dir record: no machine shares: %s\n", oneLine(sharesErr.Error()))
 	}
 }
 
@@ -364,7 +376,7 @@ func (k *dirKind) recordCancelled() {
 func (k *dirKind) recordFail(err error, missingCall string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.state, k.missingCall = recordFailed, missingCall
+	k.state, k.missingCall, k.recordErr = recordFailed, missingCall, err
 	fmt.Fprintf(k.cfg.Log, "dir record: failed: %s\n", oneLine(err.Error()))
 }
 
@@ -400,11 +412,33 @@ func missingCallError(call string) error {
 	return control.FailedError("the kernel lacks the call %s. Changing dirs in a running session needs Linux 6.8 or later", call)
 }
 
+// helperFail returns the fail reason for the log and the error for an error
+// of the runner. timeoutHint follows the message of a helper timeout. In all
+// other cases the helper did not run or failed as a whole, so nothing
+// changed.
+func helperFail(err error, timeoutHint string) (string, error) {
+	// The error can hold the stderr of the helper.
+	msg := oneLine(err.Error())
+	switch {
+	case errors.Is(err, dirmount.ErrTimeout):
+		return "helper-timeout", control.FailedError("%s. %s", msg, timeoutHint)
+	case errors.Is(err, dirmount.ErrNotBuiltIn):
+		return "no-helper", control.FailedError("%s, so this session cannot change dirs", msg)
+	case errors.Is(err, dirmount.ErrCopyTimeout):
+		return "helper-copy-timeout", control.FailedError("%s. Nothing changed. Try again", msg)
+	case errors.Is(err, dirmount.ErrCopy):
+		return "helper-copy", control.FailedError("%s. Nothing changed", msg)
+	case errors.Is(err, dirmount.ErrShared):
+		return "helper-shared", control.FailedError("%s. Nothing changed", msg)
+	}
+	return "helper", control.FailedError("%s", msg)
+}
+
 // ready checks that the session can change dirs now. It returns the fail
 // reason for the log and the error. The caller holds mu.
 func (k *dirKind) ready(ctx context.Context) (string, error) {
-	if k.cfg.Platform.runner == nil {
-		return "no-helper", control.FailedError("the dir mount helper is not built in, so this session cannot change dirs")
+	if !k.cfg.Platform.builtIn() {
+		return helperFail(dirmount.ErrNotBuiltIn, "")
 	}
 	if k.cfg.Container == nil {
 		return "no-container", control.FailedError("the container does not run")
@@ -422,6 +456,12 @@ func (k *dirKind) ready(ctx context.Context) (string, error) {
 	case recordFailed:
 		if k.missingCall != "" {
 			return "missing-call", missingCallError(k.missingCall)
+		}
+		if k.sharesErr != nil {
+			return "machine-config", control.FailedError("%v", k.sharesErr)
+		}
+		if errors.Is(k.recordErr, dirmount.ErrNotBuiltIn) || errors.Is(k.recordErr, dirmount.ErrShared) {
+			return helperFail(k.recordErr, "")
 		}
 		return "no-record", control.FailedError("this session could not record the mounts of its container, see the session log. Start a new session to change dirs")
 	}
@@ -546,10 +586,7 @@ func (k *dirKind) Add(ctx context.Context, args json.RawMessage) (json.RawMessag
 		return done(nil)
 	}
 
-	if k.cfg.Platform.shares != nil {
-		if k.sharesErr != nil {
-			return fail("machine-config", control.FailedError("%v", k.sharesErr))
-		}
+	if k.cfg.Platform.machine != nil {
 		for _, p := range toMount {
 			if !shared(p, k.shares) {
 				return fail("machine-share", control.FailedError("the podman machine does not share %s at the same path. A new share needs a restart of the machine", k.show(p)))
@@ -562,12 +599,9 @@ func (k *dirKind) Add(ctx context.Context, args json.RawMessage) (json.RawMessag
 	}
 	// A change that runs when the session stops is finished. The helper
 	// has its own timeout.
-	hr, err := k.cfg.Platform.runner.Run(context.WithoutCancel(ctx), req)
-	if errors.Is(err, dirmount.ErrTimeout) {
-		return fail("helper-timeout", control.FailedError("%v. Dirs it mounted before stay in the container until the session ends", err))
-	}
+	hr, err := k.runner.Run(context.WithoutCancel(ctx), req)
 	if err != nil {
-		return fail("helper", control.FailedError("%v", err))
+		return fail(helperFail(err, "Dirs it mounted before stay in the container until the session ends"))
 	}
 	if hr.Err != "" {
 		if hr.MissingCall != "" {
@@ -707,12 +741,9 @@ func (k *dirKind) Remove(ctx context.Context, args json.RawMessage) (json.RawMes
 	for _, pl := range plans {
 		req.Items = append(req.Items, dirmount.Item{Path: pl.entry.path, MountID: pl.entry.mountID})
 	}
-	hr, err := k.cfg.Platform.runner.Run(context.WithoutCancel(ctx), req)
-	if errors.Is(err, dirmount.ErrTimeout) {
-		return fail("helper-timeout", control.FailedError("%v. Run remove dir again, a dir already detached is reported as gone", err))
-	}
+	hr, err := k.runner.Run(context.WithoutCancel(ctx), req)
 	if err != nil {
-		return fail("helper", control.FailedError("%v", err))
+		return fail(helperFail(err, "Run remove dir again, a dir already detached is reported as gone"))
 	}
 	if hr.Err != "" {
 		if hr.MissingCall != "" {

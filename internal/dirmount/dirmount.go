@@ -5,7 +5,8 @@
 // The session builds a Request and hands it to a Runner. The runner starts
 // the helper, which reads the request as JSON on stdin and writes a Result
 // as JSON on stdout. On Linux the helper is the stillsuit binary itself in
-// helper mode, switched on by EnvHelper.
+// helper mode, switched on by EnvHelper. On macOS the session copies a Linux
+// build of it into the podman machine and runs it there, see machine.go.
 //
 // The helper has three operations:
 //

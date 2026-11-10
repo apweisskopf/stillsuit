@@ -76,7 +76,7 @@ func runHelper(ctx context.Context, cmd *exec.Cmd, req Request, timeout time.Dur
 	res, err := decodeResult(req, stdout.Bytes())
 	if err != nil {
 		if runErr != nil {
-			return Result{}, fmt.Errorf("dir mount helper: %v: %s", runErr, strings.TrimSpace(stderr.String()))
+			return Result{}, fmt.Errorf("dir mount helper: %w: %s", runErr, strings.TrimSpace(stderr.String()))
 		}
 		return Result{}, err
 	}

@@ -8,3 +8,7 @@
 *.out
 coverage.*
 /.claude/worktrees/
+
+# Linux builds of the dir mount helper, embedded in the macOS binary
+/internal/dirmount/helpers/*
+!/internal/dirmount/helpers/.gitkeep

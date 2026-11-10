@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -342,6 +343,23 @@ func TestDirRecordFailures(t *testing.T) {
 				},
 			}
 		}, recordFailed, "dir record: failed: statmount: not implemented", "the kernel lacks the call statmount. Changing dirs in a running session needs Linux 6.8"},
+		{"not built in", func(e *dirEnv) {
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) { return dirmount.Result{}, dirmount.ErrNotBuiltIn },
+			}
+		}, recordFailed, "dir record: failed: " + dirmount.ErrNotBuiltIn.Error(), "the dir mount helper is not built in, so this session cannot change dirs"},
+		{"share covers the copy", func(e *dirEnv) {
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) {
+					return dirmount.Result{}, fmt.Errorf("%w: share / covers /home/core", dirmount.ErrShared)
+				},
+			}
+		}, recordFailed, "dir record: failed: " + dirmount.ErrShared.Error() + ": share / covers /home/core", dirmount.ErrShared.Error()},
+		{"copy fails its check", func(e *dirEnv) {
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) { return dirmount.Result{}, dirmount.ErrCopy },
+			}
+		}, recordFailed, "dir record: failed: " + dirmount.ErrCopy.Error(), "Start a new session to change dirs"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -369,8 +387,13 @@ func TestDirRecordFailures(t *testing.T) {
 				t.Errorf("helper ran: %+v", e.m.reqs)
 			}
 			reason := map[recordState]string{recordRootful: "rootful", recordFailed: "no-record"}[tc.state]
-			if tc.name == "missing call" {
+			switch tc.name {
+			case "missing call":
 				reason = "missing-call"
+			case "not built in":
+				reason = "no-helper"
+			case "share covers the copy":
+				reason = "helper-shared"
 			}
 			want := []string{
 				"control: fail add dir " + filepath.Join(e.home, "w/b") + " reason=" + reason,
@@ -627,9 +650,10 @@ func TestDirAddMachineShares(t *testing.T) {
 	e := newDirEnv(t)
 	shares := []string{filepath.Join(e.home, "src")}
 	reads := 0
-	e.plat.shares = func(context.Context) ([]string, error) {
+	e.plat.runner = nil
+	e.plat.machine = func(context.Context) ([]string, dirmount.Runner, error) {
 		reads++
-		return shares, nil
+		return shares, e.m, nil
 	}
 	k := e.recorded(t)
 
@@ -652,24 +676,27 @@ func TestDirAddMachineShares(t *testing.T) {
 		t.Errorf("list %v", got)
 	}
 
-	// A failed read at the record fails every add closed.
+	// A failed read fails the record before the helper runs, and every
+	// add and remove fails closed. Without the shares the runner cannot
+	// check its copy in the machine.
 	e = newDirEnv(t)
-	e.plat.shares = func(context.Context) ([]string, error) {
-		return nil, errors.New("stillsuit cannot read the shares of the podman machine from /m/x.json: no Mounts list")
+	e.plat.runner = nil
+	e.plat.machine = func(context.Context) ([]string, dirmount.Runner, error) {
+		return nil, nil, errors.New("stillsuit cannot read the shares of the podman machine from /m/x.json: no Mounts list")
 	}
 	k = e.kind()
 	k.record(t.Context(), "c")
-	if k.state != recordDone || !strings.Contains(e.log.String(), "dir record: no machine shares: stillsuit cannot read the shares of the podman machine from /m/x.json") {
-		t.Errorf("state %d log %q", k.state, e.log.String())
+	if got := logLines(e); k.state != recordFailed || !reflect.DeepEqual(got, []string{"dir record: failed: stillsuit cannot read the shares of the podman machine from /m/x.json: no Mounts list"}) {
+		t.Errorf("state %d log %q", k.state, got)
 	}
-	e.m.reqs = nil
+	e.log.Reset()
 	_, err = addDirs(t, k, e.dir(t, "src/lib"))
 	wantCode(t, err, control.CodeFailed, "/m/x.json")
-	// A no-change add needs no shares.
-	if _, err := addDirs(t, k, e.proj); err != nil {
-		t.Fatal(err)
-	}
-	if len(e.m.reqs) != 0 || !strings.Contains(e.log.String(), "reason=machine-config") {
+	_, err = addDirs(t, k, e.proj)
+	wantCode(t, err, control.CodeFailed, "/m/x.json")
+	_, err = removeDirs(t, k, e.proj)
+	wantCode(t, err, control.CodeFailed, "/m/x.json")
+	if len(e.m.reqs) != 0 || strings.Count(e.log.String(), "reason=machine-config") != 3 {
 		t.Errorf("helper runs %+v log %q", e.m.reqs, e.log.String())
 	}
 }
@@ -711,6 +738,18 @@ func TestDirAddFailures(t *testing.T) {
 		{"incomplete answer", func(req dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{MntNS: 7}, nil
 		}, control.CodeFailed, "incomplete answer", "mount", nil, nil},
+		{"not built in", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, fmt.Errorf("%w for the arch aarch64 of the podman machine", dirmount.ErrNotBuiltIn)
+		}, control.CodeFailed, "the dir mount helper is not built in for the arch aarch64 of the podman machine, so this session cannot change dirs", "no-helper", nil, nil},
+		{"copy fails its check", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrCopy
+		}, control.CodeFailed, dirmount.ErrCopy.Error() + ". Nothing changed", "helper-copy", nil, nil},
+		{"copy timeout", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrCopyTimeout
+		}, control.CodeFailed, dirmount.ErrCopyTimeout.Error() + ". Nothing changed. Try again", "helper-copy-timeout", nil, nil},
+		{"share covers the copy", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, fmt.Errorf("%w: share /var covers /var/home/core", dirmount.ErrShared)
+		}, control.CodeFailed, dirmount.ErrShared.Error() + ": share /var covers /var/home/core. Nothing changed", "helper-shared", nil, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -937,6 +976,18 @@ func TestDirRemoveFailures(t *testing.T) {
 		{"missing call", func(dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{Err: "statmount: not implemented", MissingCall: "statmount"}, nil
 		}, "the kernel lacks the call statmount", "missing-call", nil},
+		{"not built in", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrNotBuiltIn
+		}, "the dir mount helper is not built in, so this session cannot change dirs", "no-helper", nil},
+		{"copy fails its check", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrCopy
+		}, dirmount.ErrCopy.Error() + ". Nothing changed", "helper-copy", nil},
+		{"copy timeout", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrCopyTimeout
+		}, dirmount.ErrCopyTimeout.Error() + ". Nothing changed", "helper-copy-timeout", nil},
+		{"share covers the copy", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, fmt.Errorf("%w: share / covers /home/core", dirmount.ErrShared)
+		}, dirmount.ErrShared.Error() + ": share / covers /home/core. Nothing changed", "helper-shared", nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1017,6 +1068,17 @@ func TestDirHelperTextEscaped(t *testing.T) {
 	_, err = removeDirs(t, k, c)
 	wantCode(t, err, control.CodeFailed, "the dir mount helper failed: /x\\x1b[2J y")
 	if got := logLines(e); !reflect.DeepEqual(got, []string{"control: fail remove dir " + c + " reason=helper"}) {
+		t.Errorf("log %q", got)
+	}
+
+	// A runner error holds the stderr of the helper.
+	e.m.answer[dirmount.OpAttach] = func(dirmount.Request) (dirmount.Result, error) {
+		return dirmount.Result{}, fmt.Errorf("%w: /x\x1b[2J y", dirmount.ErrCopy)
+	}
+	e.log.Reset()
+	_, err = addDirs(t, k, b)
+	wantCode(t, err, control.CodeFailed, dirmount.ErrCopy.Error()+": /x\\x1b[2J y. Nothing changed")
+	if got := logLines(e); !reflect.DeepEqual(got, []string{"control: fail add dir " + b + " reason=helper-copy"}) {
 		t.Errorf("log %q", got)
 	}
 }
@@ -1227,9 +1289,12 @@ func TestMachineShares(t *testing.T) {
 		{"Source":"/private","Target":"/private"},
 		{"Source":"/Volumes/data","Target":"/mnt/data"}
 	]}`)
-	got, err := machineShares(t.Context())
+	name, got, err := activeMachine(t.Context())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if name != "dev" {
+		t.Errorf("name %q, want dev", name)
 	}
 	if want := []string{"/Users", "/private"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("shares %v, want %v", got, want)
@@ -1249,7 +1314,7 @@ func TestMachineShares(t *testing.T) {
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
 			file = writeMachine(t, tc.config)
-			_, err := machineShares(t.Context())
+			_, _, err := activeMachine(t.Context())
 			if err == nil || !strings.Contains(err.Error(), "stillsuit cannot read the shares of the podman machine from "+file) || !strings.Contains(err.Error(), tc.why) {
 				t.Errorf("err %v", err)
 			}
@@ -1259,13 +1324,13 @@ func TestMachineShares(t *testing.T) {
 	// CONTAINER_CONNECTION picks the connection.
 	t.Setenv("CONTAINER_CONNECTION", "other")
 	writeMachine(t, `{"Mounts":[]}`)
-	if _, err := machineShares(t.Context()); err == nil || !strings.Contains(err.Error(), "the connection other") {
+	if _, _, err := activeMachine(t.Context()); err == nil || !strings.Contains(err.Error(), "the connection other") {
 		t.Errorf("err %v", err)
 	}
 	// No default connection.
 	t.Setenv("CONTAINER_CONNECTION", "")
 	stubPodmanScript(t, "printf 'a false\\n'\n")
-	if _, err := machineShares(t.Context()); err == nil || !strings.Contains(err.Error(), "no default") {
+	if _, _, err := activeMachine(t.Context()); err == nil || !strings.Contains(err.Error(), "no default") {
 		t.Errorf("err %v", err)
 	}
 }
@@ -1276,8 +1341,13 @@ func TestDirAddMachineConfigFailsClosed(t *testing.T) {
 	t.Setenv("CONTAINER_CONNECTION", "")
 	file := writeMachine(t, `{"Mounts":[{"Source":"/Users"}]}`)
 	e := newDirEnv(t)
-	e.plat.shares = machineShares
-	k := e.recorded(t)
+	e.plat.runner = nil
+	e.plat.machine = func(ctx context.Context) ([]string, dirmount.Runner, error) {
+		_, shares, err := activeMachine(ctx)
+		return shares, e.m, err
+	}
+	k := e.kind()
+	k.record(t.Context(), "c")
 	_, err := addDirs(t, k, e.dir(t, "w/a"))
 	wantCode(t, err, control.CodeFailed, "from "+file)
 	if len(e.m.reqs) != 0 || len(listPaths(t, k)) != 1 {
