@@ -80,21 +80,28 @@ func TestParseCommand(t *testing.T) {
 		{name: "add github rule", args: []string{"add", "-s", "7", "github", "myorg/app", "write"}, want: Command{Name: "add", Session: "7", Kind: "github", Values: []string{"myorg/app", "write"}}},
 		{name: "add github last", args: []string{"add", "github", "--last"}, want: Command{Name: "add", Kind: "github", Last: true}},
 		{name: "add github last before kind", args: []string{"add", "--last", "github", "a/b", "read"}, want: Command{Name: "add", Kind: "github", Last: true, Values: []string{"a/b", "read"}}},
-		{name: "last with aws", args: []string{"add", "aws", "--last"}, code: 2, msg: "--last belongs to add github"},
-		{name: "last without kind", args: []string{"add", "--last"}, code: 2, msg: "--last belongs to add github"},
-		{name: "last with remove", args: []string{"remove", "github", "--last"}, code: 2, msg: "--last belongs to add github"},
-		{name: "last with list", args: []string{"list", "--last"}, code: 2, msg: "--last belongs to add github"},
+		{name: "last with aws", args: []string{"add", "aws", "--last"}, code: 2, msg: "--last belongs to add github and add gitlab"},
+		{name: "last without kind", args: []string{"add", "--last"}, code: 2, msg: "--last belongs to add github and add gitlab"},
+		{name: "last with remove", args: []string{"remove", "github", "--last"}, code: 2, msg: "--last belongs to add github and add gitlab"},
+		{name: "last with list", args: []string{"list", "--last"}, code: 2, msg: "--last belongs to add github and add gitlab"},
 		{name: "add dash", args: []string{"add", "aws", "--", "dev"}, code: 2, msg: "does not take --"},
 		{name: "remove dash", args: []string{"remove", "--"}, code: 2, msg: "does not take --"},
 		{name: "remove", args: []string{"remove"}, want: Command{Name: "remove"}},
 		{name: "remove values", args: []string{"remove", "github", "a/b", "c/d"}, want: Command{Name: "remove", Kind: "github", Values: []string{"a/b", "c/d"}}},
-		{name: "reserved kind gitlab", args: []string{"add", "gitlab"}, code: 2, msg: "gitlab is not available yet"},
+		{name: "add gitlab", args: []string{"add", "gitlab"}, want: Command{Name: "add", Kind: "gitlab"}},
+		{name: "add gitlab values", args: []string{"add", "gitlab", "team/app", "read"}, want: Command{Name: "add", Kind: "gitlab", Values: []string{"team/app", "read"}}},
+		{name: "add gitlab last first", args: []string{"add", "--last", "gitlab", "a/b", "write"}, want: Command{Name: "add", Kind: "gitlab", Values: []string{"a/b", "write"}, Last: true}},
+		{name: "add gitlab last at the end", args: []string{"add", "gitlab", "a/b", "write", "--last"}, want: Command{Name: "add", Kind: "gitlab", Values: []string{"a/b", "write"}, Last: true}},
+		{name: "add gitlab session equals", args: []string{"add", "gitlab", "--session=7"}, want: Command{Name: "add", Session: "7", Kind: "gitlab"}},
+		{name: "last with remove gitlab", args: []string{"remove", "gitlab", "--last"}, code: 2, msg: "--last belongs to add github and add gitlab"},
+		{name: "last with add ssh", args: []string{"add", "ssh", "--last"}, code: 2, msg: "--last belongs to add github and add gitlab"},
+		{name: "remove gitlab", args: []string{"remove", "gitlab", "a/b", "c/*"}, want: Command{Name: "remove", Kind: "gitlab", Values: []string{"a/b", "c/*"}}},
+		{name: "add gitlab dash", args: []string{"add", "gitlab", "--", "a/b"}, code: 2, msg: "does not take --"},
 		{name: "reserved kind dir", args: []string{"remove", "dir", "x"}, code: 2, msg: "dir is not available yet"},
 		{name: "list gitlab", args: []string{"list", "gitlab"}, want: Command{Name: "list", Kind: "gitlab"}},
 		{name: "list dir", args: []string{"list", "-s", "3", "dir"}, want: Command{Name: "list", Session: "3", Kind: "dir"}},
 		{name: "list unknown kind", args: []string{"list", "foo"}, code: 2, msg: "use aws, github, gitlab, ssh, dir"},
-		{name: "add unknown kind", args: []string{"add", "foo"}, code: 2, msg: "use aws, github, ssh"},
-		{name: "reserved kind remove gitlab", args: []string{"remove", "gitlab", "x"}, code: 2, msg: "gitlab is not available yet"},
+		{name: "add unknown kind", args: []string{"add", "foo"}, code: 2, msg: "use aws, github, gitlab, ssh"},
 		{name: "reserved kind add dir", args: []string{"add", "dir", "x"}, code: 2, msg: "dir is not available yet"},
 		{name: "exec kind", args: []string{"exec", "dir"}, code: 2, msg: "exec takes no arguments before --"},
 		{name: "ps kind", args: []string{"ps", "gitlab"}, code: 2, msg: "ps takes no arguments"},
@@ -110,7 +117,7 @@ func TestParseCommand(t *testing.T) {
 		{name: "exec help", args: []string{"exec", "-h"}, want: Command{Name: "exec", Help: true}},
 		{name: "long help", args: []string{"add", "--help"}, want: Command{Name: "add", Help: true}},
 		{name: "help before bad flag", args: []string{"add", "-h", "--bogus"}, want: Command{Name: "add", Help: true}},
-		{name: "help before reserved kind", args: []string{"add", "gitlab", "-h"}, want: Command{Name: "add", Help: true}},
+		{name: "help before reserved kind", args: []string{"add", "dir", "-h"}, want: Command{Name: "add", Help: true}},
 		{name: "bad flag before help", args: []string{"add", "--bogus", "-h"}, code: 2, msg: "unknown flag --bogus"},
 		{name: "help after dash", args: []string{"exec", "--", "-h"}, want: Command{Name: "exec", Exec: []string{"-h"}}},
 		{name: "init", args: []string{"init"}, code: 2, msg: "init is not available yet"},
@@ -150,7 +157,7 @@ func TestParseCommandErrorHasUsage(t *testing.T) {
 		}
 	}
 	// A reserved kind and init print a message only.
-	_, err := parseCommand([]string{"add", "gitlab"})
+	_, err := parseCommand([]string{"add", "dir"})
 	if ce := err.(*cmdError); ce.usage != "" {
 		t.Errorf("usage for a reserved kind: %q", ce.usage)
 	}

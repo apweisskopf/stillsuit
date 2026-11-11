@@ -17,9 +17,6 @@ func init() { kindCmds[control.KindGitHub] = githubCmd{} }
 // GitHub proxy. See docs/spec/control.md#github.
 type githubCmd struct{}
 
-// githubPerms are the permission sets of the menu, in menu order.
-var githubPerms = []string{config.PermRead, config.PermWrite}
-
 func (githubCmd) AddArgs(e *kindEnv, values []string, last bool) (any, error) {
 	if len(values) > 2 {
 		return nil, usagef("add github takes MATCH and PERMISSIONS, not %d values", len(values))
@@ -46,11 +43,11 @@ func (githubCmd) AddArgs(e *kindEnv, values []string, last bool) (any, error) {
 		if !e.Interactive() {
 			return nil, usagef("add github needs PERMISSIONS after MATCH: %s or %s", config.PermRead, config.PermWrite)
 		}
-		i, err := e.Choose("PERMISSIONS", "Permissions for "+match+"?", githubPerms)
+		i, err := e.Choose("PERMISSIONS", "Permissions for "+match+"?", permSets)
 		if err != nil {
 			return nil, err
 		}
-		perm = githubPerms[i]
+		perm = permSets[i]
 	}
 	if err := config.CheckGitHubRule(match, perm); err != nil {
 		return nil, usagef("%v", err)

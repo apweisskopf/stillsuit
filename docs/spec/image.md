@@ -41,7 +41,7 @@ Claude Code, gh, glab and mise are the latest versions at build time, on purpose
 
 ## The glab wrapper
 
-- Without the GitLab token file or `STILLSUIT_GITLAB_HOST` it exits 1 with a message for each case and never runs `glab`.
+- Without `STILLSUIT_GITLAB_HOST`, or with a missing or empty GitLab token file, it exits 1 with a message for each case and never runs `glab`. A missing or empty token file means no token.
 - It unsets `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN`.
 - It unsets `GITLAB_URI`, `GL_HOST`, `GITLAB_API_HOST` and `GITLAB_SUBFOLDER`.
 - It sets `GITLAB_TOKEN` from the token file, `GITLAB_HOST` from `STILLSUIT_GITLAB_HOST`, `GITLAB_SUBFOLDER` from `STILLSUIT_GITLAB_ROOT` when that is set, and a few `GLAB_*` settings, then runs the real `glab`.

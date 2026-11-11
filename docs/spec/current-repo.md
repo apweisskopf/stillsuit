@@ -103,7 +103,7 @@ The default grant is the last step of the access decision. It applies only when 
 - GitHub: the proxy checks the session rules first. These are the config rules plus the rules added to a running session. The first matching rule decides, even when it grants less than the default. Only a repo that no rule matches gets the default level, see [github-proxy.md](github-proxy.md#access-rules).
 - GitLab: a project that a rule matches gets the level of the rule. A project that no rule matches gets the default level, see [gitlab.md](gitlab.md#mint).
 - A default of `no` takes nothing away from a rule.
-- In a running session, an added rule can lower a default grant, for example to `read` for a repo whose default is `write`. A default grant cannot be removed in a running session. To get rid of it, set the level to `no` in the config and start again.
+- In a running session, an added GitHub or GitLab rule can lower a default grant, for example to `read` for a repo whose default is `write`. A default grant cannot be removed in a running session. To get rid of it, set the level to `no` in the config and start again.
 
 ## Pins
 

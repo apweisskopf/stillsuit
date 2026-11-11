@@ -14,9 +14,9 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 
 ## Planned
 
-Session control comes in three features. The first is done, see [spec/control.md](spec/control.md).
+Session control comes in three features. The first is done, see [spec/control.md](spec/control.md). The GitLab part of the second is done too.
 
-- Feature 2: GitLab rules and directories in a running session, with `add` and `remove` for the kinds `gitlab` and `dir`, for example `stillsuit add dir PATH`. `list` and `ps` already show them. Dirs are added and removed in the running container, without a restart.
+- Feature 2: directories in a running session, with `add` and `remove` for the kind `dir`, for example `stillsuit add dir PATH`. `list` and `ps` already show them. Dirs are added and removed in the running container, without a restart.
 - Feature 3: guided setup on first start, with the reserved command word `init`.
 
 ## Later

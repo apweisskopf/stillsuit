@@ -140,21 +140,77 @@ func (c *client) api(p string) string {
 	return c.prefix + p
 }
 
+// reread is the one new read of the host token from glab that a call may
+// do after a 401. One reread is shared by all calls of one change during
+// the session, or of the revoke at exit, so glab runs at most once for
+// each. The start has none: a 401 there fails the start with a hint.
+type reread struct {
+	// fn reads the host token again.
+	fn func(ctx context.Context) (string, error)
+
+	mu   sync.Mutex
+	used bool
+}
+
+type rereadKey struct{}
+
+// withReread returns ctx with r. Calls with this ctx read the host token
+// again after a 401, at most once for all of them.
+func withReread(ctx context.Context, r *reread) context.Context {
+	return context.WithValue(ctx, rereadKey{}, r)
+}
+
+// take reports whether the reread is still unused and marks it used.
+func (r *reread) take() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.used {
+		return false
+	}
+	r.used = true
+	return true
+}
+
 // call sends one request to path with the query q and returns the status
 // and the body. path comes from api, so it holds the context root. A body
 // in is sent as JSON. An answer whose status is not in want is a
 // *statusError.
+//
+// When ctx carries an unused reread, a 401 reads the host token from glab
+// again, keeps it for later calls and sends the request once more.
 func (c *client) call(ctx context.Context, method, path string, q url.Values, in any, want ...int) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	u := url.URL{Scheme: "https", Host: c.host, Path: path, RawQuery: q.Encode()}
-	var body io.Reader
+	var body []byte
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
 			return nil, fmt.Errorf("gitlab: %s %s: %w", method, path, err)
 		}
-		body = bytes.NewReader(b)
+		body = b
+	}
+	b, err := c.callOnce(ctx, method, path, q, body, want)
+	r, _ := ctx.Value(rereadKey{}).(*reread)
+	if !hasStatus(err, http.StatusUnauthorized) || r == nil || !r.take() {
+		return b, err
+	}
+	// The host token may have expired during the session, for example an
+	// OAuth token of glab. glab config get does not refresh it, but other
+	// glab commands may have done so.
+	tok, gerr := r.fn(ctx)
+	if gerr != nil {
+		return nil, fmt.Errorf("%w, and reading the host token again failed: %w", err, gerr)
+	}
+	c.setToken(tok)
+	return c.callOnce(ctx, method, path, q, body, want)
+}
+
+// callOnce sends one request. body is JSON, nil for none.
+func (c *client) callOnce(ctx context.Context, method, path string, q url.Values, in []byte, want []int) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	u := url.URL{Scheme: "https", Host: c.host, Path: path, RawQuery: q.Encode()}
+	var body io.Reader
+	if in != nil {
+		body = bytes.NewReader(in)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {

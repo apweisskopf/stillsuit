@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
 
 	"stillsuit/internal/config"
 	"stillsuit/internal/control"
@@ -78,9 +77,7 @@ func (sshCmd) Done(w io.Writer, op string, result json.RawMessage) error {
 	if err := json.Unmarshal(result, &r); err != nil {
 		return err
 	}
-	for _, msg := range r.Warnings {
-		fmt.Fprintf(w, "stillsuit: warning: %s\n", strings.TrimSpace(msg))
-	}
+	printWarnings(w, r.Warnings)
 	for _, a := range r.Already {
 		fmt.Fprintf(w, "ssh %s is already allowed\n", a)
 	}

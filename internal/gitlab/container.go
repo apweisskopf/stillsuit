@@ -18,17 +18,19 @@ const (
 )
 
 // credentialHelper answers git's get with user oauth2 and the token from
-// the mounted file. It ignores store and erase, so no other helper and no
-// git command learns or drops the token through it.
-const credentialHelper = `!f() { if [ "$1" = get ]; then printf 'username=oauth2\npassword=%s\n' "$(cat ` + ContainerToken + `)"; fi; }; f`
+// the mounted file, only when the file exists and is not empty. It ignores
+// store and erase, so no other helper and no git command learns or drops
+// the token through it. Without a token git gets no credential.
+const credentialHelper = `!f() { if [ "$1" = get ] && [ -s ` + ContainerToken + ` ]; then printf 'username=oauth2\npassword=%s\n' "$(cat ` + ContainerToken + `)"; fi; }; f`
 
-// WriteToken writes token to <session>/gitlab/token and returns the
-// read-only mount of that dir at ContainerDir, the git config for the
-// GitLab of g, session.EnvGitLabHost set to the host name and, with a
-// context root, session.EnvGitLabRoot set to the root. The caller runs it
-// only after a mint, so without a token there is no file, no env var and
-// no git config. The file is mode 0600 in a dir with mode 0700. It is
-// written once, in place, and holds only the token.
+// Setup creates the empty gitlab/ dir of the session, mode 0700, and
+// returns the read-only mount of that dir at ContainerDir, the git config
+// for the GitLab of g, session.EnvGitLabHost set to the host name and,
+// with a context root, session.EnvGitLabRoot set to the root. The caller
+// runs it for every session with a gitlab section, also when nothing is
+// minted, because the env of a running container cannot change. Without a
+// gitlab section it must not run, so there is no dir, no env var and no
+// git config.
 //
 // The git config scopes the credential helper to <base> on port 443,
 // https://<host>/<root> or https://<host> without a root. git matches the
@@ -36,22 +38,16 @@ const credentialHelper = `!f() { if [ "$1" = get ]; then printf 'username=oauth2
 // helpers from the system, global and repo config for that URL. git
 // follows no redirects under <base>, and SSH remotes of the host without
 // a port go to <base>.
-func WriteToken(s *session.Session, g config.GitLab, token string) (session.Contribution, error) {
+func Setup(s *session.Session, g config.GitLab) (session.Contribution, error) {
 	host := g.Host
 	if host == "" {
 		return session.Contribution{}, errors.New("gitlab: empty host")
-	}
-	if !validToken(token) {
-		return session.Contribution{}, errors.New("gitlab: session token is empty or has a space or a character outside printable ASCII")
 	}
 	dir, err := s.Subdir("gitlab")
 	if err != nil {
 		return session.Contribution{}, err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
-		return session.Contribution{}, err
-	}
-	if err := writeOnce(filepath.Join(dir, "token"), []byte(token)); err != nil {
 		return session.Contribution{}, err
 	}
 	base := "https://" + host
@@ -71,6 +67,20 @@ func WriteToken(s *session.Session, g config.GitLab, token string) (session.Cont
 			{Key: "url." + base + "/.insteadOf", Value: "ssh://git@" + host + "/"},
 		},
 	}, nil
+}
+
+// WriteToken writes token to <session>/gitlab/token, mode 0600. Setup must
+// have created the dir. The file holds only the token and is written
+// once, in place. The caller runs it only after a mint.
+func WriteToken(s *session.Session, token string) error {
+	if !validToken(token) {
+		return errors.New("gitlab: session token is empty or has a space or a character outside printable ASCII")
+	}
+	dir, err := s.Subdir("gitlab")
+	if err != nil {
+		return err
+	}
+	return writeOnce(filepath.Join(dir, "token"), []byte(token))
 }
 
 // validToken accepts printable ASCII without spaces, 0x21 to 0x7e. Such a

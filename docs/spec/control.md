@@ -6,6 +6,7 @@ What can be changed, by kind:
 
 - `aws`: AWS profiles
 - `github`: GitHub rules
+- `gitlab`: GitLab rules
 - `ssh`: SSH hosts
 
 Commands:
@@ -23,7 +24,7 @@ Rules for every change:
 - A change never needs a restart of the container or of claude.
 - claude is not told about a change. Tell it yourself, for example "you can now push to myorg/app".
 
-GitLab rules and directories cannot be changed in a running session yet. `list` and `ps` show them, see [GitLab](#gitlab) and [Directories](#directories). A guided setup on first start is not in this feature either. Their words are reserved, see [Commands](#commands).
+Directories cannot be changed in a running session yet. `list` and `ps` show them, see [Directories](#directories). A guided setup on first start is not in this feature either. Their words are reserved, see [Commands](#commands).
 
 ## Commands
 
@@ -40,9 +41,11 @@ The values per kind:
 ```
 stillsuit add aws [PROFILE...]
 stillsuit add github [--last] [MATCH PERMISSIONS]
+stillsuit add gitlab [--last] [MATCH PERMISSIONS]
 stillsuit add ssh [USER@HOST[:PORT]...]
 stillsuit remove aws [PROFILE...]
 stillsuit remove github [MATCH...]
+stillsuit remove gitlab [MATCH...]
 stillsuit remove ssh [USER@HOST[:PORT]...]
 ```
 
@@ -55,13 +58,13 @@ Reserved command words: `add`, `list`, `remove`, `exec`, `ps` and `init`.
 
 Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag.
 
-- `gitlab` and `dir` work with `list` only. With `add` and `remove` they are reserved for a later feature. They print a short message that the kind is not available yet and exit with code 2.
+- `dir` works with `list` only. With `add` and `remove` it is reserved for a later feature. It prints a short message that the kind is not available yet and exits with code 2.
 - An unknown kind is an error with exit code 2.
 
 Flags and arguments:
 
 - `-s ID` and `--session ID` choose the session, see [Choosing a session](#choosing-a-session). The `=` form works too.
-- `--last` belongs to `add github`. With another kind or without a kind it is an error with exit code 2.
+- `--last` belongs to `add github` and `add gitlab`. With another kind or without a kind it is an error with exit code 2.
 - `-h` and `--help` after a command word print the usage of that command and exit 0.
 - Flags of a command can stand anywhere after the command word and before a bare `--`. After `--`, nothing is parsed.
 - Only `exec` takes a bare `--`. After `add`, `remove` or `list` it is an error with exit code 2. For `exec`, a bare `--` with nothing after it is an error with exit code 2.
@@ -96,19 +99,25 @@ A missing value is asked for in a terminal:
 | `add` | a menu of the kinds, then the values of that kind as below |
 | `add aws` | a menu of all host profiles from `aws configure list-profiles`. Those the session already has are marked `(refresh)` |
 | `add github` | the match, then a menu of the permission sets |
+| `add gitlab` | the match, then a menu of the permission sets |
 | `add ssh` | one entry as a line |
 | `remove` | a menu of everything the session has, numbered across kinds |
 | `remove aws` | a menu of the session profiles |
 | `remove github` | a menu of the session rules |
+| `remove gitlab` | a menu of the session rules |
 | `remove ssh` | a menu of the session entries |
 
-The kind menu shows `aws`, `github` and `ssh`. The `remove` menu holds the items of these three kinds only. It shows the kind in front of each item:
+The kind menu shows `aws`, `github`, `gitlab` and `ssh`, with one exception below. The `remove` menu holds the items of these four kinds only. It shows the kind in front of each item:
 
 ```
 1  aws     dev
 2  github  myorg/app  write
-3  ssh     deploy@build.example.com
+3  gitlab  team/**    write
+4  ssh     deploy@build.example.com
 ```
+
+- Default grants are not in the `remove` menu. They cannot be removed, see [remove github](#remove-github).
+- `add gitlab` in a session without a `gitlab` section fails before it asks for anything, see [add gitlab](#add-gitlab). The command learns this from the counts of the session, the same request that `ps` uses, before the first prompt. The kind menu of `add` then leaves `gitlab` out. The section check comes first. Without a section, a missing or bad value also exits 1.
 
 A menu takes one choice. To add or remove several at once, give them as arguments.
 
@@ -141,7 +150,7 @@ ID          STARTED           PROJECT          AWS  GITHUB  GITLAB  SSH  DIRS
 | PROJECT | the project dir, with the home dir written as `~` |
 | AWS | the number of AWS profiles, `-` for none |
 | GITHUB | the number of GitHub rules, `-` when the session has no `github` section, no rule was added and no default grant is active. With default grants for the current repo the count is `N+D`: `N` rules and `D` default grants, so `0+1` is one default grant and no rule. See [GitHub](#github). |
-| GITLAB | the number of rules in the `gitlab` section, `-` when the session has no `gitlab` section. With default grants for the current repo the count is `N+D`, as for GITHUB. See [GitLab](#gitlab). |
+| GITLAB | the number of GitLab rules of the session, from the config and added, `-` when the session has no `gitlab` section. With default grants for the current repo the count is `N+D`, as for GITHUB. See [GitLab](#gitlab). |
 | SSH | the number of SSH hosts, `-` for none |
 | DIRS | the number of added dirs, `-` for none. The project dir does not count. See [Directories](#directories). |
 
@@ -222,15 +231,17 @@ Requests:
 
 - The session answers one request at a time. A second command waits until the first is done.
 - A request received in full is applied or undone as a whole, whatever the client does. Ctrl-C before the send changes nothing and exits with code 130. After the send the result is unknown. `list` shows it.
+- When the wait below runs out after the send, the result is unknown too. The command says so, points to `list` and exits 1.
 - The command and the session must be the same stillsuit version. Otherwise the command exits 1 and says that the session runs another version. This happens after an upgrade of stillsuit during a session.
 - Every build that is not a release reports the version `dev`. So the check passes between two different `dev` builds. This is accepted.
 - The command waits at most 30 seconds for an answer. The time it waits for its turn counts too. Then it exits 1 and says that the session is busy or does not answer. The SSH checks can take up to 10 seconds, see [ssh.md](ssh.md#known-hosts-files). The timeout is a setting in tests.
+- `add gitlab` and `remove gitlab` wait at most 3 minutes. The change itself has a budget of 2 minutes 30 seconds, see [gitlab.md](gitlab.md#changes-during-a-session). Other commands wait for their turn behind such a change and can time out.
 
 Lifetime:
 
 - The socket starts to listen after the GitHub proxy and the SSH agent filter, before the container starts, see [session.md](session.md#start). Changes made before the container runs apply to it from the start. `exec` fails until the container runs, see [exec](#exec).
 - Before that, the session record exists but the socket does not listen yet. The session is starting. A command for it exits 1 and says that the session is starting.
-- The stop step always creates an empty file `stopping` in the session dir. Then it closes the listener if there is one, before it removes the container, see [session.md](session.md#stop). A change that is still running when the stop starts is finished or undone before the listener closes. The session dir and the socket file are deleted with it.
+- The stop step always creates an empty file `stopping` in the session dir. Then it closes the listener if there is one, before it removes the container, see [session.md](session.md#stop). A change that is still running when the stop starts is finished or undone before the listener closes. A GitLab change does not wait for its HTTP calls. They are cancelled. An add is then undone and a remove fails closed, see [gitlab.md](gitlab.md#changes-during-a-session). The session dir and the socket file are deleted with it.
 - So a session with a record and no listener is starting without `stopping` and ending with it. A command for an ending session exits 1 and says that the session is ending. This also holds when a request fails because the listener closed.
 - If stillsuit is gone, for example after `kill -9`, the socket file stays but nothing listens. The command then checks the lock. When the lock is free, it says that the session is not running and exits 1. The next session start sweeps the dir.
 - When the socket path is longer than the unix socket limit of the host (103 bytes on macOS, 107 on Linux), the session starts without a control channel. It prints a warning. A command for that session says that it has no control channel and exits 1. The command sees this from the length of the path.
@@ -323,6 +334,7 @@ The default grants for the current repo are not rules, see [current-repo.md](cur
 - Removes the rules whose match equals MATCH, compared without case.
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
 - Rules from the config can be removed too. Removing the last rule leaves an empty list. That denies all GitHub access, except what a default grant allows. The command prints `No github rule is left, all GitHub access is denied`, followed by `except the default grant for the current repo` when one default grant is active, or `except the default grants for the current repo` when several are.
+- A remove can widen access. The first matching rule wins, so a repo falls through to the next rule that matches. With the rules `myorg/secret read` and `myorg/* write`, removing `myorg/secret` gives `myorg/secret` write access. Removing an added rule can also bring back a default grant that the rule lowered.
 - A remove never removes the default grant. To start without it, set its level to `no` in the config, see [current-repo.md](current-repo.md).
 
 What remove does not take back, an accepted risk:
@@ -408,22 +420,76 @@ One line per entry, as written, with `config` or `added` and the number of host 
 
 ## GitLab
 
-The GitLab rules and the default grants are fixed at start, see [gitlab.md](gitlab.md#mint). A running session cannot change them yet. `list gitlab` and `ps` show them.
+`add gitlab MATCH PERMISSIONS` adds one rule. `remove gitlab MATCH...` removes rules. `list gitlab` shows the rules and the default grants.
+
+GitLab enforces the rules through the scope of the session token, see [gitlab.md](gitlab.md). A token cannot change its scope. So every change mints a new token for the new rules and revokes the old one, see [gitlab.md](gitlab.md#changes-during-a-session).
+
+The default grants for the current repo are not rules. They are fixed at start and stay for the whole session, as for GitHub.
+
+### GitLab setup at start
+
+Every session with a `gitlab` section sets up GitLab in the container, also when nothing was minted at start: the `gitlab/` mount, `STILLSUIT_GITLAB_HOST`, `STILLSUIT_GITLAB_ROOT` with a context root, and the git config. The token file exists only while the session has a token. See [gitlab.md](gitlab.md#in-the-container).
+
+Why prepare always: the env of a running container cannot change. Without it, `add gitlab` could only work in sessions that minted a token at start.
+
+A session without a `gitlab` section has no host and no host token. `add gitlab` and `remove gitlab` then fail with exit code 1 and say that the session has no `gitlab` section. Add one to the config and start a new session.
+
+### add gitlab
+
+- MATCH and PERMISSIONS follow the rules of the `gitlab` section, see [cli.md](cli.md#the-gitlab-section). A bad rule is an error with exit code 2.
+- The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. This is the same as for GitHub, see [add github](#add-github).
+- A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
+- The session lists the projects again, matches them against the new rules and the default grants, and mints a new token, see [gitlab.md](gitlab.md#changes-during-a-session).
+- A new rule that matches no project is an error with exit code 1. Nothing changes. The message names the match.
+- The command prints the number of projects per permission set of the new token.
+- An added rule wins over the default grant for the projects it matches, also when it grants less. So `add gitlab` can lower a default grant.
+
+### remove gitlab
+
+- Removes the rules whose match equals MATCH, compared without case.
+- A MATCH that no rule has is an error with exit code 2. Nothing changes.
+- Rules from the config can be removed too.
+- The session does not list the projects again. It uses the project list of the start or of the last kept add. A remove only takes rules away, so a new list could only add projects that no rule asked for at that time.
+- The session first deletes the token file and revokes the old token. Then it mints a new token for the rules that are left, see [gitlab.md](gitlab.md#on-remove). The agent has no GitLab token for a moment.
+- When no project is left for any rule or default grant, nothing is minted. The old token is revoked and the token file is deleted. The command prints `No gitlab project is left, the session has no GitLab token`.
+- A remove can widen access. The first matching rule wins, so a project falls through to the next rule that matches. With the rules `team/secret read` and `team/** write`, removing `team/secret` gives `team/secret` write access. Removing an added rule can also bring back a default grant that the rule lowered.
+- A remove never removes the default grant. To start without it, set its level to `no` in the config, see [current-repo.md](current-repo.md).
+
+### Failures of a change
+
+`add gitlab` undoes a failed change:
+
+- The project list, the mint or the new token file fails, or the change runs out of its time budget: the change is undone. The rules and the old token stay as they were. The command exits 1 with the GitLab status and message, as at start, see [gitlab.md](gitlab.md#failures).
+- The revoke of the old token fails: the change stays. The command prints a warning with the name and id of the old token and exits 0. The old token stays valid until a later change or the stop step revokes it, see [gitlab.md](gitlab.md#on-add).
+
+`remove gitlab` fails closed:
+
+- The delete of the token file, the revoke of the old token, the mint or the new token file fails, or the change runs out of its time budget: the remove stays. stillsuit still revokes the old token and revokes a new token that was minted or may have been minted. It deletes the token file. When the delete was the failing step, it tries again, and empties the file when that fails too. The command exits 1 with the error of the session. The session ends it with "The session has no GitLab token until the next change", or with "The token file still holds the old token" when the file can be neither deleted nor emptied, see [gitlab.md](gitlab.md#on-remove).
+- When the revoke of the old token fails, nothing is minted. The command names the old token and its id. The old token stays valid at GitLab until a revoke succeeds. Every later GitLab change and the stop step retry it first.
+- The session has no GitLab token until the next change. The agent may lose access. When the revoke of the old token succeeds, it never gets wider access than the rules ask for. When the revoke fails, the token file is still deleted or emptied, but a copy the agent made stays usable, see [gitlab.md](gitlab.md#accepted-risks).
+
+For both, the host token is the one read at start. The env of the command plays no part, like for `add ssh`. A 401 gets one new read of the host token from `glab` and one retry, as at exit, see [gitlab.md](gitlab.md#host-token).
+
+What a change does not take back, an accepted risk:
+
+- The agent can have copied the old token. It stays valid until it is revoked, see above.
+- Clones, fetches, pushes and merge request changes that already happened, and anything the agent read.
 
 ### list gitlab
 
-One line per rule of the `gitlab` section, numbered from 1: the match, the permission set and `config`. The numbers are the ones of the rule warnings at start, see [gitlab.md](gitlab.md#failures).
+One line per rule, numbered from 1: the match, the permission set and `config` or `added`. The numbers are the ones of the rule warnings at start and in the `gitlab rules` log line, see [gitlab.md](gitlab.md#failures) and [Logging](#logging).
 
 After the rules come the default lines. A default line is a default grant whose project is in the project list. It has no number, a `-` stands in its place. The source column reads `default for remote <name>`, as in the start line, see [current-repo.md](current-repo.md#output). The project path and the remote name are escaped the same way.
 
 ```
 gitlab
-  1  team/**  write  config
-  -  g/app    read   default for remote origin
+  1  team/app  write  added
+  2  team/**   read   config
+  -  g/app     read   default for remote origin
 ```
 
 - A rule that matches no project still has its line.
-- A default grant for a project that is not in the project list grants nothing and has no line.
+- A default grant for a project that is not in the project list grants nothing and has no line. The project list is the one of the start or of the last add that was kept, also when that add minted nothing. A remove does not list the projects again.
 - Without a `gitlab` section the kind shows `no gitlab section`. Default grants need the section, see [current-repo.md](current-repo.md#levels).
 - With a section, no rule and no default grant, it shows `none`.
 - The lines are the same when nothing was minted.
@@ -460,6 +526,9 @@ control: add aws dev expires=2026-11-03T18:12:00+01:00
 control: remove aws dev
 control: add github 1=myorg/app:write
 control: github rules 1=myorg/app:write 2=myorg/*:read
+control: add gitlab 1=team/app:write
+control: gitlab rules 1=team/app:write 2=team/**:read
+control: remove gitlab team/app
 control: add ssh deploy@build.example.com keys=2 cas=0
 control: remove ssh deploy@build.example.com
 control: exec bash
@@ -467,11 +536,22 @@ control: fail exec bash reason=no-container
 control: deny peer uid=1001
 control: fail add ssh deploy@build.example.com reason=no-usable-key
 control: fail add aws reason=version
+control: fail add gitlab team/new reason=no-project
 ```
 
 - After each GitHub change, a `github rules` line shows the whole list. The rule numbers in later `cfg=<n>` lines and deny messages refer to it.
+- After each GitLab change, a `gitlab rules` line shows the whole list. The mint and revoke lines follow, see [gitlab.md](gitlab.md#logging).
 - A failed change gets a `fail` line with a short reason.
 - The reason is `not-found` for a value the session lacks and `bad-request` for a payload it cannot use, the same for all kinds. Other words, like `bad-rule` or `write`, name one case.
+- The GitLab reasons:
+  - `no-gitlab-section`: the session has no `gitlab` section
+  - `no-project`: a new rule matches no project
+  - `gitlab-api`: the project list or the mint fails, or the change runs out of time outside the revoke
+  - `token-file`: the new token file cannot be written, or deleted in a remove
+  - `revoke`: the revoke of the old token fails in a remove, also when the delete of the token file fails too, also when the time budget cuts it off
+  - `record`: a token record cannot be written
+  - `ending`: the stop step cut the change off
+- A failed `remove gitlab` keeps the change. So it gets the `gitlab rules` line before its `fail` line.
 - A refused `exec` gets a `fail exec` line with the first word of the command and `reason=no-container`.
 - A refused version mismatch gets a `fail` line with `reason=version`, because the session sees the request. The mode check of the session dir and socket runs in the command before it connects. The session never sees it, so it is not logged.
 - The log never holds AWS secrets, the GitHub token, a password or the arguments of `exec`.
@@ -481,7 +561,7 @@ control: fail add aws reason=version
 | Code | Case |
 | --- | --- |
 | 0 | the command did what it was asked, `ps` with no session, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec`, a failed export or SSH check, a value the session refuses, a menu with nothing to choose, an aborted prompt, running as root |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec`, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a menu with nothing to choose, an aborted prompt, running as root |
 | 2 | bad arguments, an unknown kind or flag, `init` or a reserved kind of a later feature, a missing kind or value without a terminal, a bad value, a value the session does not have, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |

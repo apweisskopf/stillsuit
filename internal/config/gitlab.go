@@ -148,21 +148,31 @@ func parseGitLabRule(item json.RawMessage) (GitLabRule, error) {
 	if r.Permissions == nil {
 		return GitLabRule{}, errors.New("missing permissions")
 	}
-	if err := checkGitLabMatch(*r.Match); err != nil {
+	if err := CheckGitLabRule(*r.Match, *r.Permissions); err != nil {
 		return GitLabRule{}, err
-	}
-	switch *r.Permissions {
-	case PermRead, PermWrite:
-	default:
-		return GitLabRule{}, fmt.Errorf("unknown permissions %q, want %q or %q", *r.Permissions, PermRead, PermWrite)
 	}
 	return GitLabRule{Match: *r.Match, Permissions: *r.Permissions}, nil
 }
 
-// checkGitLabMatch accepts "**" alone or at least two segments split by "/".
+// CheckGitLabRule checks one rule of the gitlab section. The commands of a
+// running session use it too, so a rule added there follows the same rules
+// as one in the config.
+func CheckGitLabRule(match, permissions string) error {
+	if err := CheckGitLabMatch(match); err != nil {
+		return err
+	}
+	switch permissions {
+	case PermRead, PermWrite:
+	default:
+		return fmt.Errorf("unknown permissions %q, want %q or %q", permissions, PermRead, PermWrite)
+	}
+	return nil
+}
+
+// CheckGitLabMatch accepts "**" alone or at least two segments split by "/".
 // A segment is not empty and has letters, digits, "-", "_", "." and "*". A
 // segment with "**" must be exactly "**".
-func checkGitLabMatch(m string) error {
+func CheckGitLabMatch(m string) error {
 	if m == "**" {
 		return nil
 	}

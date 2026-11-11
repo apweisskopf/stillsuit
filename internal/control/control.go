@@ -124,6 +124,9 @@ const (
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Warnings are the warning lines of a failed change. The command
+	// prints each before the error.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }

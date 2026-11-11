@@ -169,3 +169,31 @@ func TestLoadGitLabDupKey(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// The exported check is the one the config uses, so a rule added in a
+// running session follows the same rules.
+func TestCheckGitLabRule(t *testing.T) {
+	for _, tc := range []struct {
+		match, perm string
+		ok          bool
+	}{
+		{"team/app", "read", true},
+		{"team/sub/**", "write", true},
+		{"**", "read", true},
+		{"team", "read", false},
+		{"team/a**", "read", false},
+		{"team/app", "admin", false},
+		{"team/app", "", false},
+	} {
+		err := CheckGitLabRule(tc.match, tc.perm)
+		if (err == nil) != tc.ok {
+			t.Errorf("CheckGitLabRule(%q, %q) = %v, want ok=%v", tc.match, tc.perm, err, tc.ok)
+		}
+	}
+	if err := CheckGitLabMatch("a/b"); err != nil {
+		t.Error(err)
+	}
+	if err := CheckGitLabMatch("a"); err == nil {
+		t.Error("one segment accepted")
+	}
+}

@@ -28,8 +28,9 @@ const (
 	// first on each connection.
 	EnvSSHAgentPassword = "STILLSUIT_SSH_AGENT_PASSWORD"
 	// EnvGitLabHost holds the configured GitLab host name in lowercase,
-	// without scheme, port or context root. Set by gitlab only when a
-	// session token was minted, read by the glab wrapper in the image.
+	// without scheme, port or context root. Set by gitlab for every
+	// session with a gitlab section, also when nothing was minted. Read by
+	// the glab wrapper in the image.
 	EnvGitLabHost = "STILLSUIT_GITLAB_HOST"
 	// EnvGitLabRoot holds the GitLab context root without leading or
 	// trailing "/", case kept. Set together with EnvGitLabHost,

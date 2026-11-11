@@ -90,11 +90,12 @@ stillsuit remove [KIND [VALUE...]]
 stillsuit exec [-- COMMAND [ARGS...]]
 ```
 
-KIND is `aws`, `github` or `ssh`. GitLab and dirs cannot be changed yet.
+KIND is `aws`, `github`, `gitlab` or `ssh`. Dirs cannot be changed yet.
 
 ```
 stillsuit add github myorg/app write   # new rule, goes to the front of the list
 stillsuit add github --last myorg/app read
+stillsuit add gitlab team/app write
 stillsuit add aws dev                  # adds a profile, or refreshes one the session has
 stillsuit add ssh deploy@build.example.com
 stillsuit remove aws dev

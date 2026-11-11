@@ -10,11 +10,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"stillsuit/internal/config"
@@ -41,7 +39,7 @@ var listTimeout = 2 * time.Minute
 // errListTimeout is the cause when listTimeout ends the project list.
 var errListTimeout = errors.New("project list timeout")
 
-// Config is the input to Start.
+// Config is the input to Open and Start.
 type Config struct {
 	// GitLab is the gitlab section of the config.
 	GitLab *config.GitLab
@@ -61,12 +59,17 @@ type Config struct {
 	// ExtraCAFile is the optional proxy_ca_file. Its certificates add to
 	// the system roots.
 	ExtraCAFile string
-	// Log is the session log. Start adds the host token and the session
-	// token to it, and Close adds a host token it reads again.
+	// Log is the session log. Open adds the host token and every session
+	// token to it, and every host token it reads again.
 	Log *logscrub.Writer
-	// Stderr gets one "stillsuit: warning:" line per warning. Nil
-	// discards. Warnings also go to Log.
+	// Stderr gets one "stillsuit: warning:" line per warning of the
+	// start. Nil discards. Warnings also go to Log. Warnings of a change
+	// during the session go to the command instead, never here.
 	Stderr io.Writer
+	// TokenFile is the gitlab/token file in the session dir, see
+	// TokenFile. A change during the session rewrites it in place or
+	// deletes it. The start does not write it, that is up to the caller.
+	TokenFile string
 
 	// OnDefaults, when set, gets the default grants whose project is in
 	// the project list, also when no token is minted. It runs before the
@@ -98,182 +101,34 @@ type DefaultGrant struct {
 	Remote string
 }
 
-// Token is the session token of one session. Close revokes it.
-type Token struct {
-	cfg   Config
-	c     *client
-	rec   record
-	value string
-
-	closeOnce sync.Once
-	closeErr  error
-}
-
-// Value returns the session token. It is empty when the mint failed.
-func (t *Token) Value() string { return t.value }
-
-// Name returns the token name, stillsuit-<session id>.
-func (t *Token) Name() string { return t.rec.Name }
-
-// Start revokes the tokens of dead sessions, lists the projects the
-// developer is a member of, matches them against the rules and the
-// default grants and mints the session token. See docs/spec/gitlab.md.
-//
-// It returns a nil Token and no error when no project matched. Nothing is
-// minted then. A non-nil Token, also one returned with an error, has a
-// token record, and the caller must call its Close in the stop step. The
-// session token is in the record only after a successful start. Writing
-// it to the session dir is up to the caller, which calls Close when that
-// fails.
-func Start(ctx context.Context, cfg Config) (*Token, error) {
-	if cfg.GitLab == nil {
-		return nil, errors.New("gitlab: no gitlab section")
-	}
-	id := cfg.SessionID
-	if id == "" || id != filepath.Base(id) || id == "." || id == ".." {
-		return nil, fmt.Errorf("gitlab: bad session id %q", id)
-	}
-	if cfg.Log == nil {
-		cfg.Log = logscrub.NewWriter(io.Discard)
-	}
-	if cfg.Stderr == nil {
-		cfg.Stderr = io.Discard
-	}
-	if cfg.now == nil {
-		cfg.now = time.Now
-	}
-	cfg.Log.Add(cfg.HostToken)
-	host := cfg.GitLab.Host
-	c, err := newClient(clientOptions{
-		host:         host,
-		root:         cfg.GitLab.Root,
-		token:        cfg.HostToken,
-		extraCAFile:  cfg.ExtraCAFile,
-		dialOverride: cfg.dialOverride,
-		proxy:        cfg.proxy,
-		roots:        cfg.roots,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	cleanup(ctx, cfg, c)
-
-	rs := make([]rules.Rule, len(cfg.GitLab.Rules))
-	for i, r := range cfg.GitLab.Rules {
-		rs[i] = rules.Rule{Match: r.Match, Permissions: r.Permissions}
-	}
-	var projects []project
-	if len(rs) > 0 || hasDefault(cfg.Defaults) {
-		if projects, err = listProjects(ctx, c); err != nil {
-			return nil, withHint(err, host)
-		}
-	}
-	sets, err := matchProjects(rs, projects, func(n int, match string) {
-		warn(cfg, fmt.Sprintf("gitlab: rule %d (%s) matches no project", n, clean(match)))
-	})
-	if err != nil {
-		return nil, err
-	}
-	granted, err := applyDefaults(cfg, rs, projects, sets)
-	if err != nil {
-		return nil, err
-	}
-	if cfg.OnDefaults != nil {
-		cfg.OnDefaults(listDefaults(cfg.Defaults, projects))
-	}
-	if len(sets[rules.Read]) == 0 && len(sets[rules.Write]) == 0 {
-		if len(rs) > 0 || hasDefault(cfg.Defaults) {
-			warn(cfg, "gitlab: no project matches any rule or default grant, no token minted")
-		}
-		return nil, nil
-	}
-	for _, g := range granted {
-		fmt.Fprintf(cfg.Stderr, "stillsuit: default gitlab %s for %s (remote %s)\n", g.Level, clean(g.Path), g.Remote)
-	}
-	for _, set := range []string{rules.Read, rules.Write} {
-		for _, p := range sets[set] {
-			fmt.Fprintf(cfg.Log, "gitlab: %s %s\n", set, clean(p.Path))
-		}
-	}
-
-	rec := record{
-		Session:   id,
-		Host:      cfg.GitLab.Loaded(),
-		Name:      tokenName(id),
-		ExpiresAt: cfg.now().UTC().AddDate(0, 0, tokenDays).Format(dateLayout),
-	}
-	if err := writeRecord(cfg.Home, rec); err != nil {
-		return nil, fmt.Errorf("gitlab: %w", err)
-	}
-	t := &Token{cfg: cfg, c: c, rec: rec}
-	tokID, value, err := mint(ctx, c, rec, sets)
-	t.rec.ID = tokID
-	if err != nil {
-		return t, withHint(err, host)
-	}
-	cfg.Log.Add(value)
-	t.value = value
-	if err := writeRecord(cfg.Home, t.rec); err != nil {
-		return t, fmt.Errorf("gitlab: %w", err)
-	}
-	fmt.Fprintf(cfg.Log, "gitlab: token minted id=%d name=%s expires=%s read=%d write=%d\n",
-		tokID, rec.Name, rec.ExpiresAt, len(sets[rules.Read]), len(sets[rules.Write]))
-	return t, nil
-}
-
-// Close revokes the session token with the host token and deletes the
-// record. A 401 gets one new read of the host token from glab and one
-// retry. On failure the record stays for the next start. Close logs one
-// line with the result and returns the failure as one line with the token
-// name, the id and the error. It does not print it. A cancelled ctx, for
-// example by a signal, aborts the revoke and keeps the record. Only the
-// first call does something. ctx must not derive from the ctx of Start,
-// because Close must also work after an interrupted start.
-func (t *Token) Close(ctx context.Context) error {
-	t.closeOnce.Do(func() { t.closeErr = t.revoke(ctx) })
-	return t.closeErr
-}
-
-func (t *Token) revoke(ctx context.Context) error {
-	ids, err := revokeRecord(ctx, t.c, t.rec)
-	if hasStatus(err, http.StatusUnauthorized) {
-		// The host token may have expired during the session, for
-		// example an OAuth token of glab. glab config get does not
-		// refresh it, but other glab commands may have done so.
-		tok, gerr := HostToken(ctx, *t.cfg.GitLab, t.cfg.Home)
-		if gerr != nil {
-			err = fmt.Errorf("%w, and reading the host token again failed: %w", err, gerr)
-		} else {
-			t.cfg.Log.Add(tok)
-			t.c.setToken(tok)
-			ids, err = revokeRecord(ctx, t.c, t.rec)
-		}
-	}
-	if err == nil && len(ids) > 0 {
-		err = removeRecord(t.cfg.Home, t.rec.Session)
-	}
-	return logRevoke(t.cfg.Log, "revoke", t.rec, ids, err)
-}
+// Where a record stays after a failed revoke, for the result line.
+const (
+	keepNextStart  = "the record stays for the next start"
+	keepNextChange = "the record stays for the next change or the stop step"
+)
 
 // logRevoke writes the result line of a revoke. On failure it returns
 // the line as an error, with the secrets scrubbed.
 func logRevoke(log *logscrub.Writer, what string, r record, ids []int64, err error) error {
-	var line string
-	switch {
-	case err != nil:
-		line = fmt.Sprintf("gitlab: %s name=%s id=%s failed, the record stays for the next start: %v", what, r.Name, r.idText(), err)
-	case len(ids) == 0:
-		line = fmt.Sprintf("gitlab: %s name=%s id=none no active token found, the record stays until %s", what, r.Name, r.ExpiresAt)
-	default:
-		line = fmt.Sprintf("gitlab: %s name=%s id=%s revoked", what, r.Name, joinIDs(ids))
-	}
-	line = log.Scrub(line)
+	line := log.Scrub(revokeLine(what, keepNextStart, r, ids, err))
 	fmt.Fprintln(log, line)
 	if err != nil {
 		return errors.New(line)
 	}
 	return nil
+}
+
+// revokeLine is the result line of a revoke. keep says where a record
+// stays after a failure.
+func revokeLine(what, keep string, r record, ids []int64, err error) string {
+	switch {
+	case err != nil:
+		return fmt.Sprintf("gitlab: %s name=%s id=%s failed, %s: %v", what, r.Name, r.idText(), keep, err)
+	case len(ids) == 0:
+		return fmt.Sprintf("gitlab: %s name=%s id=none no active token found, the record stays until %s", what, r.Name, r.ExpiresAt)
+	default:
+		return fmt.Sprintf("gitlab: %s name=%s id=%s revoked", what, r.Name, joinIDs(ids))
+	}
 }
 
 func joinIDs(ids []int64) string {
@@ -438,15 +293,16 @@ func projectIndex(projects []project, path string) int {
 // matches to sets, keeping each set sorted by project id. A default that
 // names no project of the list gets a warning. It returns the defaults
 // that were applied. Each gets one log line.
-func applyDefaults(cfg Config, rs []rules.Rule, projects []project, sets map[string][]project) ([]DefaultGrant, error) {
+// warnf gets each warning, logf each log line.
+func applyDefaults(ds []DefaultGrant, rs []rules.Rule, projects []project, sets map[string][]project, warnf, logf func(string)) ([]DefaultGrant, error) {
 	var granted []DefaultGrant
-	for _, d := range firstDefaults(cfg.Defaults) {
+	for _, d := range firstDefaults(ds) {
 		if _, ok := rules.TokenPermissions(d.Level); !ok {
 			return nil, fmt.Errorf("gitlab: default grant for %s has unknown level %q", clean(d.Path), d.Level)
 		}
 		i := projectIndex(projects, d.Path)
 		if i < 0 {
-			warn(cfg, fmt.Sprintf("gitlab: default not in project list for %s (remote %s)", clean(d.Path), d.Remote))
+			warnf(fmt.Sprintf("gitlab: default not in project list for %s (remote %s)", clean(d.Path), d.Remote))
 			continue
 		}
 		p := projects[i]
@@ -455,7 +311,7 @@ func applyDefaults(cfg Config, rs []rules.Rule, projects []project, sets map[str
 		}
 		sets[d.Level] = append(sets[d.Level], p)
 		slices.SortFunc(sets[d.Level], func(a, b project) int { return cmp.Compare(a.ID, b.ID) })
-		fmt.Fprintf(cfg.Log, "gitlab: default %s for %s (remote %s)\n", d.Level, clean(d.Path), d.Remote)
+		logf(fmt.Sprintf("gitlab: default %s for %s (remote %s)", d.Level, clean(d.Path), d.Remote))
 		granted = append(granted, d)
 	}
 	return granted, nil
@@ -498,8 +354,8 @@ func mint(ctx context.Context, c *client, r record, sets map[string][]project) (
 			Permissions: perms,
 		})
 	}
-	// A token with the user entry alone is never minted. Start returns
-	// before the mint when no project matched.
+	// A token with the user entry alone is never minted. Open and a change
+	// return before the mint when no project matched.
 	if len(body.GranularScopes) == 0 {
 		return 0, "", errors.New("gitlab: no project to mint a token for")
 	}

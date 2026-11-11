@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -25,7 +26,9 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"stillsuit/internal/ca"
+	"stillsuit/internal/config"
 	"stillsuit/internal/container"
+	"stillsuit/internal/gitlab"
 	"stillsuit/internal/session"
 )
 
@@ -127,7 +130,7 @@ func TestEnsureAndTrust(t *testing.T) {
 		t.Errorf("wrapper: %v %q", err, o)
 	}
 	// The glab wrapper exits 1 without the token file.
-	if o, err := run([]string{"-e", "STILLSUIT_GITLAB_HOST=gitlab.example.com"}, "glab", "--version"); err == nil || !strings.Contains(o, "session token") {
+	if o, err := run([]string{"-e", "STILLSUIT_GITLAB_HOST=gitlab.example.com"}, "glab", "--version"); err == nil || !strings.Contains(o, "session has no GitLab token") {
 		t.Errorf("glab without token file: %v %q", err, o)
 	}
 	// With the token file and the var, the wrapper hands the token and the
@@ -159,6 +162,71 @@ func TestEnsureAndTrust(t *testing.T) {
 	o, err = run(nil, "sh", "-c", "command -v gh; echo $DISABLE_AUTOUPDATER")
 	if err != nil || !strings.HasPrefix(o, "/usr/local/bin/gh\n") || !strings.HasSuffix(strings.TrimSpace(o), "1") {
 		t.Errorf("gh path: %v %q", err, o)
+	}
+}
+
+// With a missing or an empty token file, the glab wrapper exits 1 and the
+// git credential helper of the session gives no credential. With a token
+// both work. The mount is the read-only gitlab/ dir of the session.
+func TestGitLabNoToken(t *testing.T) {
+	tag, _, err := TestImage(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "gitlab.example.com"
+	s, err := session.New(t.TempDir(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	contrib, err := gitlab.Setup(s, config.GitLab{Host: host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := contrib.Mounts[0].Host
+	gitEnv := []string{"-e", "GIT_TERMINAL_PROMPT=0", "-e", "GIT_CONFIG_NOSYSTEM=1", "-e", "GIT_CONFIG_COUNT=" + strconv.Itoa(len(contrib.GitConfig))}
+	for i, e := range contrib.GitConfig {
+		gitEnv = append(gitEnv, "-e", "GIT_CONFIG_KEY_"+strconv.Itoa(i)+"="+e.Key, "-e", "GIT_CONFIG_VALUE_"+strconv.Itoa(i)+"="+e.Value)
+	}
+	run := func(cmd ...string) (string, error) {
+		args := []string{"run", "--rm", "--userns=keep-id", "--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
+			"--cap-drop=ALL", "--security-opt=no-new-privileges",
+			"--mount", "type=volume,destination=/home/stillsuit,U=true", "-e", "HOME=/home/stillsuit",
+			"--mount", "type=bind,src=" + dir + ",dst=" + gitlab.ContainerDir + ",ro",
+			"-e", "STILLSUIT_GITLAB_HOST=" + host}
+		args = append(args, gitEnv...)
+		args = append(args, tag)
+		args = append(args, cmd...)
+		b, err := exec.Command("podman", args...).CombinedOutput()
+		return string(b), err
+	}
+	fill := func() (string, error) {
+		return run("sh", "-c", "printf 'protocol=https\nhost="+host+"\n\n' | git credential fill")
+	}
+	for _, name := range []string{"missing", "empty"} {
+		token := filepath.Join(dir, "token")
+		if name == "missing" {
+			if err := os.Remove(token); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(token, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if o, err := run("glab", "--version"); err == nil || !strings.Contains(o, "session has no GitLab token") {
+			t.Errorf("%s token file, glab: %v %q", name, err, o)
+		}
+		if o, err := fill(); err == nil || strings.Contains(o, "password=") {
+			t.Errorf("%s token file, credential fill: %v %q", name, err, o)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("session-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := fill(); err != nil || !strings.Contains(o, "username=oauth2\n") || !strings.Contains(o, "password=session-token\n") {
+		t.Errorf("token file, credential fill: %v %q", err, o)
+	}
+	if o, err := run("glab", "--version"); err != nil {
+		t.Errorf("token file, glab: %v %q", err, o)
 	}
 }
 

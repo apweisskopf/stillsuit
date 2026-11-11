@@ -22,14 +22,14 @@ func isCommandWord(s string) bool {
 }
 
 // kindWords are the kinds add and remove can name, in menu order.
-var kindWords = []string{control.KindAWS, control.KindGitHub, control.KindSSH}
+var kindWords = []string{control.KindAWS, control.KindGitHub, control.KindGitLab, control.KindSSH}
 
-// listKinds are all kinds, in the order of list and ps. gitlab and dir work
-// with list only.
+// listKinds are all kinds, in the order of list and ps. dir works with list
+// only.
 var listKinds = []string{control.KindAWS, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}
 
 // laterKinds are reserved for add and remove in a later feature.
-var laterKinds = []string{control.KindGitLab, control.KindDir}
+var laterKinds = []string{control.KindDir}
 
 // Command is a parsed command line, from the command word on.
 type Command struct {
@@ -41,7 +41,7 @@ type Command struct {
 	Kind string
 	// Values are the arguments after the kind.
 	Values []string
-	// Last is --last of add github.
+	// Last is --last of add github and add gitlab.
 	Last bool
 	// Help is -h or --help. Nothing else is checked then.
 	Help bool
@@ -170,8 +170,8 @@ loop:
 			return c, bad("unknown kind %q, use %s", c.Kind, strings.Join(words, ", "))
 		}
 	}
-	if c.Last && (c.Name != "add" || c.Kind != control.KindGitHub) {
-		return c, bad("--last belongs to add github")
+	if c.Last && (c.Name != "add" || (c.Kind != control.KindGitHub && c.Kind != control.KindGitLab)) {
+		return c, bad("--last belongs to add github and add gitlab")
 	}
 	return c, nil
 }
@@ -200,11 +200,12 @@ Missing values are asked for in a terminal.
 
   stillsuit add aws [PROFILE...]
   stillsuit add github [--last] [MATCH PERMISSIONS]
+  stillsuit add gitlab [--last] [MATCH PERMISSIONS]
   stillsuit add ssh [USER@HOST[:PORT]...]
 
   -s, --session ID  The session, see stillsuit list -h.
-  --last            Put the new GitHub rule at the end of the list instead
-                    of the front.
+  --last            Put the new GitHub or GitLab rule at the end of the list
+                    instead of the front.
 `,
 	"remove": `Usage: stillsuit remove [-s ID] [KIND [VALUE...]]
 
@@ -213,6 +214,7 @@ from a menu in a terminal.
 
   stillsuit remove aws [PROFILE...]
   stillsuit remove github [MATCH...]
+  stillsuit remove gitlab [MATCH...]
   stillsuit remove ssh [USER@HOST[:PORT]...]
 
   -s, --session ID  The session, see stillsuit list -h.

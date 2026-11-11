@@ -7,20 +7,26 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"stillsuit/internal/session"
 )
 
-// record is the token record of one session. It holds the token id, never
-// the token. A pending record has no id yet.
+// record is the token record of one token of a session. It holds the token
+// id, never the token. A pending record has no id yet.
 type record struct {
 	Session   string `json:"session"`
 	Host      string `json:"host"`
 	Name      string `json:"name"`
 	ExpiresAt string `json:"expires_at"`
 	ID        int64  `json:"id,omitempty"`
+
+	// n is the number of a token minted during the session, 2 or more.
+	// The token minted at start has 0. It is not in the file, it is part
+	// of the file name and of the token name.
+	n int
 }
 
 // dateLayout is the format of expires_at.
@@ -32,13 +38,42 @@ func RecordsDir(homeDir string) string {
 	return filepath.Join(session.StateDir(homeDir), "gitlab-tokens")
 }
 
-func recordPath(homeDir, id string) string {
-	return filepath.Join(RecordsDir(homeDir), id+".json")
+// recordPath is the path of the record with this stem, see stem.
+func recordPath(homeDir, stem string) string {
+	return filepath.Join(RecordsDir(homeDir), stem+".json")
 }
 
-// tokenName is the token name of a session.
-func tokenName(sessionID string) string {
-	return "stillsuit-" + sessionID
+// stem returns the file name of the record without ".json": the session
+// id for the token of the start, <session id>-<n> for a later one.
+func (r record) stem() string { return stemOf(r.Session, r.n) }
+
+func stemOf(sessionID string, n int) string {
+	if n == 0 {
+		return sessionID
+	}
+	return sessionID + "-" + strconv.Itoa(n)
+}
+
+// splitStem splits a file name stem into the session id and the number of
+// the token. A stem with no "-<n>" suffix, n of 2 or more without a
+// leading zero, is a session id as a whole. Session ids have no "-".
+func splitStem(stem string) (sessionID string, n int) {
+	i := strings.LastIndexByte(stem, '-')
+	if i <= 0 {
+		return stem, 0
+	}
+	suffix := stem[i+1:]
+	v, err := strconv.Atoi(suffix)
+	if err != nil || v < 2 || strconv.Itoa(v) != suffix {
+		return stem, 0
+	}
+	return stem[:i], v
+}
+
+// tokenName is the token name of a session, stillsuit-<session id>, and
+// with n of 2 or more stillsuit-<session id>-<n>.
+func tokenName(sessionID string, n int) string {
+	return "stillsuit-" + stemOf(sessionID, n)
 }
 
 // expired reports whether the token has ended: today in UTC is on or
@@ -68,7 +103,7 @@ func writeRecord(homeDir string, r record) error {
 		return err
 	}
 	// The temp name does not end in .json, so the cleanup skips it.
-	f, err := os.CreateTemp(dir, "."+r.Session+".tmp-*")
+	f, err := os.CreateTemp(dir, "."+r.stem()+".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -84,7 +119,7 @@ func writeRecord(homeDir string, r record) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, recordPath(homeDir, r.Session))
+		err = os.Rename(tmp, recordPath(homeDir, r.stem()))
 	}
 	if err != nil {
 		os.Remove(tmp)
@@ -93,9 +128,9 @@ func writeRecord(homeDir string, r record) error {
 	return nil
 }
 
-// readRecord reads and checks one record file. id is the session id from
-// the file name.
-func readRecord(path, id string) (record, error) {
+// readRecord reads and checks one record file. stem is the file name
+// without ".json". The session and the token name must match it.
+func readRecord(path, stem string) (record, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return record{}, err
@@ -104,26 +139,28 @@ func readRecord(path, id string) (record, error) {
 	if err := json.Unmarshal(b, &r); err != nil {
 		return record{}, fmt.Errorf("parse: %w", err)
 	}
+	id, n := splitStem(stem)
 	switch {
 	case r.Session != id:
 		return record{}, fmt.Errorf("session %q does not match the file name", clean(r.Session))
 	case r.Host == "":
 		return record{}, errors.New("no host")
-	case r.Name != tokenName(id):
-		return record{}, fmt.Errorf("name %q is not %s", clean(r.Name), tokenName(id))
+	case r.Name != tokenName(id, n):
+		return record{}, fmt.Errorf("name %q is not %s", clean(r.Name), tokenName(id, n))
 	case r.ID < 0:
 		return record{}, errors.New("negative id")
 	}
 	if _, err := time.Parse(dateLayout, r.ExpiresAt); err != nil {
 		return record{}, fmt.Errorf("bad expires_at %q", clean(r.ExpiresAt))
 	}
+	r.n = n
 	return r, nil
 }
 
-// removeRecord deletes the record of a session. A record that is already
+// removeRecord deletes the record with this stem. A record that is already
 // gone, for example deleted by a parallel start, counts as deleted.
-func removeRecord(homeDir, id string) error {
-	if err := os.Remove(recordPath(homeDir, id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+func removeRecord(homeDir, stem string) error {
+	if err := os.Remove(recordPath(homeDir, stem)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -133,9 +170,9 @@ func removeRecord(homeDir, id string) error {
 // as left over from a crashed write.
 const staleTempAge = time.Minute
 
-// removeStaleTemps deletes the temp files of record writes, .<id>.tmp-*,
-// that are older than staleTempAge. A younger one may belong to a write in
-// progress.
+// removeStaleTemps deletes the temp files of record writes, .<id>.tmp-*
+// and .<id>-<n>.tmp-*, that are older than staleTempAge. A younger one may
+// belong to a write in progress.
 func removeStaleTemps(homeDir string, now time.Time) error {
 	dir := RecordsDir(homeDir)
 	entries, err := os.ReadDir(dir)
@@ -169,8 +206,9 @@ func removeStaleTemps(homeDir string, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-// recordIDs returns the session ids of all record files.
-func recordIDs(homeDir string) ([]string, error) {
+// recordStems returns the stems of all record files, <session id> or
+// <session id>-<n>.
+func recordStems(homeDir string) ([]string, error) {
 	entries, err := os.ReadDir(RecordsDir(homeDir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -178,13 +216,13 @@ func recordIDs(homeDir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	var stems []string
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		ids = append(ids, strings.TrimSuffix(name, ".json"))
+		stems = append(stems, strings.TrimSuffix(name, ".json"))
 	}
-	return ids, nil
+	return stems, nil
 }
