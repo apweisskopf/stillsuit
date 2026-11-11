@@ -322,8 +322,9 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 		env[session.EnvGitHubProxy] = gp
 		add("http.https://github.com/.proxy", gp)
 	}
-	add("url.https://github.com/.insteadOf", "git@github.com:")
-	add("url.https://github.com/.insteadOf", "ssh://git@github.com/")
+	for _, e := range session.GitHubRewrites() {
+		add(e.Key, e.Value)
+	}
 	// Then the entries of the contribution, for example the GitLab host.
 	for _, e := range spec.Contribution.GitConfig {
 		if e.Key == "" {

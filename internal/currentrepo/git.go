@@ -13,6 +13,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"stillsuit/internal/config"
+	"stillsuit/internal/session"
 )
 
 // gitTimeout bounds each git call. The calls only read config.
@@ -64,6 +67,9 @@ type Repo struct {
 	Kind Kind
 	// Remotes is set only for TopLevel. It is sorted by name in byte order.
 	Remotes []Remote
+	// ContainerErr is why the container view of the URLs failed. Every
+	// ContainerURLs is then empty. It never fails the read.
+	ContainerErr error
 }
 
 // Remote is one remote of the repo with its URLs as git resolves them.
@@ -73,6 +79,11 @@ type Remote struct {
 	// URLs are the fetch URLs, then the push URLs, each URL once. They are
 	// raw and may hold a user and a password.
 	URLs []string
+	// ContainerURLs are the same URLs as git in the container sees them:
+	// without the global and the system config, so without their insteadOf
+	// rewrites. The container has no such config. Only the SSH warning uses
+	// them, see SSHWarnings.
+	ContainerURLs []string
 }
 
 // GitError is a git call that failed. Stderr is the first line of the git
@@ -113,10 +124,20 @@ func (e *GitError) Unwrap() error { return e.Err }
 //	git config -z --get-regexp ^remote\.
 //	git remote get-url --all -- <name>
 //	git remote get-url --push --all -- <name>
-func Read(ctx context.Context, dir string) (Repo, error) {
+//
+// With containerView, the two get-url calls run a second time like git in
+// the container, for Remote.ContainerURLs, see containerEnv. gl is the
+// gitlab section, nil without one. A failure there never fails Read. It
+// sets Repo.ContainerErr and leaves every ContainerURLs empty.
+func Read(ctx context.Context, dir string, gl *config.GitLab, containerView bool) (Repo, error) {
 	g, err := newGit(dir, os.Environ())
 	if err != nil {
 		return Repo{}, err
+	}
+	g.containerView = containerView
+	g.rewrites = session.GitHubRewrites()
+	if gl != nil {
+		g.rewrites = append(g.rewrites, session.GitLabRewrites(session.GitLabBase(gl.Host, gl.Root), gl.Host)...)
 	}
 	return g.read(ctx)
 }
@@ -125,6 +146,11 @@ type git struct {
 	path string
 	dir  string
 	env  []string
+	// rewrites are the insteadOf entries of the container, for the
+	// container view of the URLs.
+	rewrites []session.GitConfigEntry
+	// containerView turns on the container view of the URLs.
+	containerView bool
 }
 
 func newGit(dir string, env []string) (*git, error) {
@@ -182,7 +208,32 @@ func (g *git) read(ctx context.Context) (Repo, error) {
 		}
 		repo.Remotes = append(repo.Remotes, Remote{Name: name, URLs: urlLines(fetch, push)})
 	}
+	if g.containerView {
+		repo.ContainerErr = g.containerURLs(ctx, repo.Remotes)
+	}
 	return repo, nil
+}
+
+// containerURLs fills ContainerURLs of each remote. On the first error it
+// stops, empties every ContainerURLs and returns the error. Only the SSH
+// warning uses them, so the error never touches the grants or the pins.
+func (g *git) containerURLs(ctx context.Context, remotes []Remote) error {
+	env := g.containerEnv()
+	for i, r := range remotes {
+		fetch, err := g.runEnv(ctx, env, "remote", "get-url", "--all", "--", r.Name)
+		if err == nil {
+			var push []byte
+			push, err = g.runEnv(ctx, env, "remote", "get-url", "--push", "--all", "--", r.Name)
+			remotes[i].ContainerURLs = urlLines(fetch, push)
+		}
+		if err != nil {
+			for j := range remotes {
+				remotes[j].ContainerURLs = nil
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // noSuchRemote tells whether git remote get-url failed because the remote
@@ -261,14 +312,47 @@ func urlLines(lists ...[]byte) []string {
 	return urls
 }
 
+// containerEnv is the env of git like git in the container: no global and
+// no system config, and the insteadOf rewrites of the container through
+// GIT_CONFIG_*. git applies the longest matching insteadOf prefix once, so
+// the rewrites must take part in the same lookup as the rules of the repo
+// config.
+//
+// It also sets safe.directory to "*". The global config can trust a repo
+// of another owner, and without it git would refuse the repo here. The
+// calls with the full config already accepted the repo.
+func (g *git) containerEnv() []string {
+	env := make([]string, 0, len(g.env)+4+2*len(g.rewrites))
+	for _, kv := range g.env {
+		k, _, _ := strings.Cut(kv, "=")
+		switch {
+		case k == "GIT_CONFIG_GLOBAL", k == "GIT_CONFIG_SYSTEM", k == "GIT_CONFIG_NOSYSTEM",
+			k == "GIT_CONFIG_COUNT", k == "GIT_CONFIG_PARAMETERS",
+			strings.HasPrefix(k, "GIT_CONFIG_KEY_"), strings.HasPrefix(k, "GIT_CONFIG_VALUE_"):
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	entries := append([]session.GitConfigEntry{{Key: "safe.directory", Value: "*"}}, g.rewrites...)
+	for i, e := range entries {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, e.Key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, e.Value))
+	}
+	return append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(entries)))
+}
+
 func (g *git) run(ctx context.Context, args ...string) ([]byte, error) {
+	return g.runEnv(ctx, g.env, args...)
+}
+
+func (g *git) runEnv(ctx context.Context, env []string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, g.path, args...)
 	cmd.Dir = g.dir
 	// LC_ALL=C keeps the git messages in English, so a dir that is not a
 	// repo can be told apart from a real error.
-	cmd.Env = append(withoutVars(g.env, []string{"LC_ALL"}), "LC_ALL=C")
+	cmd.Env = append(withoutVars(env, []string{"LC_ALL"}), "LC_ALL=C")
 	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

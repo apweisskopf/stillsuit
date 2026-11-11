@@ -20,6 +20,9 @@ type repoResult struct {
 	// gitErr is why git gave nothing. The start goes on without a default
 	// grant.
 	gitErr error
+	// sshCheckErr is why the container view of the remote URLs failed. The
+	// SSH remote check is then skipped. Grants and pins do not change.
+	sshCheckErr error
 	// write adds the entry of a first start to the pins file and returns
 	// the lines to print. Nil when there is nothing to write.
 	write func() ([]string, error)
@@ -34,7 +37,7 @@ func realRepoCheck(ctx context.Context, o Options) (repoResult, error) {
 	if err != nil {
 		return repoResult{}, err
 	}
-	r := repoResult{remotes: st.Repo.Remotes, gitErr: st.GitErr}
+	r := repoResult{remotes: st.Repo.Remotes, gitErr: st.GitErr, sshCheckErr: st.Repo.ContainerErr}
 	if st.FirstStart() {
 		r.write = st.Write
 	}
@@ -57,12 +60,15 @@ type defaultGrants struct {
 	lines []string
 	// ignored are log lines, one per remote URL that points at no forge.
 	ignored []string
+	// warnings are for stderr and the log, without prefix, one per SSH
+	// remote URL that git in the session cannot use.
+	warnings []string
 }
 
 // buildDefaults turns the remotes into default grants. Levels of "no" are
 // dropped. A GitHub repo that a config rule matches gets a grant for the
 // proxy, but no line, the rule decides. Remote names and URLs are escaped.
-func buildDefaults(remotes []currentrepo.Remote, o Options) defaultGrants {
+func buildDefaults(remotes []currentrepo.Remote, sshCheckErr error, o Options) defaultGrants {
 	var d defaultGrants
 	grants, ignored := currentrepo.Grants(remotes, repoConfig(o))
 	for _, ig := range ignored {
@@ -85,6 +91,13 @@ func buildDefaults(remotes []currentrepo.Remote, o Options) defaultGrants {
 		}
 	}
 	d.lines = append(d.lines, gitlabHints(remotes, o)...)
+	if sshCheckErr != nil && currentrepo.AnyLevel(repoConfig(o)) {
+		d.warnings = append(d.warnings, fmt.Sprintf("current repo: %v, SSH remote check skipped", sshCheckErr))
+	}
+	for _, w := range currentrepo.SSHWarnings(remotes, repoConfig(o), o.SSHHosts) {
+		d.warnings = append(d.warnings, fmt.Sprintf("remote %s uses the SSH URL %s, which git in the session cannot use. Switch the remote to HTTPS with `git remote set-url`.",
+			currentrepo.EscapeName(w.Remote), currentrepo.EscapeURL(currentrepo.StripURL(w.URL))))
+	}
 	return d
 }
 

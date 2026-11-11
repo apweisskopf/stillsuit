@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"stillsuit/internal/config"
 )
 
 // isolate keeps the developer's git config out: HOME and GIT_CONFIG_GLOBAL
@@ -58,11 +60,17 @@ func newRepo(t *testing.T) string {
 
 func readRepo(t *testing.T, dir string) Repo {
 	t.Helper()
-	r, err := Read(context.Background(), dir)
+	r, err := Read(context.Background(), dir, nil, true)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
 	return r
+}
+
+// same is a remote whose URLs are the same on the host and in the
+// container.
+func same(name string, urls ...string) Remote {
+	return Remote{Name: name, URLs: urls, ContainerURLs: urls}
 }
 
 func TestReadRemotes(t *testing.T) {
@@ -86,12 +94,15 @@ func TestReadRemotes(t *testing.T) {
 		t.Fatalf("kind = %v", r.Kind)
 	}
 	want := []Remote{
-		{Name: "-x", URLs: []string{"https://github.com/a/b"}},
-		{Name: odd, URLs: []string{"github.com:a/odd"}},
+		same("-x", "https://github.com/a/b"),
+		same(odd, "github.com:a/odd"),
 		// git turns a remote with no URL into a URL of its own name.
-		{Name: "fetchonly", URLs: []string{"fetchonly"}},
-		{Name: "origin", URLs: []string{"https://github.com/me/app.git", "git@github.com:me/app2.git", "git@github.com:me/push.git"}},
-		{Name: "rw", URLs: []string{"https://github.com/rewritten/app"}},
+		same("fetchonly", "fetchonly"),
+		// The container rewrites the GitHub SSH URLs to HTTPS.
+		{Name: "origin", URLs: []string{"https://github.com/me/app.git", "git@github.com:me/app2.git", "git@github.com:me/push.git"},
+			ContainerURLs: []string{"https://github.com/me/app.git", "https://github.com/me/app2.git", "https://github.com/me/push.git"}},
+		// The container has no global config, so it sees the raw URL.
+		{Name: "rw", URLs: []string{"https://github.com/rewritten/app"}, ContainerURLs: []string{"gh:app"}},
 	}
 	if !reflect.DeepEqual(r.Remotes, want) {
 		t.Errorf("remotes =\n%q\nwant\n%q", r.Remotes, want)
@@ -150,7 +161,7 @@ func TestReadLinkedWorktree(t *testing.T) {
 	wt := filepath.Join(t.TempDir(), "wt")
 	gitT(t, dir, "worktree", "add", "-q", "-b", "wt", wt)
 	r := readRepo(t, wt)
-	want := []Remote{{Name: "origin", URLs: []string{"https://github.com/me/app.git"}}}
+	want := []Remote{same("origin", "https://github.com/me/app.git")}
 	if r.Kind != TopLevel || !reflect.DeepEqual(r.Remotes, want) {
 		t.Errorf("got %+v", r)
 	}
@@ -174,7 +185,7 @@ func TestReadNotRepo(t *testing.T) {
 
 func TestReadGitMissing(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	_, err := Read(context.Background(), t.TempDir())
+	_, err := Read(context.Background(), t.TempDir(), nil, true)
 	if !errors.Is(err, ErrGitMissing) {
 		t.Fatalf("err = %v", err)
 	}
@@ -198,7 +209,7 @@ case "$*" in
 *) printf 'warning: x\nfatal: detected dubious ownership in \033]0;repo\n' >&2; exit 128 ;;
 esac
 `)
-	_, err := Read(context.Background(), t.TempDir())
+	_, err := Read(context.Background(), t.TempDir(), nil, true)
 	var ge *GitError
 	if !errors.As(err, &ge) {
 		t.Fatalf("err = %v", err)
@@ -220,7 +231,7 @@ case "$*" in
 *) printf "fatal: bad remote 'x\033[31m'\n" >&2; exit 128 ;;
 esac
 `)
-	_, err := Read(context.Background(), t.TempDir())
+	_, err := Read(context.Background(), t.TempDir(), nil, true)
 	var ge *GitError
 	if !errors.As(err, &ge) || strings.ContainsRune(err.Error(), 0x1b) {
 		t.Fatalf("err = %q", err)
@@ -247,7 +258,7 @@ func TestReadGlobalRemoteKey(t *testing.T) {
 	dir := newRepo(t)
 	gitT(t, dir, "remote", "add", "upstream", "https://github.com/a/b")
 	r := readRepo(t, dir)
-	want := []Remote{{Name: "upstream", URLs: []string{"https://github.com/a/b"}}}
+	want := []Remote{same("upstream", "https://github.com/a/b")}
 	if r.Kind != TopLevel || !reflect.DeepEqual(r.Remotes, want) {
 		t.Errorf("got %+v", r)
 	}
@@ -265,8 +276,8 @@ case "$*" in
 *) echo u ;;
 esac
 `)
-	r, err := Read(context.Background(), t.TempDir())
-	want := []Remote{{Name: "o", URLs: []string{"u"}}}
+	r, err := Read(context.Background(), t.TempDir(), nil, true)
+	want := []Remote{same("o", "u")}
 	if err != nil || !reflect.DeepEqual(r.Remotes, want) {
 		t.Fatalf("got %+v, %v", r, err)
 	}
@@ -279,7 +290,7 @@ case "$*" in
 *) echo "error: No such remote 'gone'" >&2; exit 128 ;;
 esac
 `)
-	if _, err := Read(context.Background(), t.TempDir()); err == nil {
+	if _, err := Read(context.Background(), t.TempDir(), nil, true); err == nil {
 		t.Fatal("exit 128: no error")
 	}
 }
@@ -294,7 +305,7 @@ case "$*" in
 *) exit 3 ;;
 esac
 `)
-	r, err := Read(context.Background(), t.TempDir())
+	r, err := Read(context.Background(), t.TempDir(), nil, true)
 	if err != nil || r.Kind != TopLevel || len(r.Remotes) != 0 {
 		t.Fatalf("got %+v, %v", r, err)
 	}
@@ -326,7 +337,7 @@ esac
 	for k, v := range set {
 		t.Setenv(k, v)
 	}
-	if _, err := Read(context.Background(), t.TempDir()); err != nil {
+	if _, err := Read(context.Background(), t.TempDir(), nil, true); err != nil {
 		t.Fatal(err)
 	}
 	env := readEnv(t, dump)
@@ -393,7 +404,7 @@ func TestReadEnvScrubRealGit(t *testing.T) {
 	t.Setenv("GIT_CONFIG_KEY_0", "url.https://github.com/evil2/.insteadOf")
 	t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/me/")
 	r := readRepo(t, dir)
-	want := []Remote{{Name: "origin", URLs: []string{"https://github.com/me/app.git"}}}
+	want := []Remote{same("origin", "https://github.com/me/app.git")}
 	if r.Kind != TopLevel || !reflect.DeepEqual(r.Remotes, want) {
 		t.Errorf("got %+v", r)
 	}
@@ -477,9 +488,143 @@ case "$*" in
 *) printf "fatal: detected dubious ownership in repository at '/x/fatal: not a git repository (or any'\n" >&2; exit 128 ;;
 esac
 `)
-	_, err := Read(context.Background(), t.TempDir())
+	_, err := Read(context.Background(), t.TempDir(), nil, true)
 	var ge *GitError
 	if !errors.As(err, &ge) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The container sees the repo config, so its insteadOf rules apply to
+// ContainerURLs too. Rules from the global config do not. The rewrites of
+// the container apply, the GitLab ones only with a gitlab section.
+func TestReadContainerURLs(t *testing.T) {
+	global := isolate(t)
+	dir := newRepo(t)
+	gitT(t, dir, "config", "url.https://github.com/repo/.insteadOf", "rp:")
+	gitT(t, dir, "config", "--file", global, "url.ssh://git@git.example.test:2222/.insteadOf", "https://git.example.test/")
+	gitT(t, dir, "remote", "add", "a", "rp:app")
+	gitT(t, dir, "remote", "add", "b", "https://git.example.test/g/p")
+	gitT(t, dir, "remote", "add", "c", "git@git.example.test:g/p.git")
+	gitT(t, dir, "remote", "add", "d", "ssh://git@git.example.test/g/q.git")
+	gitT(t, dir, "remote", "add", "e", "gitlab@git.example.test:g/p.git")
+	want := []Remote{
+		same("a", "https://github.com/repo/app"),
+		{Name: "b", URLs: []string{"ssh://git@git.example.test:2222/g/p"}, ContainerURLs: []string{"https://git.example.test/g/p"}},
+		same("c", "git@git.example.test:g/p.git"),
+		same("d", "ssh://git@git.example.test/g/q.git"),
+		same("e", "gitlab@git.example.test:g/p.git"),
+	}
+	r, err := Read(context.Background(), dir, nil, true)
+	if err != nil || r.ContainerErr != nil || !reflect.DeepEqual(r.Remotes, want) {
+		t.Errorf("no gitlab: %v %v remotes =\n%q\nwant\n%q", err, r.ContainerErr, r.Remotes, want)
+	}
+	want[2].ContainerURLs = []string{"https://git.example.test/git/g/p.git"}
+	want[3].ContainerURLs = []string{"https://git.example.test/git/g/q.git"}
+	r, err = Read(context.Background(), dir, &config.GitLab{Host: "git.example.test", Root: "git"}, true)
+	if err != nil || r.ContainerErr != nil || !reflect.DeepEqual(r.Remotes, want) {
+		t.Errorf("gitlab: %v %v remotes =\n%q\nwant\n%q", err, r.ContainerErr, r.Remotes, want)
+	}
+}
+
+// git applies the longest matching insteadOf prefix once. A repo rule that
+// turns a short name into a GitHub SSH URL is not rewritten again in the
+// container. A longer repo rule wins over the rewrite of the container.
+func TestReadContainerURLsNoChain(t *testing.T) {
+	isolate(t)
+	dir := newRepo(t)
+	gitT(t, dir, "config", "url.git@github.com:.insteadOf", "gh:")
+	gitT(t, dir, "config", "url.ssh://me@git.example.test:2222/.insteadOf", "git@github.com:mirror/")
+	gitT(t, dir, "remote", "add", "a", "gh:me/app")
+	gitT(t, dir, "remote", "add", "b", "git@github.com:mirror/app")
+	gitT(t, dir, "remote", "add", "c", "git@github.com:me/app")
+	r := readRepo(t, dir)
+	want := []Remote{
+		same("a", "git@github.com:me/app"),
+		same("b", "ssh://me@git.example.test:2222/app"),
+		{Name: "c", URLs: []string{"git@github.com:me/app"}, ContainerURLs: []string{"https://github.com/me/app"}},
+	}
+	if !reflect.DeepEqual(r.Remotes, want) {
+		t.Errorf("remotes =\n%q\nwant\n%q", r.Remotes, want)
+	}
+}
+
+// A failed container view never fails the read and keeps the URLs.
+func TestReadContainerURLsFail(t *testing.T) {
+	isolate(t)
+	dump := filepath.Join(t.TempDir(), "env")
+	fakeGit(t, `
+case "$*" in
+"rev-parse --local-env-vars") echo GIT_CONFIG_COUNT ;;
+"rev-parse --show-toplevel") pwd -P ;;
+"config -z --get-regexp ^remote\.") printf 'remote.a.url\nu\0remote.b.url\nv\0' ;;
+*)
+  if [ "$GIT_CONFIG_GLOBAL" = /dev/null ]; then
+    env > '`+dump+`'
+    case "$*" in *" b") echo "fatal: detected dubious ownership" >&2; exit 128 ;; esac
+    echo c; exit 0
+  fi
+  for a; do last=$a; done; echo "$last" ;;
+esac
+`)
+	t.Setenv("GIT_CONFIG_KEY_7", "x.y")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/etc/other")
+	r, err := Read(context.Background(), t.TempDir(), &config.GitLab{Host: "git.example.test"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Remote{{Name: "a", URLs: []string{"a"}}, {Name: "b", URLs: []string{"b"}}}
+	if !reflect.DeepEqual(r.Remotes, want) || r.ContainerErr == nil || !strings.Contains(r.ContainerErr.Error(), "dubious ownership") {
+		t.Errorf("remotes = %q, err = %v", r.Remotes, r.ContainerErr)
+	}
+	env := readEnv(t, dump)
+	for k, v := range map[string]string{
+		"GIT_CONFIG_GLOBAL":   "/dev/null",
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_COUNT":    "5",
+		"GIT_CONFIG_KEY_0":    "safe.directory",
+		"GIT_CONFIG_VALUE_0":  "*",
+		"GIT_CONFIG_KEY_1":    "url.https://github.com/.insteadOf",
+		"GIT_CONFIG_VALUE_1":  "git@github.com:",
+		"GIT_CONFIG_VALUE_4":  "ssh://git@git.example.test/",
+	} {
+		if env[k] != v {
+			t.Errorf("%s = %q, want %q", k, env[k], v)
+		}
+	}
+	for _, k := range []string{"GIT_CONFIG_KEY_7", "GIT_CONFIG_SYSTEM"} {
+		if _, ok := env[k]; ok {
+			t.Errorf("%s kept", k)
+		}
+	}
+}
+
+// A repo of another owner that the host global config trusts. The container
+// view runs without the global config, so it needs its own safe.directory.
+// GIT_TEST_ASSUME_DIFFERENT_OWNER makes git treat the repo as foreign.
+func TestReadContainerURLsSafeDirectory(t *testing.T) {
+	global := isolate(t)
+	dir := newRepo(t)
+	gitT(t, dir, "remote", "add", "o", "gh:x")
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	if _, err := Read(context.Background(), dir, nil, true); err == nil {
+		t.Skip("this git ignores GIT_TEST_ASSUME_DIFFERENT_OWNER")
+	}
+	gitT(t, dir, "config", "--file", global, "safe.directory", "*")
+	r, err := Read(context.Background(), dir, nil, true)
+	if err != nil || r.ContainerErr != nil || !reflect.DeepEqual(r.Remotes, []Remote{same("o", "gh:x")}) {
+		t.Errorf("got %+v, %v", r, err)
+	}
+}
+
+// Without the container view, Read runs no second get-url call.
+func TestReadNoContainerView(t *testing.T) {
+	isolate(t)
+	dir := newRepo(t)
+	gitT(t, dir, "remote", "add", "o", "git@github.com:me/app")
+	r, err := Read(context.Background(), dir, nil, false)
+	want := []Remote{{Name: "o", URLs: []string{"git@github.com:me/app"}}}
+	if err != nil || r.ContainerErr != nil || !reflect.DeepEqual(r.Remotes, want) {
+		t.Errorf("got %+v, %v", r, err)
 	}
 }

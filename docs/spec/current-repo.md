@@ -51,6 +51,7 @@ How git runs:
   - `git rev-parse --show-toplevel`, to find the top level
   - `git config -z --get-regexp` on the `remote.` keys, to list the remote names. `-z` reads names with spaces, quotes and other odd bytes right.
   - `git remote get-url --all <name>` and `git remote get-url --push --all <name>`, for the URLs of each remote
+  - the same two `get-url` calls again, like git in the container, for the SSH check, see [SSH remotes](#ssh-remotes). Not when the remotes are read for the GitLab hint only.
 - The `remote.` keys come from every config level, but `git remote get-url` knows only remotes in the repo config. A name that `get-url` reports as no such remote is skipped, for example from `remote.origin.prune` in the global config. It is not an error.
 
 ## Remotes
@@ -95,6 +96,31 @@ Which level a repo gets:
 - A repo behind `origin` and another remote gets the `origin` level.
 - Remote names are compared exactly, with case. `Origin` is not `origin`.
 - Messages and log lines name one remote per repo: `origin` when the repo is behind it, else the first of its remotes in byte order of the name.
+
+## SSH remotes
+
+git in the container can use only some SSH remote URLs. The rest fail, for example a clone with another SSH user. At start, stillsuit warns about each remote URL that uses SSH and that git in the session cannot use. The start goes on.
+
+The check uses the remote URLs as git in the container sees them, not as the host git resolves them. The host git runs the two `get-url` calls a second time for this:
+
+- without the global and the system config, through `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`. The container has neither, see [container.md](container.md#git). So `insteadOf` rules of the repo config apply, rules of the host global and system config do not.
+- with the `insteadOf` rewrites of the container through `GIT_CONFIG_*`: `git@github.com:` and `ssh://git@github.com/` always, and `git@<host>:` and `ssh://git@<host>/` with a `gitlab` section, see [gitlab.md](gitlab.md#in-the-container). stillsuit builds them with the same code as the container env.
+- with `safe.directory=*`. The host global config can trust a repo of another owner, and without that config git would refuse the repo. The first calls already accepted it.
+
+So git itself picks the rewrite, as in the container. git applies the longest matching `insteadOf` prefix once and does not chain rules. A repo rule that turns `gh:` into `git@github.com:` leaves `gh:me/app` as an SSH URL in the container, and it warns. A host rule that turns `gh:` into an HTTPS URL does not help in the container either.
+
+An SSH URL is a URL with the scheme `ssh`, `git+ssh` or `ssh+git`, or the scp-like form `[<user>@]<host>:<path>`. An SSH URL left after the rewrites works, and gets no warning, only when its user, host and port are in the SSH allowlist at start, see [ssh.md](ssh.md#allowlist). The host is compared without case, the user exactly. A URL or entry with no port and the scp-like form mean port 22. The port must match, because the container `known_hosts` holds only the name form of the entry, see [ssh.md](ssh.md#host-keys). A URL with no user does not match.
+
+git compares the rewrite prefixes with case. So `git@GitHub.com:` and `ssh://git@github.com:22/` warn. Other cases that warn are an SSH user other than `git`, a URL with no user and an SSH host that differs from the GitLab host.
+
+Other rules:
+
+- One warning line per URL, on stderr and in the log, after the default lines and the GitLab hint: ``stillsuit: warning: remote origin uses the SSH URL git.example.com:g/p.git, which git in the session cannot use. Switch the remote to HTTPS with `git remote set-url`.``
+- The remote name and URL are escaped, and the URL has no user or password, see [Output](#output).
+- Without a `gitlab` section, an SSH URL on a host that gets the GitLab hint gets no warning. The hint covers that host. An SSH URL that gets no hint warns, for example a `git+ssh` URL or a URL with `%`.
+- No warning when no level can grant anything. The remotes are then read for the GitLab hint only, see [First start](#first-start).
+- The default grants and the pins still use the URLs as the host git resolves them, see [Remotes](#remotes).
+- When a second `get-url` call fails, the check is skipped with one warning line that holds the git error: `stillsuit: warning: current repo: <git error>, SSH remote check skipped`. The default grants and the pins do not change, and the start goes on.
 
 ## Order versus rules
 

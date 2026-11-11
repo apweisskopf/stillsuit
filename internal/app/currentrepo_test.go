@@ -462,3 +462,54 @@ func TestGitLabHintNotShownOnGitError(t *testing.T) {
 		t.Errorf("stderr: %q", res.stderr)
 	}
 }
+
+func TestSSHRemoteWarning(t *testing.T) {
+	r := &recorder{}
+	same := func(name string, urls ...string) currentrepo.Remote {
+		return currentrepo.Remote{Name: name, URLs: urls, ContainerURLs: urls}
+	}
+	r.repo = repoResult{remotes: []currentrepo.Remote{
+		{Name: "origin", URLs: []string{"git@github.com:me/app.git"}, ContainerURLs: []string{"https://github.com/me/app.git"}},
+		same("my fork\x1b", "gitlab@gitlab.example.test:g/p.git", "ssh://me:secret@ssh.gitlab.example.test/g/p.git"),
+		same("deploy", "deploy@build.example.test:app.git"),
+	}}
+	res := runWithRepo(t, r, Options{
+		GitLab:   &config.GitLab{Host: "gitlab.example.test"},
+		SSHHosts: []config.SSHHost{{User: "deploy", Host: "build.example.test"}},
+	})
+	if res.err != nil || res.code != 0 {
+		t.Fatal(res.code, res.err)
+	}
+	warn := "stillsuit: warning: remote \"my\\x20fork\\x1b\" uses the SSH URL %s, which git in the session cannot use. Switch the remote to HTTPS with `git remote set-url`.\n"
+	want := "stillsuit: default github read for me/app (remote origin)\n" +
+		strings.Replace(warn, "%s", "gitlab.example.test:g/p.git", 1) +
+		strings.Replace(warn, "%s", "ssh://ssh.gitlab.example.test/g/p.git", 1)
+	if res.stderr != want {
+		t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
+	}
+	if !strings.Contains(r.log.String(), "warning: remote \"my\\x20fork\\x1b\" uses the SSH URL ssh://ssh.gitlab.example.test/g/p.git") || strings.Contains(r.log.String(), "secret") {
+		t.Errorf("log: %q", r.log.String())
+	}
+}
+
+// A failed container view skips the SSH check with one warning. The grants
+// stay.
+func TestSSHRemoteCheckSkipped(t *testing.T) {
+	r := &recorder{}
+	r.repo = repoResult{
+		remotes:     []currentrepo.Remote{remote("origin", "git@github.com:me/app.git")},
+		sshCheckErr: errors.New("git remote get-url: fatal: detected dubious ownership"),
+	}
+	res := runWithRepo(t, r, Options{})
+	if res.err != nil || res.code != 0 {
+		t.Fatal(res.code, res.err)
+	}
+	want := "stillsuit: default github read for me/app (remote origin)\n" +
+		"stillsuit: warning: current repo: git remote get-url: fatal: detected dubious ownership, SSH remote check skipped\n"
+	if res.stderr != want {
+		t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
+	}
+	if len(res.proxy.Rules.Defaults) != 1 {
+		t.Errorf("defaults: %+v", res.proxy.Rules.Defaults)
+	}
+}
