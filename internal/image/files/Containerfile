@@ -76,6 +76,16 @@ ENV LANG=C.UTF-8
 # gh does not use the vi alternative and would fall back to nano.
 ENV EDITOR=vi
 
+# Some tools ignore the system store and use their own roots. Point them at
+# the system bundle, which holds the Debian roots, the stillsuit CA and the
+# proxy CA. AWS_CA_BUNDLE is for the AWS CLI v2. NODE_EXTRA_CA_CERTS is for
+# Node and Claude Code. SSL_CERT_FILE is for OpenSSL, Python ssl, uv and Bun.
+# REQUESTS_CA_BUNDLE is for requests and pip.
+ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+ENV REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+
 # mise data (tools and shims) lives in a fixed dir, because HOME has a
 # host-specific path. The dir is world-writable, so any run user can
 # install tools. It is lost when the container ends. The shims dir is on
