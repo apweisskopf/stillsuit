@@ -187,7 +187,7 @@ func (e *cmdEnv) runRemove(ctx context.Context, info control.Info, c Command) er
 		}
 	}
 	k := kindCmds[kind]
-	payload, err := k.RemoveArgs(values)
+	payload, err := k.RemoveArgs(e.kindEnv(ctx, info), values)
 	if err != nil {
 		return err
 	}

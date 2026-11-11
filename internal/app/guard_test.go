@@ -6,12 +6,21 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"stillsuit/internal/dirmount"
 )
 
 // TestMain clears the system dirs. Most tests use temp dirs, and those sit
 // in /tmp on Linux and in /private on macOS. The tests for the system dirs
 // set their own list.
+//
+// It also lets the test binary act as the dir mount helper, as the
+// stillsuit binary does. A session in the integration tests runs the
+// start record with the test binary.
 func TestMain(m *testing.M) {
+	if os.Getenv(dirmount.EnvHelper) == "1" {
+		os.Exit(dirmount.HelperMain(os.Stdin, os.Stdout))
+	}
 	systemDirs = nil
 	os.Exit(m.Run())
 }

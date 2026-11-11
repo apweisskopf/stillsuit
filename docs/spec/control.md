@@ -8,6 +8,7 @@ What can be changed, by kind:
 - `github`: GitHub rules
 - `gitlab`: GitLab rules
 - `ssh`: SSH hosts
+- `dir`: added dirs
 
 Commands:
 
@@ -21,10 +22,10 @@ Rules for every change:
 
 - A change applies to the running session only. It ends with the session.
 - Nothing is written back to the config file. The next session starts from the config and the flags again.
-- A change never needs a restart of the container or of claude.
-- claude is not told about a change. Tell it yourself, for example "you can now push to myorg/app".
+- A change never needs a restart of the container or of claude. The exception is a dir change on rootful podman, see [Directories](#directories).
+- claude is not told about a change. Tell it yourself, for example "you can now push to myorg/app". For a new dir stillsuit prints the claude command to run, see [add dir](#add-dir).
 
-Directories cannot be changed in a running session yet. `list` and `ps` show them, see [Directories](#directories). A guided setup on first start is not in this feature either. Their words are reserved, see [Commands](#commands).
+A guided setup on first start is not in this feature. Its word is reserved, see [Commands](#commands).
 
 ## Commands
 
@@ -43,10 +44,12 @@ stillsuit add aws [PROFILE...]
 stillsuit add github [--last] [MATCH PERMISSIONS]
 stillsuit add gitlab [--last] [MATCH PERMISSIONS]
 stillsuit add ssh [USER@HOST[:PORT]...]
+stillsuit add dir [PATH...]
 stillsuit remove aws [PROFILE...]
 stillsuit remove github [MATCH...]
 stillsuit remove gitlab [MATCH...]
 stillsuit remove ssh [USER@HOST[:PORT]...]
+stillsuit remove dir [PATH...]
 ```
 
 Reserved command words: `add`, `list`, `remove`, `exec`, `ps` and `init`.
@@ -56,10 +59,7 @@ Reserved command words: `add`, `list`, `remove`, `exec`, `ps` and `init`.
 - `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `-- ps`. This is the way to send a reserved word to claude as a prompt.
 - `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
 
-Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag.
-
-- `dir` works with `list` only. With `add` and `remove` it is reserved for a later feature. It prints a short message that the kind is not available yet and exits with code 2.
-- An unknown kind is an error with exit code 2.
+Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2.
 
 Flags and arguments:
 
@@ -77,7 +77,7 @@ Resume stays a claude argument, for example `stillsuit --resume` or `stillsuit -
 ### Output
 
 - `list` and `ps` print their result on stdout.
-- Everything else goes to stderr: the success lines of `add` and `remove`, progress such as the AWS export and the SSH checks, menus, prompts and errors.
+- Everything else goes to stderr: the success lines of `add` and `remove`, the claude hint of `add dir`, progress such as the AWS export and the SSH checks, menus, prompts and errors.
 
 ### Prompts
 
@@ -101,22 +101,26 @@ A missing value is asked for in a terminal:
 | `add github` | the match, then a menu of the permission sets |
 | `add gitlab` | the match, then a menu of the permission sets |
 | `add ssh` | one entry as a line |
+| `add dir` | one path as a line |
 | `remove` | a menu of everything the session has, numbered across kinds |
 | `remove aws` | a menu of the session profiles |
 | `remove github` | a menu of the session rules |
 | `remove gitlab` | a menu of the session rules |
 | `remove ssh` | a menu of the session entries |
+| `remove dir` | a menu of the added dirs |
 
-The kind menu shows `aws`, `github`, `gitlab` and `ssh`, with one exception below. The `remove` menu holds the items of these four kinds only. It shows the kind in front of each item:
+The kind menu shows `aws`, `github`, `gitlab`, `ssh` and `dir`, with one exception below. The `remove` menu shows the kind in front of each item:
 
 ```
 1  aws     dev
 2  github  myorg/app  write
 3  gitlab  team/**    write
 4  ssh     deploy@build.example.com
+5  dir     ~/src/shared
 ```
 
 - Default grants are not in the `remove` menu. They cannot be removed, see [remove github](#remove-github).
+- The project dir is not in the `remove` menu. Every added dir is, also one that the session will refuse to remove, see [remove dir](#remove-dir).
 - `add gitlab` in a session without a `gitlab` section fails before it asks for anything, see [add gitlab](#add-gitlab). The command learns this from the counts of the session, the same request that `ps` uses, before the first prompt. The kind menu of `add` then leaves `gitlab` out. The section check comes first. Without a section, a missing or bad value also exits 1.
 
 A menu takes one choice. To add or remove several at once, give them as arguments.
@@ -172,11 +176,11 @@ ID          STARTED           PROJECT          AWS  GITHUB  GITLAB  SSH  DIRS
 To make `ps` possible, every session writes `session.json` into its session dir at start, mode 0600. It holds:
 
 - the session id
-- the project dir and the added dirs, resolved
+- the project dir and the added dirs of the start, resolved
 - the start time
 - the stillsuit version
 
-It holds no secret. It is written once and deleted with the session dir. The counts come from the session itself over the control channel, because they change during the session.
+It holds no secret. It is written once and deleted with the session dir. It is never rewritten, also not after `add dir` or `remove dir`. The counts come from the session itself over the control channel, because they change during the session.
 
 A session is running when its lock is held, see [session.md](session.md#session-dir). `ps` checks the lock the same way the sweep does, and lets go of it at once when it got it.
 
@@ -234,12 +238,12 @@ Requests:
 - When the wait below runs out after the send, the result is unknown too. The command says so, points to `list` and exits 1.
 - The command and the session must be the same stillsuit version. Otherwise the command exits 1 and says that the session runs another version. This happens after an upgrade of stillsuit during a session.
 - Every build that is not a release reports the version `dev`. So the check passes between two different `dev` builds. This is accepted.
-- The command waits at most 30 seconds for an answer. The time it waits for its turn counts too. Then it exits 1 and says that the session is busy or does not answer. The SSH checks can take up to 10 seconds, see [ssh.md](ssh.md#known-hosts-files). The timeout is a setting in tests.
+- The command waits at most 30 seconds for an answer. The time it waits for its turn counts too. Then it exits 1 and says that the session is busy or does not answer. The SSH checks can take up to 10 seconds, see [ssh.md](ssh.md#known-hosts-files). A dir command runs the dir mount helper once, for all its paths. The run has 10 seconds. On macOS this includes the `podman machine ssh` call and the check of the copy before it. When the copy is written, the check and the run after it share these 10 seconds. The helper also ends itself after the same 10 seconds, with exit code 1. So it ends even when the kill of the session does not reach it, for example in the machine after the session kills the ssh call. A copy of the helper into the machine has its own 10 seconds. The check that the container runs has 5 seconds. So a dir command takes at most 5 + 10 + 10 seconds and stays below the 30 seconds. When the helper runs out of time, the session kills it and the change counts as failed, see [Directories](#directories). The timeouts are settings in tests.
 - `add gitlab` and `remove gitlab` wait at most 3 minutes. The change itself has a budget of 2 minutes 30 seconds, see [gitlab.md](gitlab.md#changes-during-a-session). Other commands wait for their turn behind such a change and can time out.
 
 Lifetime:
 
-- The socket starts to listen after the GitHub proxy and the SSH agent filter, before the container starts, see [session.md](session.md#start). Changes made before the container runs apply to it from the start. `exec` fails until the container runs, see [exec](#exec).
+- The socket starts to listen after the GitHub proxy and the SSH agent filter, before the container starts, see [session.md](session.md#start). Changes made before the container runs apply to it from the start. `add dir`, `remove dir` and `exec` fail until the container runs, see [Directories](#directories) and [exec](#exec). `add dir` and `remove dir` also fail while the session records the mount namespace of the container, and say that the session is starting, see [container.md](container.md#record-at-start).
 - Before that, the session record exists but the socket does not listen yet. The session is starting. A command for it exits 1 and says that the session is starting.
 - The stop step always creates an empty file `stopping` in the session dir. Then it closes the listener if there is one, before it removes the container, see [session.md](session.md#stop). A change that is still running when the stop starts is finished or undone before the listener closes. A GitLab change does not wait for its HTTP calls. They are cancelled. An add is then undone and a remove fails closed, see [gitlab.md](gitlab.md#changes-during-a-session). The session dir and the socket file are deleted with it.
 - So a session with a record and no listener is starting without `stopping` and ending with it. A command for an ending session exits 1 and says that the session is ending. This also holds when a request fails because the listener closed.
@@ -371,7 +375,7 @@ Every session starts the SSH agent filter, the relay, the env vars and the mount
 
 Why prepare always:
 
-- The env of a running container cannot change, and a mount cannot be added without the work of the later directories feature. Without them, `add ssh` could only work in sessions that started with SSH hosts.
+- The env of a running container cannot change. A mount can be added only on rootless podman, see [Directories](#directories). Without them, `add ssh` could only work in sessions that started with SSH hosts.
 - With an empty allowlist the filter denies every request, also the list of public keys. The container learns no key.
 - ssh in the container refuses unknown hosts by default, because the `ssh/` dir has an empty `known_hosts`. This is not the limit. The agent can override it with `-o` options and log in with a password. The filter is the real limit: no login with a key of the host agent.
 
@@ -498,11 +502,102 @@ In `ps` the GITLAB column counts the rule lines as `N` and the default lines as 
 
 ## Directories
 
-The project dir and the added dirs are fixed at start, see [cli.md](cli.md#added-dirs). A running session cannot change them yet. `list dir` and `ps` show them.
+`add dir PATH...` mounts more host dirs into the running container. `remove dir PATH...` takes added dirs away. `list dir` shows the project dir and the added dirs.
+
+The container keeps running. Processes that already run, claude too, see a new dir at once. stillsuit attaches the dir in the mount namespace of the container, see [container.md](container.md#dirs-in-a-running-session).
+
+Rootless podman only:
+
+- `add dir` and `remove dir` work with rootless podman, on Linux and on macOS.
+- With rootful podman, for example a rootful podman machine, they fail with exit code 1. The message says that a running session can change dirs only with rootless podman, and to start a new session with `--add-dir`.
+- `list dir` works with both.
+
+Text from the dir mount helper in messages and log lines has its control characters written as `\xNN`. It can hold a path that the agent controls.
+
+### add dir
+
+- The command resolves PATH with the path rules of `--add-dir`: `~` expansion, a relative path is relative to the current dir of the command, symlinks are resolved on the host. See [cli.md](cli.md#added-dirs).
+- The command checks that the dir exists and is a dir. Otherwise the add fails with exit code 2 and nothing is sent. The command sends the resolved paths.
+- The session runs all other checks below. The container must run. Before it runs the add fails with exit code 1, as for `exec`.
+- The session must have recorded the mount namespace of the container at start, see [container.md](container.md#record-at-start). While the record still runs, the add fails with exit code 1 and says that the session is starting. After a failed record it fails with exit code 1 and says to start a new session to change dirs. Four cases give another message: a kernel older than Linux 6.8 names the missing call, a failed read of the machine shares gives the error of the read, a missing helper says that it is not built in, and a share that covers the dir of the helper copy says so. See [container.md](container.md#record-at-start).
+- On a macOS build without the embedded helper, the add fails with exit code 1 and says that the helper is not built in, see [container.md](container.md#where-the-helper-runs).
+- The session runs the same checks as at start: the refused dirs and `:` or `,` in the path, see [cli.md](cli.md#refused-dirs). The exit codes and messages are the same as at start, except that a message names `add dir` and not `--add-dir`.
+- On macOS the dir must be under a dir that the podman machine shares at the same path, by default the home dir. Otherwise the add fails with exit code 1 and says that the podman machine does not share the dir. A new share needs a restart of the machine.
+- The session reads the shares once, at the record step at start, see [container.md](container.md#record-at-start). A change of the shares needs a restart of the machine, which ends the container too. When the read failed, the record fails before the helper runs, because the helper needs the shares to check its copy in the machine. Then every add and remove fails as below.
+- The session reads the shares from the config file of the machine of the active podman connection, not of the default machine. `podman machine inspect` does not show them. `podman machine inspect --format '{{.ConfigDir.Path}}'` names the dir of the file, and the file is `<name>.json` in it. A share counts when its `Source` equals its `Target` in the `Mounts` list. Tests use a stub `podman` and a fake config file.
+- The config file is internal to podman and can change. If it cannot be read, is not valid JSON, or has no `Mounts` list with `Source` and `Target`, add and remove fail closed with exit code 1. The message says that stillsuit cannot read the shares of the podman machine and names the file.
+- The dir is mounted read-write at its resolved path, like at start.
+- All paths of one command pass the checks, or nothing changes. If the mount of one dir fails, the dirs that this command already mounted are detached again.
+- If such an undo detach fails too, that dir stays mounted. The command exits 1 and names the dir. The log gets an `add dir` line for each dir that stays, then the `fail` line. `list dir` shows the dirs that stay.
+
+Overlaps, compared on resolved paths, with the dirs the session has at that moment:
+
+| Case | Result |
+| --- | --- |
+| equal to the project dir or to an added dir | no change. The command says that the session already has the dir |
+| inside the project dir or inside a dir with a mount of its own | no change. The command says that the dir is already covered and names the outer dir |
+| contains the project dir or added dirs | allowed. It is mounted on top of them, see [Nested dirs](#nested-dirs) |
+| none of the above | mounted |
+
+None of the no-change cases is an error. They exit 0 and get no line in `list dir`. Within one command, a path inside an earlier path of the same command counts as covered.
+
+After each mounted dir the command prints a hint for claude on stderr:
+
+```
+stillsuit: added ~/src/shared
+stillsuit: claude does not know the dir yet. In claude run: /add-dir /home/me/src/shared
+```
+
+stillsuit cannot tell a running claude about a new dir. The hint holds the resolved absolute path. The no-change cases print the hint too, except for the project dir. claude may not know a covered dir yet.
+
+A no-change add prints one of these lines in place of the `added` line, then the hint:
+
+```
+stillsuit: ~/src/shared is already in the session
+stillsuit: ~/src/shared/lib is already covered by ~/src/shared
+```
+
+### remove dir
+
+- The command resolves PATH with the same path rules. A path that no longer exists on the host is taken as written, with `~` expanded and made absolute.
+- The session runs all other checks. The container must run and the session must have its mount namespace, as for `add dir`.
+- PATH must equal an added dir of the session, a dir from `--add-dir` or one added during the session. Otherwise the remove fails with exit code 2. Nothing changes.
+- The project dir cannot be removed. Exit code 1.
+- On a macOS build without the embedded helper, the remove fails with exit code 1 and says that the helper is not built in, see [container.md](container.md#where-the-helper-runs).
+- The mount is detached in the container. The dir is gone at once for every process, except for what they already hold open.
+- The empty mount point stays in the container. stillsuit never deletes a mount point, it could be a real host dir.
+- All paths of one command pass the checks, or nothing changes. Within one command the paths are removed in the order given.
+- If the mount of a dir is gone already, because the kernel no longer knows its mount id, the dir counts as removed. Its line goes away. The command says that the dir was no longer mounted and exits 0. The log gets its `remove dir` line with `gone` after the mount id.
+- If a detach fails, the dirs before it stay removed, and that dir and the dirs after it stay mounted. The command exits 1 and names the dir that failed. The log gets a `remove dir` line for each removed dir, then the `fail` line. `list dir` shows the dirs that stay.
+
+The session refuses, with exit code 1, to remove:
+
+- a dir that a later added dir covers. The message names that dir and says to remove it first, see [Nested dirs](#nested-dirs).
+- a dir from `--add-dir` that contains the project dir. At start it replaced the project mount, see [container.md](container.md#mounts). A remove would take the project dir away from claude.
+- a dir from `--add-dir` with no mount of its own, because it is inside the project dir or inside another added dir. It stays visible through the outer dir. The message names the outer dir.
+- a dir from `--add-dir` whose mount id the session could not read at start, see [container.md](container.md#record-at-start). The message says to start a new session without it.
+
+Removing a dir from `--add-dir` that contains other dirs from `--add-dir` with no mount of their own removes their lines too. The command names each one.
+
+claude keeps a removed dir in its list of dirs and finds it empty. Tell it yourself.
+
+What remove does not take back, an accepted risk:
+
+- A process that holds a file open in the removed dir keeps that handle. It can still read and write the file. A process whose working dir is in the removed dir keeps it too.
+- Anything the agent already read or wrote.
+
+### Nested dirs
+
+An added dir can contain the project dir or other added dirs. Each has its own mount, and the outer one lies on top.
+
+- The outer dir shows the host dir. The inner dirs are part of it on the host, so the files are the same.
+- The inner mounts stay, hidden under the outer one. Their lines stay in `list dir`.
+- A hidden dir cannot be removed. Remove the outer dir first. That brings the inner mounts back, intact.
+- The session tracks each mount by its mount id, not by its path. So it always detaches its own mount, never one that the agent or another add put at the same path.
 
 ### list dir
 
-One line per dir: the path with the home dir written as `~`, the mode and `project` or `added`. The project dir comes first, then the added dirs in the order given. The path is escaped like the dir path in the start output: like a URL, but never cut, see [current-repo.md](current-repo.md#output).
+One line per dir: the path with the home dir written as `~`, the mode and `project` or `added`. The project dir comes first, then the dirs from `--add-dir` in the order given, then the dirs added during the session in the order of their add. The path is escaped like the dir path in the start output: like a URL, but never cut, see [current-repo.md](current-repo.md#output).
 
 ```
 dir
@@ -511,9 +606,10 @@ dir
 ```
 
 - The mode is `rw`. Every dir is mounted read-write.
-- An added dir that equals the project dir has no line. An added dir given twice has one line.
-- An added dir inside the project dir or inside another added dir has a line. It has no mount of its own, but claude gets it as `--add-dir`.
+- A dir from `--add-dir` that equals the project dir has no line. A dir given twice has one line.
+- A dir from `--add-dir` inside the project dir or inside another dir from `--add-dir` has a line. It has no mount of its own, but claude gets it as `--add-dir`.
 - The project dir has its line also when an added dir contains it and it has no mount of its own.
+- A dir added during the session has a line only when it got a mount.
 
 In `ps` the DIRS column counts the `added` lines.
 
@@ -531,6 +627,10 @@ control: gitlab rules 1=team/app:write 2=team/**:read
 control: remove gitlab team/app
 control: add ssh deploy@build.example.com keys=2 cas=0
 control: remove ssh deploy@build.example.com
+control: add dir /home/me/src/shared mount=412
+control: remove dir /home/me/src/shared mount=412
+control: remove dir /home/me/src/old mount=398 gone
+control: fail add dir /home/me/src/shared reason=rootful
 control: exec bash
 control: fail exec bash reason=no-container
 control: deny peer uid=1001
@@ -541,6 +641,7 @@ control: fail add gitlab team/new reason=no-project
 
 - After each GitHub change, a `github rules` line shows the whole list. The rule numbers in later `cfg=<n>` lines and deny messages refer to it.
 - After each GitLab change, a `gitlab rules` line shows the whole list. The mint and revoke lines follow, see [gitlab.md](gitlab.md#logging).
+- A dir line holds the resolved absolute path, escaped like in `list dir`, and the mount id. A no-change add gets an `add dir` line with `covered-by=<dir>` in place of the mount id. For a dir that is covered, `<dir>` is the outer dir. For an equal dir, it is that same dir.
 - A failed change gets a `fail` line with a short reason.
 - The reason is `not-found` for a value the session lacks and `bad-request` for a payload it cannot use, the same for all kinds. Other words, like `bad-rule` or `write`, name one case.
 - The GitLab reasons:
@@ -551,6 +652,12 @@ control: fail add gitlab team/new reason=no-project
   - `revoke`: the revoke of the old token fails in a remove, also when the delete of the token file fails too, also when the time budget cuts it off
   - `record`: a token record cannot be written
   - `ending`: the stop step cut the change off
+- A dir helper that runs out of its 10 seconds gets `reason=helper-timeout`.
+- On macOS a dir change whose helper did not run gets one of these reasons. Nothing changed. The command exits 1 and its message says why:
+  - `no-helper`: the build has no helper, or none for the arch of the machine
+  - `helper-copy`: the copy of the helper in the machine still fails its check after it was written
+  - `helper-copy-timeout`: the copy into the machine ran out of its 10 seconds
+  - `helper-shared`: a share of the machine covers the dir of the copy
 - A failed `remove gitlab` keeps the change. So it gets the `gitlab rules` line before its `fail` line.
 - A refused `exec` gets a `fail exec` line with the first word of the command and `reason=no-container`.
 - A refused version mismatch gets a `fail` line with `reason=version`, because the session sees the request. The mode check of the session dir and socket runs in the command before it connects. The session never sees it, so it is not logged.
@@ -561,8 +668,8 @@ control: fail add gitlab team/new reason=no-project
 | Code | Case |
 | --- | --- |
 | 0 | the command did what it was asked, `ps` with no session, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec`, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a menu with nothing to choose, an aborted prompt, running as root |
-| 2 | bad arguments, an unknown kind or flag, `init` or a reserved kind of a later feature, a missing kind or value without a terminal, a bad value, a value the session does not have, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, a failed mount or detach, a dir that cannot be removed, a menu with nothing to choose, an aborted prompt, running as root |
+| 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |
 

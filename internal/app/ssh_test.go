@@ -71,7 +71,7 @@ func TestSSHStepsOrderAndCleanup(t *testing.T) {
 	want := []string{
 		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
 		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control",
-		"run", "stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
+		"run", "dir rootless", "dir record", "stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)

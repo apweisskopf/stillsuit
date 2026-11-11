@@ -1,6 +1,6 @@
 # Session
 
-A session is one container run. Its scope comes from the config and the flags at start. While it runs, the developer can change its AWS profiles, GitHub rules, GitLab rules and SSH hosts from the host, see [control.md](control.md). Changes end with the session. When `claude` exits, everything stillsuit set up is removed.
+A session is one container run. Its scope comes from the config and the flags at start. While it runs, the developer can change its AWS profiles, GitHub rules, GitLab rules, SSH hosts and added dirs from the host, see [control.md](control.md). Changes end with the session. When `claude` exits, everything stillsuit set up is removed.
 
 ## Start
 
@@ -21,7 +21,9 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 13. Write the session `ssh/` dir and start the SSH agent filter, also with no SSH host, see [ssh.md](ssh.md).
 14. Start the control channel, see [control.md](control.md#control-channel).
 15. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error. On Linux and NFS, check that each nested mount can reach its target, see [container.md](container.md#nfs).
-16. Start the container and wait for it.
+16. Start the container.
+17. Once the container runs, on rootless podman only, run the dir mount helper once. It records the mount namespace of the container and the mount ids of the start dirs, see [container.md](container.md#record-at-start). A failure goes to the session log and does not end the start.
+18. Wait for the container to end.
 
 ## Stop
 

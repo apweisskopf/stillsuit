@@ -4,7 +4,7 @@ stillsuit is one Go binary. It runs on the host, starts a rootless podman contai
 
 ## Components
 
-The parts below are packages inside the `stillsuit` binary. All of them run on the host, except the tools in the last row.
+The parts below are packages inside the `stillsuit` binary. All of them run on the host, except the SSH relay, the tools in the last row and, on macOS, the dir mount helper.
 
 | Component | What it does | Runs on |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the project dir, the added dirs and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
 | Control channel | Serves `control.sock` in the session dir. The stillsuit commands on the host use it to change a running session. Checks the uid of each peer and answers one request at a time. Writes the session record `session.json`. See [control.md](spec/control.md). | host |
+| Dir mount helper | Attaches and detaches added dirs in the running container, for `stillsuit add dir` and `remove dir`. Runs under `podman unshare`, clones the host dir there and attaches it in the mount namespace of the container. Pure Go. On Linux it is the stillsuit binary itself. On macOS it is a Linux build embedded in the binary and copied into the podman machine. Rootless podman only. See [container.md](spec/container.md#dirs-in-a-running-session). | host on Linux, the podman machine on macOS |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
 | SSH relay | Turns the TCP port of the agent filter into the unix socket in `SSH_AUTH_SOCK`. Runs in every session, also with no SSH host. See [image.md](spec/image.md#the-ssh-relay). | container |
 | Claude Code, git, gh, aws | The agent and its tools. They see only the mounts, the env and the proxy. | container |
@@ -250,6 +251,15 @@ The control channel has its own boundary, the file system:
 - The session checks the uid of each peer with the kernel, a second layer against other users.
 - Accepted risk: every process of the developer's user on the host can use the channel, also code the agent planted in the project dir. Such code can do more harm directly.
 
+The dir mount helper crosses into the container:
+
+- It is started by the session, never by a process in the container. It runs with the rights of the developer's rootless podman, through `podman unshare`. It reads no podman state file such as `pause.pid`.
+- It enters only the mount namespace of the container init. It does not join the user namespace, so dirs it creates belong to the developer. It does not join the PID namespace, so processes in the container cannot see or signal it.
+- It checks that it entered the mount namespace the session recorded at start. A reused pid cannot point it at another namespace.
+- It walks the path in the container without following symlinks, because the agent controls that file system. It attaches onto the fd from that walk and detaches through it. The path is never resolved twice.
+- It detaches only a mount whose mount id the session recorded, checked on that fd.
+- On macOS it runs in the podman machine. The agent has no access to the machine, and no mount of the container reaches the copy of the helper. The session checks the SHA-256 of the copy before each run.
+
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 
 ## Code structure
@@ -278,6 +288,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint with the default grants, revoke, the `gitlab/` dir and the git config, the `gitlab` kind that swaps the token on `add` and `remove` |
 | `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
 | `internal/container` | container run |
+| `internal/dirmount` | dir mount helper: the request and result types, the helper mode with the Linux mount calls, the runner that starts the helper under `podman unshare` on Linux, and the runner that copies it into the podman machine and starts it there on macOS. `cmd/dirhelper` is the helper alone. The mise task `build-helper` cross-compiles it for Linux amd64 and arm64 into `internal/dirmount/helpers/`, which git ignores. The macOS build embeds both |
 | `internal/proxyenv` | proxy helpers shared by `container`, `image`, `ghproxy` and `gitlab`: the loopback rewrite and the safe upstream proxy lookup |
 | `internal/logscrub` | session log writer that scrubs every known token |
 
@@ -294,6 +305,8 @@ Import rules:
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the package imports `internal/config` for the test helper `HostProxyCA` and `internal/ca` for the test image helpers `TestCA`, `TestProxyCA` and `TestImage`.
 - `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy` or `internal/currentrepo`. It takes the default grants as its own `DefaultGrant` list. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
+- `internal/dirmount` imports no other stillsuit package. The mount calls are Linux only, behind a build tag. Other builds compile, and their helper mode fails. Under the `integration` build tag its tests import `internal/image` for the shared test image. `cmd/stillsuit` imports it to switch into helper mode on `STILLSUIT_DIR_HELPER`, before any argument parsing.
+- `internal/app` owns the `dir` kind and the start record. It runs the helper through `dirmount.Runner`. On Linux that is `dirmount.Unshare`. On macOS it is `dirmount.NewMachine`, made at the record step when a helper is embedded. Other builds have no runner, so their dir changes fail. The test binary of `internal/app` also switches into helper mode, because the integration sessions run the start record with it.
 - `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `gitlab` command side imports `internal/config` for the rule checks and `internal/gitlab` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types.
 - `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.

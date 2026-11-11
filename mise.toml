@@ -3,16 +3,23 @@ go = "1.26"
 zizmor = "1.31.1"
 "go:golang.org/x/tools/gopls" = "0.24.0"
 
+[tasks.build-helper]
+description = "Cross-compile the Linux dir mount helper for the macOS binary to embed"
+run = "sh scripts/build-dirhelper.sh"
+
 [tasks.build]
 description = "Build bin/stillsuit"
+depends = ["build-helper"]
 run = "go build -o bin/stillsuit ./cmd/stillsuit"
 
 [tasks.vet]
 description = "Run go vet, also on integration tests"
+depends = ["build-helper"]
 run = ["go vet ./...", "go vet -tags integration ./..."]
 
 [tasks.test]
 description = "Run unit tests"
+depends = ["build-helper"]
 run = "go test ./..."
 
 [tasks.test-integration]

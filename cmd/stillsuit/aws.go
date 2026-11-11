@@ -117,7 +117,7 @@ func chooseAWSProfile(e *kindEnv, bin string) (string, error) {
 }
 
 // RemoveArgs checks the names. The session says which it lacks.
-func (awsCmd) RemoveArgs(values []string) (any, error) {
+func (awsCmd) RemoveArgs(_ *kindEnv, values []string) (any, error) {
 	names, err := awsNames(values)
 	if err != nil {
 		return nil, err

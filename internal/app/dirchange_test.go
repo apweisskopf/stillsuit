@@ -1,0 +1,1356 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"stillsuit/internal/control"
+	"stillsuit/internal/dirmount"
+)
+
+// fakeMounter is the injected dir mount helper. By default a record reads
+// an id for each dir, an attach mounts each dir with a new id and a detach
+// removes each.
+type fakeMounter struct {
+	reqs   []dirmount.Request
+	nextID uint64
+	// answer replaces the default answer for one op.
+	answer map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error)
+	// held, when set, gets a value once a run starts. The run then waits
+	// for release and fails if its ctx ended, like a real run.
+	held, release chan struct{}
+}
+
+func (m *fakeMounter) Run(ctx context.Context, req dirmount.Request) (dirmount.Result, error) {
+	if err := req.Validate(); err != nil {
+		return dirmount.Result{}, err
+	}
+	if m.held != nil {
+		m.held <- struct{}{}
+		<-m.release
+		if err := ctx.Err(); err != nil {
+			return dirmount.Result{}, err
+		}
+	}
+	m.reqs = append(m.reqs, req)
+	if f := m.answer[req.Op]; f != nil {
+		return f(req)
+	}
+	res := dirmount.Result{MntNS: 7}
+	for _, it := range req.Items {
+		r := dirmount.ItemResult{Path: it.Path}
+		switch req.Op {
+		case dirmount.OpRecord:
+			m.nextID++
+			r.State, r.MountID = dirmount.StateRecorded, m.nextID
+		case dirmount.OpAttach:
+			m.nextID++
+			r.State, r.MountID = dirmount.StateMounted, m.nextID
+		case dirmount.OpDetach:
+			r.State = dirmount.StateRemoved
+		}
+		res.Items = append(res.Items, r)
+	}
+	return res, nil
+}
+
+// dirEnv is a home dir with a project dir in it, all resolved.
+type dirEnv struct {
+	home, cfg, proj string
+	log             bytes.Buffer
+	m               *fakeMounter
+	plat            dirPlatform
+	running         bool
+}
+
+func newDirEnv(t *testing.T) *dirEnv {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &dirEnv{home: filepath.Join(root, "home"), m: &fakeMounter{nextID: 400}, running: true}
+	e.cfg = filepath.Join(e.home, ".config", "stillsuit")
+	e.proj = e.dir(t, "src/app")
+	e.plat = dirPlatform{
+		rootless: func(context.Context) (bool, error) { return true, nil },
+		pid:      func(context.Context, string) (int, error) { return 42, nil },
+		runner:   e.m,
+	}
+	return e
+}
+
+// dir makes a dir under home and returns its path.
+func (e *dirEnv) dir(t *testing.T, rel string) string {
+	t.Helper()
+	p := filepath.Join(e.home, rel)
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// kind returns a dir kind with the start dirs, before the record.
+func (e *dirEnv) kind(added ...string) *dirKind {
+	var dirs []AddedDir
+	for _, p := range added {
+		dirs = append(dirs, AddedDir{Given: p, Path: p})
+	}
+	return newDirKind(dirKindConfig{
+		Project:   e.proj,
+		Home:      e.home,
+		ConfigDir: e.cfg,
+		Added:     planAddedDirs(e.proj, dirs),
+		Container: func(context.Context) (string, error) {
+			if !e.running {
+				return "", errors.New("the container does not run")
+			}
+			return "c", nil
+		},
+		Platform: e.plat,
+		Log:      &e.log,
+	})
+}
+
+// recorded returns a dir kind after a record that worked.
+func (e *dirEnv) recorded(t *testing.T, added ...string) *dirKind {
+	t.Helper()
+	k := e.kind(added...)
+	k.record(t.Context(), "c")
+	if k.state != recordDone {
+		t.Fatalf("record state %d, log %s", k.state, e.log.String())
+	}
+	e.log.Reset()
+	e.m.reqs = nil
+	return k
+}
+
+func (e *dirEnv) tilde(p string) string { return "~" + strings.TrimPrefix(p, e.home) }
+
+func payload(paths ...string) json.RawMessage {
+	b, _ := json.Marshal(DirAddArgs{Paths: paths})
+	return b
+}
+
+func addDirs(t *testing.T, k *dirKind, paths ...string) (DirAddResult, error) {
+	t.Helper()
+	raw, err := k.Add(t.Context(), payload(paths...))
+	var res DirAddResult
+	if err == nil {
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return res, err
+}
+
+func removeDirs(t *testing.T, k *dirKind, paths ...string) (DirRemoveResult, error) {
+	t.Helper()
+	raw, err := k.Remove(t.Context(), payload(paths...))
+	var res DirRemoveResult
+	if err == nil {
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return res, err
+}
+
+// wantCode checks the control error code and that the message holds want.
+func wantCode(t *testing.T, err error, code, want string) {
+	t.Helper()
+	var ce *control.Error
+	if !errors.As(err, &ce) {
+		t.Fatalf("err %v, want a control error", err)
+	}
+	if ce.Code != code || !strings.Contains(ce.Message, want) {
+		t.Errorf("err %q code %s, want %q code %s", ce.Message, ce.Code, want, code)
+	}
+}
+
+// listPaths returns the list lines as "path role".
+func listPaths(t *testing.T, k *dirKind) []string {
+	t.Helper()
+	var out []string
+	for _, d := range dirLines(t, k) {
+		out = append(out, d.Path+" "+d.Role)
+	}
+	return out
+}
+
+func logLines(e *dirEnv) []string {
+	s := strings.TrimSpace(e.log.String())
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+func TestDirRecord(t *testing.T) {
+	e := newDirEnv(t)
+	inner := e.dir(t, "src/app/sub")
+	other := e.dir(t, "w/other")
+	k := e.kind(inner, other)
+	k.record(t.Context(), "c")
+	if k.state != recordDone || k.pid != 42 || k.mntNS != 7 {
+		t.Fatalf("state %d pid %d ns %d", k.state, k.pid, k.mntNS)
+	}
+	// Only the dirs with a mount of their own: the project dir and other.
+	want := []dirmount.Item{{Path: e.proj}, {Path: other}}
+	if len(e.m.reqs) != 1 || e.m.reqs[0].Op != dirmount.OpRecord || e.m.reqs[0].Pid != 42 || !reflect.DeepEqual(e.m.reqs[0].Items, want) {
+		t.Errorf("record request %+v", e.m.reqs)
+	}
+	wantLog := []string{
+		"dir record: pid=42 mnt_ns=7",
+		"dir record: " + e.proj + " mount=401",
+		"dir record: " + other + " mount=402",
+	}
+	if got := logLines(e); !reflect.DeepEqual(got, wantLog) {
+		t.Errorf("log %q, want %q", got, wantLog)
+	}
+	select {
+	case <-k.recordDone:
+	default:
+		t.Error("recordDone not closed")
+	}
+}
+
+// An added dir that contains the project dir replaces the project mount.
+// The record asks only for the added dir.
+func TestDirRecordProjectInsideAddedDir(t *testing.T) {
+	e := newDirEnv(t)
+	outer := filepath.Join(e.home, "src")
+	k := e.kind(outer)
+	k.record(t.Context(), "c")
+	if len(e.m.reqs) != 1 || !reflect.DeepEqual(e.m.reqs[0].Items, []dirmount.Item{{Path: outer}}) {
+		t.Errorf("record request %+v", e.m.reqs)
+	}
+}
+
+// The record step waits until the container runs.
+func TestDirRecordWaitsForTheContainer(t *testing.T) {
+	e := newDirEnv(t)
+	calls := 0
+	e.plat.pid = func(context.Context, string) (int, error) {
+		calls++
+		if calls < 3 {
+			return 0, nil
+		}
+		return 42, nil
+	}
+	e.plat.poll = 1
+	k := e.kind()
+	k.record(t.Context(), "c")
+	if calls != 3 || k.state != recordDone {
+		t.Errorf("calls %d state %d", calls, k.state)
+	}
+
+	// A podman error is retried.
+	e = newDirEnv(t)
+	calls = 0
+	e.plat.pid = func(context.Context, string) (int, error) {
+		calls++
+		if calls == 1 {
+			return 0, errors.New("inspect: hiccup")
+		}
+		return 42, nil
+	}
+	e.plat.poll = 1
+	k = e.kind()
+	k.record(t.Context(), "c")
+	if calls != 2 || k.state != recordDone {
+		t.Errorf("calls %d state %d log %q", calls, k.state, e.log.String())
+	}
+
+	// A container that ends first leaves no record, only a log line.
+	e = newDirEnv(t)
+	e.plat.pid = func(context.Context, string) (int, error) { return 0, nil }
+	e.plat.poll = 1
+	k = e.kind()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	k.record(ctx, "c")
+	if got := logLines(e); len(e.m.reqs) != 0 || k.state != recordPending || !reflect.DeepEqual(got, []string{"dir record: cancelled, the container ended"}) {
+		t.Errorf("reqs %v state %d log %q", e.m.reqs, k.state, got)
+	}
+}
+
+// Without a helper the record does not run and asks podman nothing.
+func TestDirRecordNoHelper(t *testing.T) {
+	e := newDirEnv(t)
+	e.plat.runner = nil
+	e.plat.pid = func(context.Context, string) (int, error) {
+		t.Error("pid asked")
+		return 42, nil
+	}
+	e.plat.rootless = func(context.Context) (bool, error) {
+		t.Error("rootless asked")
+		return true, nil
+	}
+	k := e.kind()
+	k.record(t.Context(), "c")
+	if got := logLines(e); !reflect.DeepEqual(got, []string{"dir record: skipped, the dir mount helper is not built in"}) {
+		t.Errorf("log %q", got)
+	}
+	_, err := addDirs(t, k, e.dir(t, "w/a"))
+	wantCode(t, err, control.CodeFailed, "the dir mount helper is not built in")
+}
+
+func TestDirRecordFailures(t *testing.T) {
+	tests := []struct {
+		name   string
+		setup  func(e *dirEnv)
+		state  recordState
+		log    string
+		change string
+	}{
+		{"rootful", func(e *dirEnv) {
+			e.plat.rootless = func(context.Context) (bool, error) { return false, nil }
+		}, recordRootful, "dir record: skipped, podman runs rootful", "only with rootless podman. Start a new session with --add-dir"},
+		{"podman info fails", func(e *dirEnv) {
+			e.plat.rootless = func(context.Context) (bool, error) { return false, errors.New("podman info: boom") }
+		}, recordFailed, "dir record: failed: podman info: boom", "Start a new session to change dirs"},
+		{"pid fails", func(e *dirEnv) {
+			e.plat.pid = func(context.Context, string) (int, error) { return 0, errors.New("inspect: boom") }
+			e.plat.poll = 1
+		}, recordFailed, "dir record: failed: inspect: boom", "Start a new session to change dirs"},
+		{"helper error", func(e *dirEnv) {
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) { return dirmount.Result{}, dirmount.ErrTimeout },
+			}
+		}, recordFailed, "dir record: failed: " + dirmount.ErrTimeout.Error(), "Start a new session to change dirs"},
+		{"helper fails", func(e *dirEnv) {
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) {
+					return dirmount.Result{Err: "setns: operation not permitted"}, nil
+				},
+			}
+		}, recordFailed, "dir record: failed: setns: operation not permitted", "Start a new session to change dirs"},
+		{"missing call", func(e *dirEnv) {
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) {
+					return dirmount.Result{Err: "statmount: not implemented", MissingCall: "statmount"}, nil
+				},
+			}
+		}, recordFailed, "dir record: failed: statmount: not implemented", "the kernel lacks the call statmount. Changing dirs in a running session needs Linux 6.8"},
+		{"not built in", func(e *dirEnv) {
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) { return dirmount.Result{}, dirmount.ErrNotBuiltIn },
+			}
+		}, recordFailed, "dir record: failed: " + dirmount.ErrNotBuiltIn.Error(), "the dir mount helper is not built in, so this session cannot change dirs"},
+		{"share covers the copy", func(e *dirEnv) {
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) {
+					return dirmount.Result{}, fmt.Errorf("%w: share / covers /home/core", dirmount.ErrShared)
+				},
+			}
+		}, recordFailed, "dir record: failed: " + dirmount.ErrShared.Error() + ": share / covers /home/core", dirmount.ErrShared.Error()},
+		{"copy fails its check", func(e *dirEnv) {
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) { return dirmount.Result{}, dirmount.ErrCopy },
+			}
+		}, recordFailed, "dir record: failed: " + dirmount.ErrCopy.Error(), "Start a new session to change dirs"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDirEnv(t)
+			added := e.dir(t, "w/a")
+			tc.setup(e)
+			k := e.kind(added)
+			k.record(t.Context(), "c")
+			if k.state != tc.state {
+				t.Errorf("state %d, want %d", k.state, tc.state)
+			}
+			if got := logLines(e); len(got) != 1 || got[0] != tc.log {
+				t.Errorf("log %q, want %q", got, tc.log)
+			}
+			e.log.Reset()
+			e.m.reqs = nil
+			_, err := addDirs(t, k, e.dir(t, "w/b"))
+			wantCode(t, err, control.CodeFailed, tc.change)
+			_, err = removeDirs(t, k, added)
+			wantCode(t, err, control.CodeFailed, tc.change)
+			if tc.name == "missing call" && strings.Contains(err.Error(), "new session") {
+				t.Errorf("missing call says to start a new session: %v", err)
+			}
+			if len(e.m.reqs) != 0 {
+				t.Errorf("helper ran: %+v", e.m.reqs)
+			}
+			reason := map[recordState]string{recordRootful: "rootful", recordFailed: "no-record"}[tc.state]
+			switch tc.name {
+			case "missing call":
+				reason = "missing-call"
+			case "not built in":
+				reason = "no-helper"
+			case "share covers the copy":
+				reason = "helper-shared"
+			}
+			want := []string{
+				"control: fail add dir " + filepath.Join(e.home, "w/b") + " reason=" + reason,
+				"control: fail remove dir " + added + " reason=" + reason,
+			}
+			if got := logLines(e); !reflect.DeepEqual(got, want) {
+				t.Errorf("log %q, want %q", got, want)
+			}
+			// list dir works.
+			if got := listPaths(t, k); len(got) != 2 {
+				t.Errorf("list %v", got)
+			}
+		})
+	}
+}
+
+// A start dir whose id the record could not read cannot be removed.
+func TestDirRecordNoMountID(t *testing.T) {
+	e := newDirEnv(t)
+	a := e.dir(t, "w/a")
+	b := e.dir(t, "w/b")
+	e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+		dirmount.OpRecord: func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: e.proj, State: dirmount.StateRecorded, MountID: 1},
+				{Path: a, State: dirmount.StateFailed, Err: "not a mount root"},
+				{Path: b, State: dirmount.StateRecorded, MountID: 3},
+			}}, nil
+		},
+	}
+	k := e.kind(a, b)
+	k.record(t.Context(), "c")
+	if k.state != recordDone {
+		t.Fatalf("state %d", k.state)
+	}
+	if !strings.Contains(e.log.String(), "dir record: "+a+" no mount id: not a mount root\n") {
+		t.Errorf("log %q", e.log.String())
+	}
+	e.m.answer = nil
+	e.m.reqs = nil
+	_, err := removeDirs(t, k, a)
+	wantCode(t, err, control.CodeFailed, "could not read the mount id of ~/w/a at start. Start a new session without it")
+	// The other start dir is removed by its id.
+	if _, err := removeDirs(t, k, b); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.m.reqs; len(got) != 1 || !reflect.DeepEqual(got[0].Items, []dirmount.Item{{Path: b, MountID: 3}}) {
+		t.Errorf("detach %+v", got)
+	}
+	if got := listPaths(t, k); !reflect.DeepEqual(got, []string{"~/src/app project", "~/w/a added"}) {
+		t.Errorf("list %v", got)
+	}
+}
+
+func TestDirChangeBeforeTheContainerRuns(t *testing.T) {
+	e := newDirEnv(t)
+	e.running = false
+	k := e.kind()
+	_, err := addDirs(t, k, e.dir(t, "w/a"))
+	wantCode(t, err, control.CodeFailed, "the container does not run")
+	_, err = removeDirs(t, k, e.dir(t, "w/a"))
+	wantCode(t, err, control.CodeFailed, "the container does not run")
+	if !strings.Contains(e.log.String(), "reason=no-container") {
+		t.Errorf("log %q", e.log.String())
+	}
+
+	// While the record still runs, the session is starting.
+	e.running = true
+	_, err = addDirs(t, k, e.dir(t, "w/a"))
+	wantCode(t, err, control.CodeFailed, "the session is starting")
+	if !strings.Contains(e.log.String(), "reason=starting") {
+		t.Errorf("log %q", e.log.String())
+	}
+	if len(e.m.reqs) != 0 {
+		t.Errorf("helper ran: %+v", e.m.reqs)
+	}
+}
+
+// The container check of add and remove has its own short timeout.
+func TestDirChangeContainerCheckTimeout(t *testing.T) {
+	e := newDirEnv(t)
+	k := e.recorded(t)
+	var got []time.Duration
+	k.cfg.Container = func(ctx context.Context) (string, error) {
+		d, ok := ctx.Deadline()
+		if !ok {
+			t.Error("the container check has no deadline")
+		}
+		got = append(got, time.Until(d))
+		return "c", nil
+	}
+	_, _ = addDirs(t, k, e.dir(t, "w/a"))
+	_, _ = removeDirs(t, k, e.dir(t, "w/a"))
+	if len(got) != 2 {
+		t.Fatalf("%d container checks, want 2", len(got))
+	}
+	for _, d := range got {
+		if d > containerCheckTimeout {
+			t.Errorf("container check deadline in %v, want at most %v", d, containerCheckTimeout)
+		}
+	}
+}
+
+func TestDirChangeWithoutHelper(t *testing.T) {
+	e := newDirEnv(t)
+	e.plat.runner = nil
+	k := e.kind()
+	k.record(t.Context(), "c")
+	_, err := addDirs(t, k, e.dir(t, "w/a"))
+	wantCode(t, err, control.CodeFailed, "the dir mount helper is not built in")
+	_, err = removeDirs(t, k, e.dir(t, "w/a"))
+	wantCode(t, err, control.CodeFailed, "the dir mount helper is not built in")
+}
+
+func TestDirAddOverlaps(t *testing.T) {
+	e := newDirEnv(t)
+	inProj := e.dir(t, "src/app/sub")
+	shared := e.dir(t, "src/shared")
+	inShared := e.dir(t, "src/shared/lib")
+	fresh := e.dir(t, "w/new")
+	freshInner := e.dir(t, "w/new/inner")
+	outer := filepath.Join(e.home, "src")
+	k := e.recorded(t, shared)
+
+	tests := []struct {
+		name string
+		path string
+		want DirAddItem
+	}{
+		{"equal to the project dir", e.proj, DirAddItem{Outcome: DirOutcomeSame, Hint: false}},
+		{"equal to an added dir", shared, DirAddItem{Outcome: DirOutcomeSame, Hint: true}},
+		{"inside the project dir", inProj, DirAddItem{Outcome: DirOutcomeCovered, By: "~/src/app", Hint: true}},
+		{"inside an added dir", inShared, DirAddItem{Outcome: DirOutcomeCovered, By: "~/src/shared", Hint: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e.log.Reset()
+			res, err := addDirs(t, k, tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.want.Path, tc.want.Abs = e.tilde(tc.path), tc.path
+			if len(res.Dirs) != 1 || res.Dirs[0] != tc.want {
+				t.Errorf("got %+v, want %+v", res.Dirs, tc.want)
+			}
+			by := tc.path
+			if tc.want.Outcome == DirOutcomeCovered {
+				by = filepath.Join(e.home, strings.TrimPrefix(tc.want.By, "~/"))
+			}
+			if got := logLines(e); !reflect.DeepEqual(got, []string{"control: add dir " + tc.path + " covered-by=" + by}) {
+				t.Errorf("log %q", got)
+			}
+			if len(e.m.reqs) != 0 {
+				t.Errorf("helper ran: %+v", e.m.reqs)
+			}
+			if got := listPaths(t, k); !reflect.DeepEqual(got, []string{"~/src/app project", "~/src/shared added"}) {
+				t.Errorf("list %v", got)
+			}
+		})
+	}
+
+	// A new dir, a path inside it in the same command, the same path twice
+	// and a dir that contains the project dir. Only the first and the last
+	// get a mount.
+	e.log.Reset()
+	res, err := addDirs(t, k, fresh, freshInner, fresh, outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []DirAddItem{
+		{Path: "~/w/new", Abs: fresh, Outcome: DirOutcomeMounted, Hint: true},
+		{Path: "~/w/new/inner", Abs: freshInner, Outcome: DirOutcomeCovered, By: "~/w/new", Hint: true},
+		{Path: "~/w/new", Abs: fresh, Outcome: DirOutcomeSame, Hint: true},
+		{Path: "~/src", Abs: outer, Outcome: DirOutcomeMounted, Hint: true},
+	}
+	if !reflect.DeepEqual(res.Dirs, want) {
+		t.Errorf("got %+v\nwant %+v", res.Dirs, want)
+	}
+	if len(e.m.reqs) != 1 {
+		t.Fatalf("helper runs %+v", e.m.reqs)
+	}
+	req := e.m.reqs[0]
+	if req.Op != dirmount.OpAttach || req.Pid != 42 || req.MntNS != 7 || !reflect.DeepEqual(req.Items, []dirmount.Item{{Path: fresh}, {Path: outer}}) {
+		t.Errorf("attach %+v", req)
+	}
+	wantLog := []string{
+		"control: add dir " + fresh + " mount=403",
+		"control: add dir " + freshInner + " covered-by=" + fresh,
+		"control: add dir " + fresh + " covered-by=" + fresh,
+		"control: add dir " + outer + " mount=404",
+	}
+	if got := logLines(e); !reflect.DeepEqual(got, wantLog) {
+		t.Errorf("log %q\nwant %q", got, wantLog)
+	}
+	wantList := []string{"~/src/app project", "~/src/shared added", "~/w/new added", "~/src added"}
+	if got := listPaths(t, k); !reflect.DeepEqual(got, wantList) {
+		t.Errorf("list %v", got)
+	}
+	if n, ok := k.Count(); n != 3 || !ok {
+		t.Errorf("count %d", n)
+	}
+	// The line holds the unescaped path too.
+	if got := dirLines(t, k)[2].Abs; got != fresh {
+		t.Errorf("abs %q", got)
+	}
+}
+
+func TestDirAddChecks(t *testing.T) {
+	e := newDirEnv(t)
+	k := e.recorded(t)
+	ok := e.dir(t, "w/ok")
+
+	// A refused dir is a bad argument, as at start. Nothing is mounted,
+	// also not the good path before it.
+	_, err := addDirs(t, k, ok, e.dir(t, ".ssh"))
+	wantCode(t, err, control.CodeUsage, "refusing add dir "+filepath.Join(e.home, ".ssh")+", it overlaps")
+	_, err = addDirs(t, k, e.dir(t, ".config/stillsuit/x"))
+	wantCode(t, err, control.CodeUsage, "refusing add dir")
+	// : or , in the path.
+	_, err = addDirs(t, k, ok, e.dir(t, "w/a:b"))
+	wantCode(t, err, control.CodeFailed, "contains ':' or ','")
+	_, err = addDirs(t, k, e.dir(t, "w/a,b"))
+	wantCode(t, err, control.CodeFailed, "contains ':' or ','")
+	// A bad payload.
+	_, err = k.Add(t.Context(), json.RawMessage(`{`))
+	wantCode(t, err, control.CodeUsage, "bad add dir payload")
+	_, err = k.Add(t.Context(), payload("rel/path"))
+	wantCode(t, err, control.CodeUsage, "not a clean absolute path")
+	_, err = k.Add(t.Context(), payload(ok+"/../ok"))
+	wantCode(t, err, control.CodeUsage, "not a clean absolute path")
+
+	if len(e.m.reqs) != 0 {
+		t.Errorf("helper ran: %+v", e.m.reqs)
+	}
+	want := []string{
+		"control: fail add dir " + ok + " " + filepath.Join(e.home, ".ssh") + " reason=refused",
+		"control: fail add dir " + filepath.Join(e.home, ".config/stillsuit/x") + " reason=refused",
+		"control: fail add dir " + ok + " " + filepath.Join(e.home, "w/a:b") + " reason=bad-path",
+		"control: fail add dir " + filepath.Join(e.home, "w/a,b") + " reason=bad-path",
+		"control: fail add dir reason=bad-request",
+		"control: fail add dir reason=bad-request",
+		"control: fail add dir reason=bad-request",
+	}
+	if got := logLines(e); !reflect.DeepEqual(got, want) {
+		t.Errorf("log %q\nwant %q", got, want)
+	}
+	if got := listPaths(t, k); !reflect.DeepEqual(got, []string{"~/src/app project"}) {
+		t.Errorf("list %v", got)
+	}
+}
+
+// The record reads the machine shares once for the session.
+func TestDirAddMachineShares(t *testing.T) {
+	e := newDirEnv(t)
+	shares := []string{filepath.Join(e.home, "src")}
+	reads := 0
+	e.plat.runner = nil
+	e.plat.machine = func(context.Context) ([]string, dirmount.Runner, error) {
+		reads++
+		return shares, e.m, nil
+	}
+	k := e.recorded(t)
+
+	if _, err := addDirs(t, k, e.dir(t, "src/lib")); err != nil {
+		t.Fatal(err)
+	}
+	outside := e.dir(t, "w/out")
+	_, err := addDirs(t, k, e.dir(t, "src/lib2"), outside)
+	wantCode(t, err, control.CodeFailed, "the podman machine does not share ~/w/out at the same path. A new share needs a restart of the machine")
+	if _, err := addDirs(t, k, e.dir(t, "src/lib3")); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 || len(e.m.reqs) != 2 {
+		t.Errorf("share reads %d helper runs %+v", reads, e.m.reqs)
+	}
+	if !strings.Contains(e.log.String(), "reason=machine-share") {
+		t.Errorf("log has no reason=machine-share: %q", e.log.String())
+	}
+	if got := listPaths(t, k); !reflect.DeepEqual(got, []string{"~/src/app project", "~/src/lib added", "~/src/lib3 added"}) {
+		t.Errorf("list %v", got)
+	}
+
+	// A failed read fails the record before the helper runs, and every
+	// add and remove fails closed. Without the shares the runner cannot
+	// check its copy in the machine.
+	e = newDirEnv(t)
+	e.plat.runner = nil
+	e.plat.machine = func(context.Context) ([]string, dirmount.Runner, error) {
+		return nil, nil, errors.New("stillsuit cannot read the shares of the podman machine from /m/x.json: no Mounts list")
+	}
+	k = e.kind()
+	k.record(t.Context(), "c")
+	if got := logLines(e); k.state != recordFailed || !reflect.DeepEqual(got, []string{"dir record: failed: stillsuit cannot read the shares of the podman machine from /m/x.json: no Mounts list"}) {
+		t.Errorf("state %d log %q", k.state, got)
+	}
+	e.log.Reset()
+	_, err = addDirs(t, k, e.dir(t, "src/lib"))
+	wantCode(t, err, control.CodeFailed, "/m/x.json")
+	_, err = addDirs(t, k, e.proj)
+	wantCode(t, err, control.CodeFailed, "/m/x.json")
+	_, err = removeDirs(t, k, e.proj)
+	wantCode(t, err, control.CodeFailed, "/m/x.json")
+	if len(e.m.reqs) != 0 || strings.Count(e.log.String(), "reason=machine-config") != 3 {
+		t.Errorf("helper runs %+v log %q", e.m.reqs, e.log.String())
+	}
+}
+
+func TestDirAddFailures(t *testing.T) {
+	type answer = func(dirmount.Request) (dirmount.Result, error)
+	tests := []struct {
+		name    string
+		answer  answer
+		code    string
+		msg     string
+		reason  string
+		stays   []string // relative to home
+		logStay []string
+	}{
+		{"undo of a failed mount", func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: req.Items[0].Path, State: dirmount.StateUndone},
+				{Path: req.Items[1].Path, State: dirmount.StateFailed, Err: "a symlink on the way"},
+				{Path: req.Items[2].Path, State: dirmount.StateSkipped},
+			}}, nil
+		}, control.CodeFailed, "add dir ~/w/b failed: a symlink on the way", "mount", nil, nil},
+		{"failed undo", func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: req.Items[0].Path, State: dirmount.StateMounted, MountID: 501, Err: "detach: busy"},
+				{Path: req.Items[1].Path, State: dirmount.StateFailed, Err: "a symlink on the way"},
+				{Path: req.Items[2].Path, State: dirmount.StateSkipped},
+			}}, nil
+		}, control.CodeFailed, "~/w/a stays mounted, the undo failed: detach: busy", "mount", []string{"w/a"}, []string{"control: add dir HOME/w/a mount=501"}},
+		{"helper timeout", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrTimeout
+		}, control.CodeFailed, "ran out of time", "helper-timeout", nil, nil},
+		{"helper fails", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{Err: "mount namespace 9 is not the recorded 7"}, nil
+		}, control.CodeFailed, "mount namespace 9 is not the recorded 7", "helper", nil, nil},
+		{"missing call", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{Err: "open_tree: not implemented", MissingCall: "open_tree"}, nil
+		}, control.CodeFailed, "the kernel lacks the call open_tree", "missing-call", nil, nil},
+		{"incomplete answer", func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7}, nil
+		}, control.CodeFailed, "incomplete answer", "mount", nil, nil},
+		{"not built in", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, fmt.Errorf("%w for the arch aarch64 of the podman machine", dirmount.ErrNotBuiltIn)
+		}, control.CodeFailed, "the dir mount helper is not built in for the arch aarch64 of the podman machine, so this session cannot change dirs", "no-helper", nil, nil},
+		{"copy fails its check", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrCopy
+		}, control.CodeFailed, dirmount.ErrCopy.Error() + ". Nothing changed", "helper-copy", nil, nil},
+		{"copy timeout", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrCopyTimeout
+		}, control.CodeFailed, dirmount.ErrCopyTimeout.Error() + ". Nothing changed. Try again", "helper-copy-timeout", nil, nil},
+		{"share covers the copy", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, fmt.Errorf("%w: share /var covers /var/home/core", dirmount.ErrShared)
+		}, control.CodeFailed, dirmount.ErrShared.Error() + ": share /var covers /var/home/core. Nothing changed", "helper-shared", nil, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDirEnv(t)
+			k := e.recorded(t)
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){dirmount.OpAttach: tc.answer}
+			a, b, c := e.dir(t, "w/a"), e.dir(t, "w/b"), e.dir(t, "w/c")
+			_, err := addDirs(t, k, a, b, c)
+			wantCode(t, err, tc.code, strings.ReplaceAll(tc.msg, "HOME", e.home))
+			want := []string{"~/src/app project"}
+			for _, s := range tc.stays {
+				want = append(want, "~/"+s+" added")
+			}
+			if got := listPaths(t, k); !reflect.DeepEqual(got, want) {
+				t.Errorf("list %v, want %v", got, want)
+			}
+			var wantLog []string
+			for _, l := range tc.logStay {
+				wantLog = append(wantLog, strings.ReplaceAll(l, "HOME", e.home))
+			}
+			wantLog = append(wantLog, "control: fail add dir "+a+" "+b+" "+c+" reason="+tc.reason)
+			if got := logLines(e); !reflect.DeepEqual(got, wantLog) {
+				t.Errorf("log %q\nwant %q", got, wantLog)
+			}
+		})
+	}
+}
+
+func TestDirRemove(t *testing.T) {
+	e := newDirEnv(t)
+	a := e.dir(t, "w/a")
+	ab := e.dir(t, "w/a/b")
+	abc := e.dir(t, "w/a/b/c")
+	other := e.dir(t, "w/other")
+	k := e.recorded(t, a, ab, abc, other)
+	// The record gave the project dir 401, a 402 and other 403.
+	if got := listPaths(t, k); !reflect.DeepEqual(got, []string{"~/src/app project", "~/w/a added", "~/w/a/b added", "~/w/a/b/c added", "~/w/other added"}) {
+		t.Fatalf("list %v", got)
+	}
+	added := e.dir(t, "x/new")
+	if _, err := addDirs(t, k, added); err != nil {
+		t.Fatal(err)
+	}
+	e.log.Reset()
+	e.m.reqs = nil
+
+	// Removing an outer --add-dir dir drops the dirs inside it. Removed in
+	// the order given, the mount is gone already for other.
+	e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+		dirmount.OpDetach: func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: req.Items[0].Path, State: dirmount.StateRemoved},
+				{Path: req.Items[1].Path, State: dirmount.StateGone},
+				{Path: req.Items[2].Path, State: dirmount.StateRemoved},
+			}}, nil
+		},
+	}
+	res, err := removeDirs(t, k, added, other, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []DirRemoveItem{
+		{Path: "~/x/new"},
+		{Path: "~/w/other", Gone: true},
+		{Path: "~/w/a", Dropped: []string{"~/w/a/b", "~/w/a/b/c"}},
+	}
+	if !reflect.DeepEqual(res.Dirs, want) {
+		t.Errorf("got %+v\nwant %+v", res.Dirs, want)
+	}
+	wantItems := []dirmount.Item{{Path: added, MountID: 404}, {Path: other, MountID: 403}, {Path: a, MountID: 402}}
+	if len(e.m.reqs) != 1 || e.m.reqs[0].Op != dirmount.OpDetach || e.m.reqs[0].MntNS != 7 || !reflect.DeepEqual(e.m.reqs[0].Items, wantItems) {
+		t.Errorf("detach %+v", e.m.reqs)
+	}
+	wantLog := []string{
+		"control: remove dir " + added + " mount=404",
+		"control: remove dir " + other + " mount=403 gone",
+		"control: remove dir " + a + " mount=402",
+	}
+	if got := logLines(e); !reflect.DeepEqual(got, wantLog) {
+		t.Errorf("log %q\nwant %q", got, wantLog)
+	}
+	if got := listPaths(t, k); !reflect.DeepEqual(got, []string{"~/src/app project"}) {
+		t.Errorf("list %v", got)
+	}
+	if n, ok := k.Count(); n != 0 || ok {
+		t.Errorf("count %d", n)
+	}
+}
+
+// An inner dir in the same command as its outer dir: after the outer it is
+// dropped already, before the outer it is refused.
+func TestDirRemoveInnerWithOuter(t *testing.T) {
+	e := newDirEnv(t)
+	a := e.dir(t, "w/a")
+	ab := e.dir(t, "w/a/b")
+	k := e.recorded(t, a, ab)
+	_, err := removeDirs(t, k, ab, a)
+	wantCode(t, err, control.CodeFailed, "~/w/a/b has no mount of its own, it is inside ~/w/a")
+	res, err := removeDirs(t, k, a, ab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Dirs) != 1 || !reflect.DeepEqual(res.Dirs[0].Dropped, []string{"~/w/a/b"}) {
+		t.Errorf("got %+v", res.Dirs)
+	}
+}
+
+// A dir from --add-dir inside an outer dir that is still mounted after the
+// remove keeps its line.
+func TestDirRemoveKeepsCoveredLine(t *testing.T) {
+	e := newDirEnv(t)
+	a := e.dir(t, "w/a")
+	ab := e.dir(t, "w/a/b")
+	k := e.recorded(t, a, ab)
+	if _, err := addDirs(t, k, filepath.Join(e.home, "w")); err != nil {
+		t.Fatal(err)
+	}
+	// a lies under w now.
+	_, err := removeDirs(t, k, a)
+	wantCode(t, err, control.CodeFailed, "~/w/a lies under ~/w. Remove ~/w first")
+	res, err := removeDirs(t, k, filepath.Join(e.home, "w"))
+	if err != nil || len(res.Dirs) != 1 || res.Dirs[0].Dropped != nil {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	// Remove w first, then a in one command. b goes with a.
+	if _, err := addDirs(t, k, filepath.Join(e.home, "w")); err != nil {
+		t.Fatal(err)
+	}
+	res, err = removeDirs(t, k, filepath.Join(e.home, "w"), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Dirs) != 2 || res.Dirs[0].Dropped != nil || !reflect.DeepEqual(res.Dirs[1].Dropped, []string{"~/w/a/b"}) {
+		t.Errorf("res %+v", res.Dirs)
+	}
+}
+
+func TestDirRemoveRefusals(t *testing.T) {
+	e := newDirEnv(t)
+	inProj := e.dir(t, "src/app/sub")
+	a := e.dir(t, "w/a")
+	k := e.recorded(t, inProj, a)
+	outerAdded := e.dir(t, "w")
+	if _, err := addDirs(t, k, outerAdded); err != nil {
+		t.Fatal(err)
+	}
+	e.log.Reset()
+	e.m.reqs = nil
+	tests := []struct {
+		name  string
+		paths []string
+		code  string
+		msg   string
+		why   string
+	}{
+		{"project dir", []string{e.proj}, control.CodeFailed, "the project dir cannot be removed", "project"},
+		{"no mount of its own", []string{inProj}, control.CodeFailed, "~/src/app/sub has no mount of its own, it is inside ~/src/app", "no-mount"},
+		{"hidden", []string{a}, control.CodeFailed, "~/w/a lies under ~/w. Remove ~/w first", "hidden"},
+		{"not an added dir", []string{e.dir(t, "x/y")}, control.CodeUsage, "~/x/y is not an added dir of this session", "not-found"},
+		{"a path that is gone", []string{filepath.Join(e.home, "gone")}, control.CodeUsage, "~/gone is not an added dir", "not-found"},
+		{"all or nothing", []string{outerAdded, e.proj}, control.CodeFailed, "the project dir cannot be removed", "project"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e.log.Reset()
+			_, err := removeDirs(t, k, tc.paths...)
+			wantCode(t, err, tc.code, tc.msg)
+			if got := logLines(e); !reflect.DeepEqual(got, []string{"control: fail remove dir " + strings.Join(tc.paths, " ") + " reason=" + tc.why}) {
+				t.Errorf("log %q", got)
+			}
+		})
+	}
+	if len(e.m.reqs) != 0 {
+		t.Errorf("helper ran: %+v", e.m.reqs)
+	}
+	want := []string{"~/src/app project", "~/src/app/sub added", "~/w/a added", "~/w added"}
+	if got := listPaths(t, k); !reflect.DeepEqual(got, want) {
+		t.Errorf("list %v", got)
+	}
+}
+
+// A dir from --add-dir that contains the project dir replaced the project
+// mount at start. It cannot be removed.
+func TestDirRemoveContainsProject(t *testing.T) {
+	e := newDirEnv(t)
+	outer := filepath.Join(e.home, "src")
+	k := e.recorded(t, outer)
+	_, err := removeDirs(t, k, outer)
+	wantCode(t, err, control.CodeFailed, "~/src contains the project dir")
+	if !strings.Contains(e.log.String(), "reason=contains-project") {
+		t.Errorf("log %q", e.log.String())
+	}
+	// A dir added during the session that contains the project dir lies
+	// on top of the project mount. It can be removed.
+	e2 := newDirEnv(t)
+	k2 := e2.recorded(t)
+	if _, err := addDirs(t, k2, filepath.Join(e2.home, "src")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := removeDirs(t, k2, filepath.Join(e2.home, "src")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDirRemoveFailures(t *testing.T) {
+	tests := []struct {
+		name   string
+		answer func(dirmount.Request) (dirmount.Result, error)
+		msg    string
+		reason string
+		// removed are the dirs that lost their line, relative to home.
+		removed []string
+	}{
+		{"failed detach in the middle", func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: req.Items[0].Path, State: dirmount.StateRemoved},
+				{Path: req.Items[1].Path, State: dirmount.StateFailed, Err: "not the recorded mount"},
+				{Path: req.Items[2].Path, State: dirmount.StateSkipped},
+			}}, nil
+		}, "remove dir ~/w/b failed: not the recorded mount. It and the dirs after it stay mounted", "detach", []string{"w/a"}},
+		{"helper timeout", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrTimeout
+		}, "ran out of time. Run remove dir again, a dir already detached is reported as gone", "helper-timeout", nil},
+		{"missing call", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{Err: "statmount: not implemented", MissingCall: "statmount"}, nil
+		}, "the kernel lacks the call statmount", "missing-call", nil},
+		{"not built in", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrNotBuiltIn
+		}, "the dir mount helper is not built in, so this session cannot change dirs", "no-helper", nil},
+		{"copy fails its check", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrCopy
+		}, dirmount.ErrCopy.Error() + ". Nothing changed", "helper-copy", nil},
+		{"copy timeout", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, dirmount.ErrCopyTimeout
+		}, dirmount.ErrCopyTimeout.Error() + ". Nothing changed", "helper-copy-timeout", nil},
+		{"share covers the copy", func(dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{}, fmt.Errorf("%w: share / covers /home/core", dirmount.ErrShared)
+		}, dirmount.ErrShared.Error() + ": share / covers /home/core. Nothing changed", "helper-shared", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDirEnv(t)
+			a, b, c := e.dir(t, "w/a"), e.dir(t, "w/b"), e.dir(t, "w/c")
+			k := e.recorded(t, a, b, c)
+			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){dirmount.OpDetach: tc.answer}
+			_, err := removeDirs(t, k, a, b, c)
+			wantCode(t, err, control.CodeFailed, strings.ReplaceAll(tc.msg, "HOME", e.home))
+			var wantLog []string
+			want := []string{"~/src/app project"}
+			for _, rel := range []string{"w/a", "w/b", "w/c"} {
+				if slices.Contains(tc.removed, rel) {
+					wantLog = append(wantLog, "control: remove dir "+filepath.Join(e.home, rel)+" mount=402")
+					continue
+				}
+				want = append(want, "~/"+rel+" added")
+			}
+			wantLog = append(wantLog, "control: fail remove dir "+a+" "+b+" "+c+" reason="+tc.reason)
+			if got := logLines(e); !reflect.DeepEqual(got, wantLog) {
+				t.Errorf("log %q\nwant %q", got, wantLog)
+			}
+			if got := listPaths(t, k); !reflect.DeepEqual(got, want) {
+				t.Errorf("list %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Text of the helper can hold a path that the agent controls. Its control
+// characters are escaped in the message and the log.
+func TestDirHelperTextEscaped(t *testing.T) {
+	e := newDirEnv(t)
+	a := e.dir(t, "w/a")
+	e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+		dirmount.OpRecord: func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: e.proj, State: dirmount.StateRecorded, MountID: 1},
+				{Path: a, State: dirmount.StateFailed, Err: "not a mount root: /x\x1b[2J\ty"},
+			}}, nil
+		},
+		dirmount.OpAttach: func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: req.Items[0].Path, State: dirmount.StateFailed, Err: "/x\x1b[2J\n y"},
+			}}, nil
+		},
+	}
+	k := e.kind(a)
+	k.record(t.Context(), "c")
+	if want := "dir record: " + a + " no mount id: not a mount root: /x\\x1b[2J y\n"; !strings.Contains(e.log.String(), want) {
+		t.Errorf("log %q, want %q", e.log.String(), want)
+	}
+	b := e.dir(t, "w/b")
+	_, err := addDirs(t, k, b)
+	wantCode(t, err, control.CodeFailed, "add dir ~/w/b failed: /x\\x1b[2J y")
+	if strings.ContainsRune(e.log.String(), 0x1b) || strings.ContainsRune(err.Error(), 0x1b) {
+		t.Errorf("raw ESC in log %q or message %q", e.log.String(), err.Error())
+	}
+
+	// The error of a whole helper run. c has a mount to remove.
+	c := e.dir(t, "w/c")
+	delete(e.m.answer, dirmount.OpAttach)
+	if _, err := addDirs(t, k, c); err != nil {
+		t.Fatal(err)
+	}
+	runErr := func(dirmount.Request) (dirmount.Result, error) {
+		return dirmount.Result{Err: "/x\x1b[2J y"}, nil
+	}
+	e.m.answer[dirmount.OpAttach] = runErr
+	e.m.answer[dirmount.OpDetach] = runErr
+	e.log.Reset()
+	_, err = addDirs(t, k, b)
+	wantCode(t, err, control.CodeFailed, "the dir mount helper failed: /x\\x1b[2J y")
+	if got := logLines(e); !reflect.DeepEqual(got, []string{"control: fail add dir " + b + " reason=helper"}) {
+		t.Errorf("log %q", got)
+	}
+	e.log.Reset()
+	_, err = removeDirs(t, k, c)
+	wantCode(t, err, control.CodeFailed, "the dir mount helper failed: /x\\x1b[2J y")
+	if got := logLines(e); !reflect.DeepEqual(got, []string{"control: fail remove dir " + c + " reason=helper"}) {
+		t.Errorf("log %q", got)
+	}
+
+	// A runner error holds the stderr of the helper.
+	e.m.answer[dirmount.OpAttach] = func(dirmount.Request) (dirmount.Result, error) {
+		return dirmount.Result{}, fmt.Errorf("%w: /x\x1b[2J y", dirmount.ErrCopy)
+	}
+	e.log.Reset()
+	_, err = addDirs(t, k, b)
+	wantCode(t, err, control.CodeFailed, dirmount.ErrCopy.Error()+": /x\\x1b[2J y. Nothing changed")
+	if got := logLines(e); !reflect.DeepEqual(got, []string{"control: fail add dir " + b + " reason=helper-copy"}) {
+		t.Errorf("log %q", got)
+	}
+}
+
+// A change that runs when the request ends is finished.
+func TestDirChangeFinishesAfterCancel(t *testing.T) {
+	e := newDirEnv(t)
+	k := e.recorded(t)
+	a := e.dir(t, "w/a")
+	e.m.held, e.m.release = make(chan struct{}), make(chan struct{})
+	run := func(op func(context.Context, json.RawMessage) (json.RawMessage, error)) error {
+		ctx, cancel := context.WithCancel(t.Context())
+		errc := make(chan error, 1)
+		go func() {
+			_, err := op(ctx, payload(a))
+			errc <- err
+		}()
+		<-e.m.held
+		cancel()
+		e.m.release <- struct{}{}
+		return <-errc
+	}
+
+	if err := run(k.Add); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if got := listPaths(t, k); !reflect.DeepEqual(got, []string{"~/src/app project", "~/w/a added"}) {
+		t.Errorf("list %v", got)
+	}
+	if got := logLines(e); !reflect.DeepEqual(got, []string{"control: add dir " + a + " mount=402"}) {
+		t.Errorf("log %q", got)
+	}
+
+	e.log.Reset()
+	if err := run(k.Remove); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if got := listPaths(t, k); !reflect.DeepEqual(got, []string{"~/src/app project"}) {
+		t.Errorf("list %v", got)
+	}
+	if got := logLines(e); !reflect.DeepEqual(got, []string{"control: remove dir " + a + " mount=402"}) {
+		t.Errorf("log %q", got)
+	}
+}
+
+// A path with odd characters is escaped in the list, the result and the
+// log, and matches as written.
+func TestDirEscapedPath(t *testing.T) {
+	e := newDirEnv(t)
+	k := e.recorded(t)
+	odd := e.dir(t, "w/a b")
+	res, err := addDirs(t, k, odd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Dirs[0].Path != `~/w/a\x20b` || res.Dirs[0].Abs != odd {
+		t.Errorf("got %+v", res.Dirs[0])
+	}
+	if !strings.Contains(e.log.String(), "control: add dir "+filepath.Join(e.home, `w/a\x20b`)+" mount=") {
+		t.Errorf("log %q", e.log.String())
+	}
+	if _, err := removeDirs(t, k, odd); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Start step 17 runs after the container starts. A failure goes to the
+// session log and does not end the start. With rootful podman the helper
+// does not run.
+func TestRunDirRecordStep(t *testing.T) {
+	tests := []struct {
+		name   string
+		r      *recorder
+		events []string
+		log    string
+	}{
+		{"recorded", &recorder{code: 7}, []string{"run", "dir rootless", "dir record", "stopping"}, "dir record: pid=4242 mnt_ns=4026531840\n"},
+		{"failed", &recorder{code: 7, failAt: "dir record"}, []string{"run", "dir rootless", "dir record", "stopping"}, "dir record: failed: dir record failed\n"},
+		{"rootful", &recorder{code: 7, rootful: true}, []string{"run", "dir rootless", "stopping"}, "dir record: skipped, podman runs rootful\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			code, err, stderr := doRun(t, tc.r, t.Context())
+			if err != nil || code != 7 {
+				t.Fatalf("code=%d err=%v", code, err)
+			}
+			i := indexOf(tc.r.events, "run")
+			if got := tc.r.events[i : i+len(tc.events)]; !reflect.DeepEqual(got, tc.events) {
+				t.Errorf("events %v, want %v", got, tc.events)
+			}
+			if !strings.Contains(tc.r.log.String(), tc.log) {
+				t.Errorf("log has no %q:\n%s", tc.log, tc.r.log.String())
+			}
+			if strings.Contains(stderr, "dir record") {
+				t.Errorf("stderr %q", stderr)
+			}
+		})
+	}
+	// A container that never runs gets no record, only the cancel line.
+	// The start still ends.
+	r := &recorder{containerStopped: true}
+	if code, err, _ := doRun(t, r, t.Context()); err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if slices.Contains(r.events, "dir rootless") || strings.Count(r.log.String(), "dir record") != 1 || !strings.Contains(r.log.String(), "dir record: cancelled, the container ended\n") {
+		t.Errorf("events %v log %q", r.events, r.log.String())
+	}
+}
+
+// The record asks for the start dirs that have a mount of their own.
+func TestRunDirRecordRequest(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	proj := t.TempDir()
+	other := t.TempDir()
+	code, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), Options{
+		ConfigDir:  t.TempDir(),
+		Home:       r.home,
+		ProjectDir: proj,
+		AddDirs:    []string{other, filepath.Join(other, ".")},
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	p, _ := filepath.EvalSymlinks(proj)
+	o, _ := filepath.EvalSymlinks(other)
+	want := []dirmount.Item{{Path: p}, {Path: o}}
+	if len(r.dirRequests) != 1 || r.dirRequests[0].Pid != 4242 || !reflect.DeepEqual(r.dirRequests[0].Items, want) {
+		t.Errorf("requests %+v", r.dirRequests)
+	}
+}
+
+// stubPodmanScript puts a podman on PATH that runs body as sh.
+func stubPodmanScript(t *testing.T, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestPodmanRootless(t *testing.T) {
+	for _, tc := range []struct {
+		out  string
+		want bool
+		err  bool
+	}{{"true", true, false}, {"false", false, false}, {"maybe", false, true}} {
+		stubPodmanScript(t, `[ "$*" = "info --format {{.Host.Security.Rootless}}" ] || exit 9
+echo `+tc.out+"\n")
+		got, err := podmanRootless(t.Context())
+		if got != tc.want || (err != nil) != tc.err {
+			t.Errorf("%s: got %v err %v", tc.out, got, err)
+		}
+	}
+	stubPodmanScript(t, "echo boom >&2; exit 125\n")
+	if _, err := podmanRootless(t.Context()); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("err %v", err)
+	}
+}
+
+func TestContainerPid(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want int
+		err  bool
+	}{
+		{`[ "$*" = "container inspect --format {{.State.Running}} {{.State.Pid}} c1" ] || exit 9
+echo "true 1234"`, 1234, false},
+		{`echo "false 0"`, 0, false},
+		{`echo "Error: no such container c1" >&2; exit 125`, 0, false},
+		{`echo "Error: boom" >&2; exit 125`, 0, true},
+		{`echo "true x"`, 0, true},
+		{`echo ""`, 0, true},
+	} {
+		stubPodmanScript(t, tc.body+"\n")
+		got, err := containerPid(t.Context(), "c1")
+		if got != tc.want || (err != nil) != tc.err {
+			t.Errorf("%q: got %d err %v", tc.body, got, err)
+		}
+	}
+}
+
+// writeMachine writes a fake machine config dir and a stub podman that
+// names it for the machine of the default connection.
+func writeMachine(t *testing.T, config string) (file string) {
+	t.Helper()
+	dir := t.TempDir()
+	file = filepath.Join(dir, "dev.json")
+	if config != "" {
+		if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stubPodmanScript(t, `case "$*" in
+"system connection list --format {{.Name}} {{.Default}}") printf 'podman-machine-default false\ndev true\ndev-root false\n' ;;
+"machine inspect --format {{.ConfigDir.Path}} dev") echo '`+dir+`' ;;
+*) echo "unexpected: $*" >&2; exit 9 ;;
+esac
+`)
+	return file
+}
+
+func TestMachineShares(t *testing.T) {
+	t.Setenv("CONTAINER_CONNECTION", "")
+	file := writeMachine(t, `{"Name":"dev","Mounts":[
+		{"Source":"/Users","Target":"/Users","Type":"virtiofs"},
+		{"Source":"/private","Target":"/private"},
+		{"Source":"/Volumes/data","Target":"/mnt/data"}
+	]}`)
+	name, got, err := activeMachine(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "dev" {
+		t.Errorf("name %q, want dev", name)
+	}
+	if want := []string{"/Users", "/private"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("shares %v, want %v", got, want)
+	}
+	if !shared("/Users/me/src", got) || !shared("/Users", got) || shared("/Volumes/data/x", got) || shared("/Usersx", got) {
+		t.Error("shared")
+	}
+
+	bad := []struct{ name, config, why string }{
+		{"missing", "", "no such file"},
+		{"not JSON", "{", "not valid JSON"},
+		{"no Mounts list", `{"Name":"dev"}`, "no Mounts list"},
+		{"null Mounts", `{"Mounts":null}`, "no Mounts list"},
+		{"no Source", `{"Mounts":[{"Target":"/Users"}]}`, "mount 1 has no Source or Target"},
+		{"no Target", `{"Mounts":[{"Source":"/Users","Target":""}]}`, "mount 1 has no Source or Target"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			file = writeMachine(t, tc.config)
+			_, _, err := activeMachine(t.Context())
+			if err == nil || !strings.Contains(err.Error(), "stillsuit cannot read the shares of the podman machine from "+file) || !strings.Contains(err.Error(), tc.why) {
+				t.Errorf("err %v", err)
+			}
+		})
+	}
+
+	// CONTAINER_CONNECTION picks the connection.
+	t.Setenv("CONTAINER_CONNECTION", "other")
+	writeMachine(t, `{"Mounts":[]}`)
+	if _, _, err := activeMachine(t.Context()); err == nil || !strings.Contains(err.Error(), "the connection other") {
+		t.Errorf("err %v", err)
+	}
+	// No default connection.
+	t.Setenv("CONTAINER_CONNECTION", "")
+	stubPodmanScript(t, "printf 'a false\\n'\n")
+	if _, _, err := activeMachine(t.Context()); err == nil || !strings.Contains(err.Error(), "no default") {
+		t.Errorf("err %v", err)
+	}
+}
+
+// A dir kind with the machine shares from the stub fails closed and
+// mounts nothing.
+func TestDirAddMachineConfigFailsClosed(t *testing.T) {
+	t.Setenv("CONTAINER_CONNECTION", "")
+	file := writeMachine(t, `{"Mounts":[{"Source":"/Users"}]}`)
+	e := newDirEnv(t)
+	e.plat.runner = nil
+	e.plat.machine = func(ctx context.Context) ([]string, dirmount.Runner, error) {
+		_, shares, err := activeMachine(ctx)
+		return shares, e.m, err
+	}
+	k := e.kind()
+	k.record(t.Context(), "c")
+	_, err := addDirs(t, k, e.dir(t, "w/a"))
+	wantCode(t, err, control.CodeFailed, "from "+file)
+	if len(e.m.reqs) != 0 || len(listPaths(t, k)) != 1 {
+		t.Errorf("reqs %v", e.m.reqs)
+	}
+}

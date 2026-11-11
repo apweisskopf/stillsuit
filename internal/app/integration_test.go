@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -22,6 +25,7 @@ import (
 	"stillsuit/internal/claudedir"
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
+	"stillsuit/internal/control"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/fakegithub"
 	"stillsuit/internal/ghproxy/rules"
@@ -340,6 +344,105 @@ true
 	})
 
 	t.Run("ssh", func(t *testing.T) { testSSHSession(t, h) })
+
+	t.Run("add dir", func(t *testing.T) { testAddDirSession(t, h) })
+}
+
+// testAddDirSession adds a dir to a running session over the control
+// channel. The start record runs against the real container, and the
+// container sees the dir without a restart.
+func testAddDirSession(t *testing.T, h *sessionHarness) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the dir mount helper runs on Linux only")
+	}
+	if !kernelAtLeast(t, 6, 8) {
+		t.Skip("changing dirs in a running session needs Linux 6.8")
+	}
+	info, err := exec.Command("podman", "info", "--format", "{{.Host.Security.Rootless}}").Output()
+	if err != nil || strings.TrimSpace(string(info)) != "true" {
+		t.Skip("changing dirs in a running session needs rootless podman")
+	}
+
+	fake := fakegithub.New(t)
+	extra := h.tempDir(t, "extra-")
+	if err := os.WriteFile(filepath.Join(extra, "marker-from-host"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The container waits up to 30 seconds for the dir.
+	script := `
+for i in $(seq 1 300); do
+  if [ -d '` + extra + `' ]; then ls '` + extra + `'; exit 0; fi
+  sleep 0.1
+done
+echo extra_missing
+exit 1
+`
+	addErr := make(chan error, 1)
+	h.started = func(logPath, sessionDir string) {
+		go func() { addErr <- addDirWhenRecorded(t, logPath, sessionDir, extra) }()
+	}
+	defer func() { h.started = nil }()
+	out, logData, _ := h.run(t, fake, rules.Config{}, script)
+
+	select {
+	case err := <-addErr:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(45 * time.Second):
+		t.Fatal("add dir did not end")
+	}
+	if !strings.Contains(out, "marker-from-host") {
+		t.Errorf("the container did not see the added dir: %q", out)
+	}
+	if !regexp.MustCompile(`(?m)^control: add dir ` + regexp.QuoteMeta(extra) + ` mount=[1-9][0-9]*$`).MatchString(logData) {
+		t.Errorf("log has no add dir line for %s", extra)
+	}
+}
+
+// addDirWhenRecorded waits for the record lines in the session log, then
+// sends add dir for dir.
+func addDirWhenRecorded(t *testing.T, logPath, sessionDir, dir string) error {
+	pidLine := regexp.MustCompile(`(?m)^dir record: pid=[1-9][0-9]* mnt_ns=[1-9][0-9]*$`)
+	mountLine := regexp.MustCompile(`(?m)^dir record: /\S+ mount=[1-9][0-9]*$`)
+	deadline := time.Now().Add(25 * time.Second)
+	for {
+		data, _ := os.ReadFile(logPath)
+		if pidLine.Match(data) && mountLine.Match(data) {
+			break
+		}
+		if strings.Contains(string(data), "dir record: failed") || time.Now().After(deadline) {
+			return fmt.Errorf("no record in the session log:\n%s", data)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	c := &control.Client{Timeout: 20 * time.Second}
+	res, err := c.Add(t.Context(), sessionDir, control.KindDir, DirAddArgs{Paths: []string{dir}})
+	if err != nil {
+		return fmt.Errorf("add dir: exit %d: %v", control.ExitCode(err), err)
+	}
+	var r DirAddResult
+	if err := json.Unmarshal(res, &r); err != nil {
+		return err
+	}
+	if len(r.Dirs) != 1 || r.Dirs[0].Outcome != DirOutcomeMounted {
+		return fmt.Errorf("add dir result %s", res)
+	}
+	return nil
+}
+
+// kernelAtLeast reports whether the kernel is at least major.minor.
+func kernelAtLeast(t *testing.T, major, minor int) bool {
+	t.Helper()
+	out, err := exec.Command("uname", "-r").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ma, mi int
+	if _, err := fmt.Sscanf(string(out), "%d.%d", &ma, &mi); err != nil {
+		t.Fatalf("kernel version %q: %v", out, err)
+	}
+	return ma > major || (ma == major && mi >= minor)
 }
 
 // currentRepoScript reads and pushes to the fake repo.
@@ -380,6 +483,9 @@ type sessionHarness struct {
 	currentRepo config.CurrentRepo
 	// editSpec, if set, changes the container spec of the next run.
 	editSpec func(*container.Spec)
+	// started, if set, is called when the container of the next run
+	// starts, with the session log and the session dir.
+	started func(logPath, sessionDir string)
 	// wantCode is the exit code the next run must have. A run with a
 	// code other than 0 must also return an error, which goes to runErr.
 	wantCode int
@@ -489,6 +595,9 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		filterPassword = spec.Contribution.Env[session.EnvSSHAgentPassword]
 		if h.editSpec != nil {
 			h.editSpec(&spec)
+		}
+		if h.started != nil {
+			h.started(logPath, sessionDir)
 		}
 		return runContainerReal(ctx, spec)
 	}

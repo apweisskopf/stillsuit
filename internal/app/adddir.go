@@ -54,6 +54,12 @@ func resolveAddDirs(given []string, project, home, configDir string) ([]AddedDir
 // symlinks, spells it as on disk (see onDiskName) and checks that the
 // result is a dir.
 func resolveAddDir(given, cwd, home string) (string, error) {
+	return resolveDirAs("--add-dir", given, cwd, home)
+}
+
+// expandDir expands ~ and makes the path absolute against cwd. label names
+// the argument in messages.
+func expandDir(label, given, cwd, home string) (string, error) {
 	p := given
 	switch {
 	case p == "~":
@@ -61,27 +67,79 @@ func resolveAddDir(given, cwd, home string) (string, error) {
 	case strings.HasPrefix(p, "~/"):
 		p = filepath.Join(home, p[2:])
 	case strings.HasPrefix(p, "~"):
-		return "", fmt.Errorf("--add-dir %s: only ~ and ~/ are expanded, ~user is not supported", given)
+		return "", fmt.Errorf("%s %s: only ~ and ~/ are expanded, ~user is not supported", label, given)
 	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(cwd, p)
 	}
+	return p, nil
+}
+
+// resolveDirAs is resolveAddDir with the argument named label in messages.
+func resolveDirAs(label, given, cwd, home string) (string, error) {
+	p, err := expandDir(label, given, cwd, home)
+	if err != nil {
+		return "", err
+	}
 	r, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("--add-dir %s: no such dir", given)
+			return "", fmt.Errorf("%s %s: no such dir", label, given)
 		}
-		return "", fmt.Errorf("--add-dir %s: %w", given, err)
+		return "", fmt.Errorf("%s %s: %w", label, given, err)
 	}
 	r = onDiskName(r)
 	fi, err := os.Stat(r)
 	if err != nil {
-		return "", fmt.Errorf("--add-dir %s: %w", given, err)
+		return "", fmt.Errorf("%s %s: %w", label, given, err)
 	}
 	if !fi.IsDir() {
-		return "", fmt.Errorf("--add-dir %s: not a dir", given)
+		return "", fmt.Errorf("%s %s: not a dir", label, given)
 	}
 	return r, nil
+}
+
+// dirBase resolves the current dir, but only for a relative path. An
+// absolute path or one starting with ~ does not need it, so it works in a
+// current dir that is gone.
+func dirBase(given, cwd string) (string, error) {
+	if filepath.IsAbs(given) || strings.HasPrefix(given, "~") {
+		return "", nil
+	}
+	proj, err := resolveProject(cwd)
+	if err != nil {
+		return "", fmt.Errorf("current dir: %w", err)
+	}
+	return proj, nil
+}
+
+// ResolveDirArg resolves a path of the add dir command with the rules of
+// --add-dir. A relative path is relative to cwd, the current dir of the
+// command. The errors are bad arguments (exit code 2).
+func ResolveDirArg(given, cwd, home string) (string, error) {
+	proj, err := dirBase(given, cwd)
+	if err != nil {
+		return "", err
+	}
+	return resolveDirAs("add dir", given, proj, home)
+}
+
+// ResolveRemoveDirArg resolves a path of the remove dir command like
+// ResolveDirArg. A path that no longer exists on the host is taken as
+// written, with ~ expanded and made absolute.
+func ResolveRemoveDirArg(given, cwd, home string) (string, error) {
+	proj, err := dirBase(given, cwd)
+	if err != nil {
+		return "", err
+	}
+	p, err := expandDir("remove dir", given, proj, home)
+	if err != nil {
+		return "", err
+	}
+	if _, err := filepath.EvalSymlinks(p); err != nil && os.IsNotExist(err) {
+		return filepath.Clean(p), nil
+	}
+	return resolveDirAs("remove dir", given, proj, home)
 }
 
 // planAddedDirs applies the overlap rules to resolved dirs. project and

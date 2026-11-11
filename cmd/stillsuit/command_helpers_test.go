@@ -135,7 +135,7 @@ func (f fakeCmd) AddArgs(e *kindEnv, values []string, last bool) (any, error) {
 	return values, nil
 }
 
-func (f fakeCmd) RemoveArgs(values []string) (any, error) { return values, nil }
+func (f fakeCmd) RemoveArgs(_ *kindEnv, values []string) (any, error) { return values, nil }
 
 func (f fakeCmd) RemoveChoices(items json.RawMessage) ([]removeChoice, error) {
 	var it []string

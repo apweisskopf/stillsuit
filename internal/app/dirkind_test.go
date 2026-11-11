@@ -65,24 +65,18 @@ func TestDirKind(t *testing.T) {
 			for _, p := range tc.added {
 				dirs = append(dirs, AddedDir{Given: p, Path: p})
 			}
-			k := newDirKind(tc.proj, home, planAddedDirs(tc.proj, dirs))
-			if got := dirLines(t, k); !reflect.DeepEqual(got, tc.want) {
+			k := newDirKind(dirKindConfig{Project: tc.proj, Home: home, Added: planAddedDirs(tc.proj, dirs)})
+			got := dirLines(t, k)
+			for i := range got {
+				got[i].Abs = ""
+			}
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 			if n, ok := k.Count(); n != tc.count || ok != tc.ok {
 				t.Errorf("count %d %v, want %d %v", n, ok, tc.count, tc.ok)
 			}
 		})
-	}
-}
-
-func TestDirKindCannotChange(t *testing.T) {
-	k := newDirKind("/p", "/h", nil)
-	if _, err := k.Add(context.Background(), nil); err == nil {
-		t.Error("add worked")
-	}
-	if _, err := k.Remove(context.Background(), nil); err == nil {
-		t.Error("remove worked")
 	}
 }
 
@@ -117,9 +111,9 @@ func TestControlRegistersGitLabAndDir(t *testing.T) {
 	resolvedProj, _ := filepath.EvalSymlinks(proj)
 	resolvedOther, _ := filepath.EvalSymlinks(other)
 	want := []DirItem{
-		{Path: resolvedProj, Mode: "rw", Role: "project"},
-		{Path: filepath.Join(resolvedProj, "sub"), Mode: "rw", Role: "added"},
-		{Path: resolvedOther, Mode: "rw", Role: "added"},
+		{Path: resolvedProj, Mode: "rw", Role: "project", Abs: resolvedProj},
+		{Path: filepath.Join(resolvedProj, "sub"), Mode: "rw", Role: "added", Abs: filepath.Join(resolvedProj, "sub")},
+		{Path: resolvedOther, Mode: "rw", Role: "added", Abs: resolvedOther},
 	}
 	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Errorf("dir list %+v, want %+v", got, want)

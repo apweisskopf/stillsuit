@@ -32,7 +32,7 @@ func (sshCmd) AddArgs(e *kindEnv, values []string, _ bool) (any, error) {
 	return sshArgs(values)
 }
 
-func (sshCmd) RemoveArgs(values []string) (any, error) {
+func (sshCmd) RemoveArgs(_ *kindEnv, values []string) (any, error) {
 	return sshArgs(values)
 }
 

@@ -60,11 +60,11 @@ func TestGitLabAddArgs(t *testing.T) {
 }
 
 func TestGitLabRemoveArgs(t *testing.T) {
-	got, err := gitlabCmd{}.RemoveArgs([]string{"g/p", "x/**"})
+	got, err := gitlabCmd{}.RemoveArgs(nil, []string{"g/p", "x/**"})
 	if err != nil || !reflect.DeepEqual(got, gitlab.RemoveArgs{Matches: []string{"g/p", "x/**"}}) {
 		t.Errorf("got %+v, %v", got, err)
 	}
-	if _, err := (gitlabCmd{}).RemoveArgs([]string{"g/p", "bad"}); err == nil || err.(*cmdError).code != 2 {
+	if _, err := (gitlabCmd{}).RemoveArgs(nil, []string{"g/p", "bad"}); err == nil || err.(*cmdError).code != 2 {
 		t.Errorf("bad match: %v", err)
 	}
 }
@@ -254,7 +254,7 @@ func TestGitLabMenus(t *testing.T) {
 		control.KindAWS: aws, control.KindGitHub: &sessionKind{}, control.KindGitLab: gl, control.KindSSH: &sessionKind{items: []string{"u@h"}}})
 
 	h.run("\n", "add")
-	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  gitlab\n4  ssh\n") {
+	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  gitlab\n4  ssh\n5  dir\n") {
 		t.Errorf("add menu with section %q", menu)
 	}
 	// gitlab is the third kind: the match, then the permission set.
@@ -280,7 +280,7 @@ func TestGitLabMenus(t *testing.T) {
 	// Without a section the kind menu has three kinds.
 	gl.list = gitlab.ListItems{}
 	h.run("\n", "add")
-	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  ssh\n") || strings.Contains(menu, "gitlab") {
+	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  ssh\n4  dir\n") || strings.Contains(menu, "gitlab") {
 		t.Errorf("add menu without section %q", menu)
 	}
 	// Without a terminal the missing kind is still exit 2.

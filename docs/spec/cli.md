@@ -69,7 +69,7 @@ What claude gets:
 - Only the project dir is trusted in `~/.claude.json`. Transcripts and history stay keyed on the project dir alone. See [container.md](container.md#claudejson).
 - The git identity is read from the project dir and applies in added dirs too, see [container.md](container.md#git).
 
-Dirs cannot be added to a running session yet. The `dir` kind is reserved for that, see [../roadmap.md](../roadmap.md). `stillsuit list dir` shows the dirs of a session, see [control.md](control.md#list-dir).
+`stillsuit add dir` and `remove dir` change the dirs of a running session, with rootless podman. `stillsuit list dir` shows them. See [control.md](control.md#directories).
 
 ## Config file
 

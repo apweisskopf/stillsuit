@@ -1,6 +1,6 @@
 # Container
 
-The container runs `claude` from the [image](image.md) with the project dir and the added dirs mounted. Every run starts from the image. Nothing survives except the mounted host dirs.
+The container runs `claude` from the [image](image.md) with the project dir and the added dirs mounted. Every run starts from the image. Nothing survives except the mounted host dirs. With rootless podman, dirs can be added and removed while it runs, see [Dirs in a running session](#dirs-in-a-running-session).
 
 ## Run settings
 
@@ -137,7 +137,102 @@ Rules:
 - On Linux, at start, stillsuit checks the dirs it did not create, see [session.md](session.md#start) step 15. For each nested mount whose outer mount source is on NFS, every dir from the root of the outer mount down to the parent of the target must allow `go+x`. stillsuit finds NFS with `statfs`. Dirs on a local file system are never checked. On macOS podman machine reaches the home dir through the VM share, not as a subuid, so there is no check.
 - If a dir fails the check, stillsuit exits with code 1 before the container starts. The message says the dirs are on NFS and need `go+x`, and names each one. It prints the command to fix it: `chmod go+x` followed by all failing dirs as absolute paths, quoted for the shell where needed.
 
-With the mounts above, the only dir of the developer that the check can fail on is an existing `~/.claude/projects/<this project>/`. The project dir and the added dirs never nest, because a dir inside another one gets no mount of its own, see [cli.md](cli.md#added-dirs).
+With the mounts above, the only dir of the developer that the check can fail on is an existing `~/.claude/projects/<this project>/`. At start the project dir and the added dirs never nest, because a dir inside another one gets no mount of its own, see [cli.md](cli.md#added-dirs). A dir added during the session needs no check. The dir mount helper creates and opens its mount targets as the developer, not as a subuid, so no `go+x` check applies, see [Dirs in a running session](#dirs-in-a-running-session).
+
+### Dirs in a running session
+
+`stillsuit add dir` and `remove dir` change the dirs of a running container, see [control.md](control.md#directories). podman cannot add a mount to a running container, so stillsuit does it itself with Linux mount calls. The container is not restarted. A restart would end claude and its running subagents.
+
+The work is done by the dir mount helper. The session starts it once per `add dir` or `remove dir`, for all paths of the command, and once for the start record. It waits for the result. The helper is pure Go, with no cgo.
+
+Namespaces:
+
+- The session runs the helper under `podman unshare`. So it runs in the rootless user and mount namespace of podman, where the mounts of the container come from. There it needs no root and no sudo. podman keeps this namespace alive and creates it again when needed. stillsuit never reads podman state files such as `pause.pid`.
+- If podman created its namespace again after the container started, the helper cannot enter the mount namespace of the container. The add or remove fails with exit code 1 and names the cause. There is no fallback.
+- The container side comes from the container init, the `.State.Pid` of `podman inspect`. The helper enters the mount namespace of that process, on its own thread.
+- It enters only the mount namespace. It does not join the user namespace of the container. So it keeps the rights of podman's rootless namespace, where root is the developer on the host. Dirs it creates belong to the developer, and the container user can write them.
+- It does not join the PID namespace of the container. Processes in the container cannot see or signal it.
+
+How a dir is attached:
+
+1. The helper clones the host dir as a detached recursive mount, with `open_tree`. This runs in podman's rootless namespace.
+2. It enters the mount namespace of the container and checks it, see [Record at start](#record-at-start).
+3. It reads the mount id of the clone. The clone keeps this id when it is attached. It reads the id before the attach, so a failed read leaves nothing attached.
+4. It walks the path in the container without following symlinks and creates missing dirs on the way. The walk ends with an fd of the target dir.
+5. It attaches the clone onto that fd with `move_mount`. The path is not resolved again. It reports the mount id to the session.
+
+How a dir is removed:
+
+1. The helper enters the mount namespace of the container and checks it.
+2. It asks the kernel for the current mount point of the mount id the session recorded for the dir, with `statmount`. The agent can rename a parent dir of the mount point, so the path of the add may no longer lead there.
+3. It walks that path the same way, without creating anything. The walk ends with an fd of the dir.
+4. The fd must be the root of a mount (`STATX_ATTR_MOUNT_ROOT`) and have the recorded mount id. Otherwise the helper stops and changes nothing.
+5. It detaches the mount through that same fd, lazily (`MNT_DETACH`). The path is not resolved again.
+
+If the kernel no longer knows the mount id, the mount is gone already. The dir counts as removed, see [control.md](control.md#remove-dir).
+
+Dirs from `--add-dir` are removed the same way.
+
+#### Where the helper runs
+
+Linux: on the host, as the developer. The helper is the stillsuit binary itself. The session opens its own executable and passes it to `podman unshare` as fd 3, with `STILLSUIT_DIR_HELPER=1` in the env. The helper runs as `/proc/self/fd/3`. The env var switches the binary into helper mode. It is not a command word, so the CLI does not change. The helper is always the binary the session was started from, also after an upgrade of stillsuit on disk.
+
+macOS: in the podman machine, as its user.
+
+- The macOS binary embeds a Linux build of the helper for amd64 and for arm64. The release builds both before the macOS binary. The session picks the one for the arch of the machine, from `uname -m` in the machine. Another arch than x86_64 or aarch64 fails with exit code 1.
+- The session copies the helper into the machine with `podman machine ssh` and runs it there under `podman unshare`, also with `podman machine ssh`.
+- The copy lives in a dir of the machine user that no share of the machine covers. The dir and the file are mode 0700. The file name holds the SHA-256 of the helper.
+- The session checks this in each ssh call, with the shares from the machine config. When a share is the dir or a parent of it, the change fails with exit code 1 and the copy is neither written nor run.
+- The agent has no access to the machine. The container sees only its own mounts, and these come from host dirs through the shares. No mount reaches the copy. Only processes on the host can change it, through `podman machine ssh`.
+- Before each run the session checks, in the same ssh call, that the copy exists and has the expected SHA-256. The script opens the copy once and hashes and runs that same open file. A missing copy or one with another hash, for example from another stillsuit version or a broken write, is written again. The new file is written to a temp name and then renamed. If the check still fails, the change fails with exit code 1 and the copy is not run.
+- Copies of other stillsuit versions stay in the machine. Each has its own name, so sessions of different versions do not get in each other's way.
+- A macOS build without the embedded helper, for example a plain `go build`, still builds. There `add dir` and `remove dir` fail with exit code 1 and say that the helper is not built in.
+- Only dirs under a share of the machine work, at the same path. The home dir is shared by default. A new share needs a restart of the machine. The session reads the shares from the machine config, see [control.md](control.md#add-dir).
+
+#### Record at start
+
+After the container starts, the session runs the helper once, on rootless podman only, see [session.md](session.md#start). The session keeps the result in memory. `session.json` does not change.
+
+- The session records the pid of the container init and the id of its mount namespace.
+- Every later run gets both. After it entered the namespace, the helper compares its own mount namespace with the recorded id. On a mismatch it stops before any change and the add or remove fails with exit code 1. So a pid that the kernel gave to another process cannot point the helper at another namespace.
+- In the same run the helper reads the mount id of each dir that got a mount of its own at start: the project dir when no added dir contains it, and each dir from `--add-dir` with a mount of its own. It uses the same walk, without creating anything. The fd at the end of the walk must be the root of a mount (`STATX_ATTR_MOUNT_ROOT`). Otherwise the agent could point the record at another mount, and no id is recorded for that dir.
+- A failure does not end the start. The session writes it to the session log. It prints nothing, because claude already has the terminal.
+- While the record still runs, `add dir` and `remove dir` fail with exit code 1 and say that the session is starting.
+- After a failed record there is no namespace id, and every `add dir` and `remove dir` of the session fails with exit code 1. The message says to start a new session to change dirs. Four cases give another message:
+  - the kernel lacks a call: the message names that call, see the kernel note below
+  - the read of the machine shares failed: the message is the error of the read, with the reason `machine-config`
+  - the helper is not built in: the message says so, with the reason `no-helper`
+  - a share covers the dir of the helper copy: the message says so, with the reason `helper-shared`
+- A copy error or a copy timeout at the record ends dir changes for the session. Start a new session. The copy stays in the machine, so this is rare.
+- A start dir with no mount id cannot be removed. `remove dir` refuses it with exit code 1, see [control.md](control.md#remove-dir).
+- On macOS the record also reads the machine shares once, after the rootless check. A failed read fails the record. Every later `add dir` and `remove dir` then fails with exit code 1 and the reason `machine-config`. The message is the error of the read, and it names the config file when that is the problem.
+- A record that the end of the container cuts off logs a cancelled line.
+- Without a helper runner the record is skipped and the session log says so. Dir changes then fail, see above.
+- With rootful podman the step does not run. Dir changes fail there anyway.
+
+#### Rules
+
+- Rootless podman only. stillsuit asks `podman info` for the mode. With rootful podman the dir commands fail, see [control.md](control.md#directories).
+- The container keeps `--cap-drop=ALL` and `--security-opt=no-new-privileges`. The helper is not a process of the container. Only the session starts it, never a process in the container.
+- The path in the container is the resolved host path, as at start. Missing dirs on the way are created in the container, with mode 0755.
+- The path in the container is walked without following symlinks, also not `/proc` magic links. A symlink on the way fails the add with exit code 1. The agent controls the file system of the container and could otherwise point the mount, or a detach, at another place.
+- The mount is recursive and read-write, like the `-v` mount of an added dir at start. Files written in the container belong to the developer on the host.
+- Processes that already run see the new dir at once, also claude.
+- The session keeps the mount id of every dir mount it made or recorded at start. A detach finds the mount by that id and checks the id on the fd of the walk. It never detaches a mount by path alone. The ids are the unique mount ids of the kernel, which it never gives out twice until a reboot.
+- A mount point is never deleted, also not an empty one that stillsuit created. In the container it can be a real host dir under another mount. Empty mount points stay behind. This is harmless.
+- A mount on top of an existing path in the container hides what was there, for example files the agent wrote at that path in the `HOME` volume. The detach brings them back.
+- An added dir lies on top of the mounts below its path, also the project dir. The inner mounts stay and come back intact when the outer one is detached.
+- All mounts end with the container. The stop step needs no extra work.
+
+The calls need Linux 6.8 or later, on macOS in the podman machine. Linux 6.8 brought the unique mount ids. Without the calls the add or remove fails with exit code 1 and names the missing call. It does not say to start a new session. There is no fallback.
+
+Accepted risks:
+
+- A process that holds a file open in a removed dir keeps that handle. It can still read and write the file. The same holds for a working dir.
+- Swap before mount: the dir is checked on the host before the clone. A process on the host can swap it for a symlink to a refused dir in between, as at start, see [overview.md](overview.md#accepted-risks).
+- A helper that runs out of time is killed, see [control.md](control.md#control-channel). It can have attached dirs just before. The session counts the add as failed and does not know the mounts. Such a dir stays visible in the container until the container ends, and `remove dir` cannot detach it.
+- Two start dirs with the same last name, for example `/w/a/src` and `/w/b/src`, can have their parents swapped by the agent with two renames before the record step. Their mount ids are then recorded the wrong way round, and a later remove detaches the other granted dir. This only takes access away, never adds any.
+- On macOS any process of the developer on the host can replace the helper copy in the machine, through `podman machine ssh`. The session checks the hash before each run, but not against a change in between. Such a process can do more harm directly, as with the control channel.
 
 ### Why the Claude dir looks like this
 

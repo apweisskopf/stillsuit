@@ -97,12 +97,13 @@ func TestParseCommand(t *testing.T) {
 		{name: "last with add ssh", args: []string{"add", "ssh", "--last"}, code: 2, msg: "--last belongs to add github and add gitlab"},
 		{name: "remove gitlab", args: []string{"remove", "gitlab", "a/b", "c/*"}, want: Command{Name: "remove", Kind: "gitlab", Values: []string{"a/b", "c/*"}}},
 		{name: "add gitlab dash", args: []string{"add", "gitlab", "--", "a/b"}, code: 2, msg: "does not take --"},
-		{name: "reserved kind dir", args: []string{"remove", "dir", "x"}, code: 2, msg: "dir is not available yet"},
+		{name: "remove dir", args: []string{"remove", "dir", "x", "y"}, want: Command{Name: "remove", Kind: "dir", Values: []string{"x", "y"}}},
 		{name: "list gitlab", args: []string{"list", "gitlab"}, want: Command{Name: "list", Kind: "gitlab"}},
 		{name: "list dir", args: []string{"list", "-s", "3", "dir"}, want: Command{Name: "list", Session: "3", Kind: "dir"}},
 		{name: "list unknown kind", args: []string{"list", "foo"}, code: 2, msg: "use aws, github, gitlab, ssh, dir"},
-		{name: "add unknown kind", args: []string{"add", "foo"}, code: 2, msg: "use aws, github, gitlab, ssh"},
-		{name: "reserved kind add dir", args: []string{"add", "dir", "x"}, code: 2, msg: "dir is not available yet"},
+		{name: "add unknown kind", args: []string{"add", "foo"}, code: 2, msg: "use aws, github, gitlab, ssh, dir"},
+		{name: "add dir", args: []string{"add", "dir", "x"}, want: Command{Name: "add", Kind: "dir", Values: []string{"x"}}},
+		{name: "last with add dir", args: []string{"add", "dir", "--last"}, code: 2, msg: "--last belongs to add github and add gitlab"},
 		{name: "exec kind", args: []string{"exec", "dir"}, code: 2, msg: "exec takes no arguments before --"},
 		{name: "ps kind", args: []string{"ps", "gitlab"}, code: 2, msg: "ps takes no arguments"},
 		{name: "unknown kind", args: []string{"add", "foo"}, code: 2, msg: `unknown kind "foo"`},
@@ -117,7 +118,7 @@ func TestParseCommand(t *testing.T) {
 		{name: "exec help", args: []string{"exec", "-h"}, want: Command{Name: "exec", Help: true}},
 		{name: "long help", args: []string{"add", "--help"}, want: Command{Name: "add", Help: true}},
 		{name: "help before bad flag", args: []string{"add", "-h", "--bogus"}, want: Command{Name: "add", Help: true}},
-		{name: "help before reserved kind", args: []string{"add", "dir", "-h"}, want: Command{Name: "add", Help: true}},
+		{name: "help after dir", args: []string{"add", "dir", "-h"}, want: Command{Name: "add", Help: true}},
 		{name: "bad flag before help", args: []string{"add", "--bogus", "-h"}, code: 2, msg: "unknown flag --bogus"},
 		{name: "help after dash", args: []string{"exec", "--", "-h"}, want: Command{Name: "exec", Exec: []string{"-h"}}},
 		{name: "init", args: []string{"init"}, code: 2, msg: "init is not available yet"},
@@ -156,10 +157,10 @@ func TestParseCommandErrorHasUsage(t *testing.T) {
 			t.Errorf("%s: %+v", name, err)
 		}
 	}
-	// A reserved kind and init print a message only.
-	_, err := parseCommand([]string{"add", "dir"})
+	// init prints a message only.
+	_, err := parseCommand([]string{"init"})
 	if ce := err.(*cmdError); ce.usage != "" {
-		t.Errorf("usage for a reserved kind: %q", ce.usage)
+		t.Errorf("usage for init: %q", ce.usage)
 	}
 }
 

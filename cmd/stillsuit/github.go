@@ -55,7 +55,7 @@ func (githubCmd) AddArgs(e *kindEnv, values []string, last bool) (any, error) {
 	return ghproxy.AddArgs{Match: match, Permissions: perm, Last: last}, nil
 }
 
-func (githubCmd) RemoveArgs(values []string) (any, error) {
+func (githubCmd) RemoveArgs(_ *kindEnv, values []string) (any, error) {
 	for _, v := range values {
 		if err := config.CheckGitHubMatch(v); err != nil {
 			return nil, usagef("%v", err)
