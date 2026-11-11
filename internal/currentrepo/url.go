@@ -195,11 +195,10 @@ func HintHosts(remotes []Remote) []string {
 	var hosts []string
 	for _, r := range remotes {
 		for _, u := range r.URLs {
-			host, _, _, err := splitURL(u)
-			if err != nil || host == "" || strings.EqualFold(host, githubHost) {
+			host, ok := hintHost(u)
+			if !ok {
 				continue
 			}
-			host = strings.ToLower(host)
 			if !seen[host] {
 				seen[host] = true
 				hosts = append(hosts, host)
@@ -208,4 +207,13 @@ func HintHosts(remotes []Remote) []string {
 	}
 	sort.Strings(hosts)
 	return hosts
+}
+
+// hintHost returns the host of a URL that HintHosts counts, in lowercase.
+func hintHost(u string) (string, bool) {
+	host, _, _, err := splitURL(u)
+	if err != nil || host == "" || strings.EqualFold(host, githubHost) {
+		return "", false
+	}
+	return strings.ToLower(host), true
 }

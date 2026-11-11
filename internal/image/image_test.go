@@ -77,6 +77,22 @@ func TestTagDependsOnFiles(t *testing.T) {
 	}
 }
 
+// Some tools ignore the system store, so the image must point them at the
+// system bundle that holds both CAs.
+func TestContainerfileSetsCABundleVars(t *testing.T) {
+	data, err := files.ReadFile("files/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	for _, name := range []string{"AWS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"} {
+		want := "ENV " + name + "=/etc/ssl/certs/ca-certificates.crt"
+		if !slices.Contains(lines, want) {
+			t.Errorf("Containerfile has no %q", want)
+		}
+	}
+}
+
 // The Containerfile COPY sources must exist in the embedded files, or the
 // build fails.
 func TestContainerfileCopySources(t *testing.T) {

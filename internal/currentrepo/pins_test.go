@@ -38,14 +38,14 @@ func testPins(t *testing.T) (Pins, *bytes.Buffer) {
 func fakeRead(t *testing.T, repo Repo, err error) {
 	t.Helper()
 	old := pinsReadRepo
-	pinsReadRepo = func(context.Context, string) (Repo, error) { return repo, err }
+	pinsReadRepo = func(context.Context, string, *config.GitLab, bool) (Repo, error) { return repo, err }
 	t.Cleanup(func() { pinsReadRepo = old })
 }
 
 func noRead(t *testing.T) {
 	t.Helper()
 	old := pinsReadRepo
-	pinsReadRepo = func(context.Context, string) (Repo, error) {
+	pinsReadRepo = func(context.Context, string, *config.GitLab, bool) (Repo, error) {
 		t.Error("git ran")
 		return Repo{}, nil
 	}
@@ -940,5 +940,29 @@ func TestPinsTilde(t *testing.T) {
 	}
 	if got := (Pins{}).tilde("/a"); got != "/a" {
 		t.Errorf("no home: %q", got)
+	}
+}
+
+// The container view of the SSH check runs only when a level can grant.
+// The hint-only read skips it.
+func TestPinsContainerViewOnlyWithLevel(t *testing.T) {
+	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
+	hintOnly := config.Config{CurrentRepo: config.CurrentRepo{GitHub: no}}
+	for _, c := range []struct {
+		cfg  config.Config
+		want bool
+	}{{hintOnly, false}, {defaultCfg(), true}} {
+		p, _ := testPins(t)
+		var got []bool
+		old := pinsReadRepo
+		pinsReadRepo = func(_ context.Context, _ string, _ *config.GitLab, view bool) (Repo, error) {
+			got = append(got, view)
+			return topLevel(), nil
+		}
+		check(t, p, c.cfg)
+		pinsReadRepo = old
+		if len(got) != 1 || got[0] != c.want {
+			t.Errorf("AnyLevel %v: container view %v, want [%v]", AnyLevel(c.cfg), got, c.want)
+		}
 	}
 }

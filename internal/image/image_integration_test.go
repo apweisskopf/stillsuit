@@ -294,6 +294,13 @@ func TestProxyCATrust(t *testing.T) {
 	if o, err := run("curl", "-fsS", "https://"+host+":"+port+"/"); err != nil || o != "hello" {
 		t.Errorf("curl: %v %q", err, o)
 	}
+	// Tools that ignore the system store read the system bundle through
+	// these vars.
+	for _, name := range []string{"AWS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"} {
+		if o, err := run("printenv", name); err != nil || strings.TrimSpace(o) != "/etc/ssl/certs/ca-certificates.crt" {
+			t.Errorf("%s: %v %q", name, err, o)
+		}
+	}
 	// Both CAs are in the system store.
 	bundle, err := run("cat", "/etc/ssl/certs/ca-certificates.crt")
 	if err != nil {

@@ -7,7 +7,7 @@ stillsuit COMMAND ...
 
 stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts more dirs next to it, see [Added dirs](#added-dirs).
 
-The second form changes a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps` and `init`, as the first argument. `--` as the first argument always starts a session. See [control.md](control.md#commands).
+The second form changes a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps` and `init`, as the first argument. `--` as the first argument always starts a session. Any other bare word as the first argument is refused, see the rules below. See [control.md](control.md#commands).
 
 ## Flags
 
@@ -23,7 +23,9 @@ The second form changes a running session. COMMAND is one of the reserved words 
 
 Rules:
 
-- A reserved word as the first argument is a command, see [control.md](control.md#commands). Everywhere else it is a claude argument.
+- A reserved word as the first argument is a command, see [control.md](control.md#commands). A reserved word anywhere else is a bare word like any other, see the next rule.
+- The first argument that is not a stillsuit flag or the value of one must start with `-`. A bare word there, for example `stillsuit help` or `stillsuit --rebuild help`, is refused with exit code 2. The message names the word and says to put `--` in front to send it to claude. This catches a mistyped command that would start claude with it as the prompt. A bare word that is a reserved word is refused too unless it is the very first argument, where it is a command. An empty first argument, `stillsuit ""`, is refused as `unknown command ""`.
+- Only that one argument is checked. A claude flag and everything after it goes to claude, so `stillsuit -p "fix it"` and `stillsuit --resume ID` work. To start with a prompt, put it after `--`, for example `stillsuit -- "fix it"`.
 - Every other argument goes to `claude` unchanged and in order.
 - If the host Claude `settings.json` sets `model`, stillsuit puts `--model <model>` in front of the claude args. A `--model X` or `--model=X` before a bare `--` wins, then stillsuit adds nothing. If `env.ANTHROPIC_MODEL` in that file is a non-empty string, stillsuit adds nothing either. See [container.md](container.md#model).
 - stillsuit flags are found anywhere before a bare `--`. After `--`, nothing is parsed.
@@ -32,7 +34,7 @@ Rules:
 - An empty `--aws-profile` value, or one that starts with `-`, is an error. A duplicate counts once.
 - An empty `--ssh-host` value, one that starts with `-`, or one that breaks the [SSH host rules](#ssh-hosts), is an error. A duplicate counts once.
 - An empty `--add-dir` value, or one that starts with `-`, is an error. Write `./-dir` for a dir whose name starts with `-`.
-- `--add-dir` takes one value, unlike claude's own `--add-dir`. In `--add-dir a b`, `b` goes to claude as a normal argument. Repeat the flag for more dirs.
+- `--add-dir` takes one value, unlike claude's own `--add-dir`. In `--add-dir a b`, `b` is a claude argument. If it is the first argument that is not a stillsuit flag or value, it is refused like any bare word. The message then also says that `--add-dir` takes one value and to repeat the flag.
 - `--add-dir` after a bare `--` goes to claude unchanged. stillsuit mounts nothing for it.
 - `--bare` before `--` is refused. It ignores `CLAUDE_CODE_OAUTH_TOKEN`, so claude would start without a login.
 - `--version` is left to claude.

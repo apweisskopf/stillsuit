@@ -436,7 +436,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 
 	// The first start in the dir writes its pin. The second of two first
 	// starts compares here and can fail.
-	defaults := buildDefaults(repo.remotes, o)
+	defaults := buildDefaults(repo.remotes, repo.sshCheckErr, o)
 	if repo.gitErr != nil {
 		w := fmt.Sprintf("current repo: %v, no default grant", repo.gitErr)
 		fmt.Fprintf(o.Stderr, "stillsuit: warning: %s\n", w)
@@ -458,6 +458,10 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	for _, l := range defaults.lines {
 		fmt.Fprintf(o.Stderr, "stillsuit: %s\n", l)
 		fmt.Fprintln(log, l)
+	}
+	for _, w := range defaults.warnings {
+		fmt.Fprintf(o.Stderr, "stillsuit: warning: %s\n", w)
+		fmt.Fprintf(log, "warning: %s\n", w)
 	}
 
 	// Containers first, while the lock of the session dir is still there as

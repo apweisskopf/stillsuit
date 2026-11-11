@@ -50,22 +50,19 @@ func Setup(s *session.Session, g config.GitLab) (session.Contribution, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return session.Contribution{}, err
 	}
-	base := "https://" + host
+	base := session.GitLabBase(host, g.Root)
 	env := map[string]string{session.EnvGitLabHost: host}
 	if g.Root != "" {
-		base += "/" + g.Root
 		env[session.EnvGitLabRoot] = g.Root
 	}
 	return session.Contribution{
 		Mounts: []session.Mount{{Host: dir, Container: ContainerDir, ReadOnly: true}},
 		Env:    env,
-		GitConfig: []session.GitConfigEntry{
+		GitConfig: append([]session.GitConfigEntry{
 			{Key: "credential." + base + ".helper", Value: ""},
 			{Key: "credential." + base + ".helper", Value: credentialHelper},
 			{Key: "http." + base + "/.followRedirects", Value: "false"},
-			{Key: "url." + base + "/.insteadOf", Value: "git@" + host + ":"},
-			{Key: "url." + base + "/.insteadOf", Value: "ssh://git@" + host + "/"},
-		},
+		}, session.GitLabRewrites(base, host)...),
 	}, nil
 }
 

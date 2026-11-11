@@ -116,9 +116,10 @@ func (p Pins) Check(ctx context.Context, dir string, cfg config.Config) (*Start,
 	s := &Start{pins: p, key: dir, cfg: cfg}
 	if !AnyLevel(cfg) {
 		// No default grant, so no pins and no warning. The remotes are read
-		// for the hint only. An error gives no hint.
+		// for the hint only, so without the container view of the SSH
+		// check. An error gives no hint.
 		if HintLevel(cfg) {
-			if repo, err := pinsReadRepo(ctx, dir); err == nil {
+			if repo, err := pinsReadRepo(ctx, dir, cfg.GitLab, false); err == nil {
 				s.Repo = repo
 			}
 		}
@@ -133,7 +134,7 @@ func (p Pins) Check(ctx context.Context, dir string, cfg config.Config) (*Start,
 		return nil, fmt.Errorf("pins: the dir %s is not valid UTF-8, so it cannot be pinned. Rename it or start from another dir", escapeBytes(dir))
 	}
 	s.Read = true
-	repo, err := pinsReadRepo(ctx, dir)
+	repo, err := pinsReadRepo(ctx, dir, cfg.GitLab, true)
 	var ge *GitError
 	if errors.Is(err, ErrGitMissing) || errors.As(err, &ge) {
 		s.GitErr = err

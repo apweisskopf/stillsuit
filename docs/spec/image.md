@@ -23,6 +23,7 @@ stillsuit builds its image locally from an embedded Containerfile. The first run
 - The SSH relay and its start script, see [The SSH relay](#the-ssh-relay).
 - `DISABLE_AUTOUPDATER=1`. Claude Code never updates itself. Use `stillsuit --rebuild`.
 - `LANG=C.UTF-8` and `EDITOR=vi`.
+- `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, all set to `/etc/ssl/certs/ca-certificates.crt`, see [CAs](#cas).
 
 Not in the image:
 
@@ -126,7 +127,16 @@ The container trusts two CAs:
 
 `proxy_ca_file` must hold at least one PEM certificate, otherwise stillsuit stops before the build with an error that names the file.
 
-Claude Code, gh, glab, git, curl and the AWS CLI must all trust both CAs. glab reads the system store. Claude Code and the AWS CLI are believed to read the system store, so `NODE_EXTRA_CA_CERTS` and `AWS_CA_BUNDLE` are not set. This is not yet verified behind a real inspecting proxy, see [../testing.md](../testing.md).
+Claude Code, gh, glab, git, curl and the AWS CLI must all trust both CAs. So must the tools the agent installs, such as Node, Python, pip and uv. gh, glab, git, curl and mise read the system store.
+
+Other tools ship their own roots and ignore the system store. The image points them at `/etc/ssl/certs/ca-certificates.crt`, the system bundle. It holds the Debian roots and both CAs. The vars are set always, also without `proxy_ca_file`.
+
+- `AWS_CA_BUNDLE`: the AWS CLI v2. It ships its own CA bundle.
+- `NODE_EXTRA_CA_CERTS`: Node and Claude Code. Both add the file to their built-in roots. Claude Code also reads the system store by default.
+- `SSL_CERT_FILE`: OpenSSL based tools, Python `ssl` and uv. uv uses its bundled roots by default, and `SSL_CERT_FILE` replaces them. mise also honors it, and it replaces the system store with the same bundle.
+- `REQUESTS_CA_BUNDLE`: Python requests and pip.
+
+This is not yet verified behind a real inspecting proxy, see [../testing.md](../testing.md).
 
 ### The stillsuit CA
 

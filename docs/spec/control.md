@@ -55,8 +55,8 @@ stillsuit remove dir [PATH...]
 Reserved command words: `add`, `list`, `remove`, `exec`, `ps` and `init`.
 
 - A reserved word counts only as the very first argument. `stillsuit ps` is a command. `stillsuit -p ps` sends `-p ps` to claude.
-- Any other first argument starts a session, see [cli.md](cli.md). Startup flags such as `--config` come after `stillsuit` and before the claude args, never in front of a command word.
-- `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `-- ps`. This is the way to send a reserved word to claude as a prompt.
+- Any other first argument that starts with `-` starts a session, see [cli.md](cli.md). A bare word that is not a reserved word is refused with exit code 2. Startup flags such as `--config` come after `stillsuit` and before the claude args, never in front of a command word.
+- `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `-- ps`. This is the way to send a reserved word or any other prompt to claude as a first argument.
 - `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
 
 Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2.

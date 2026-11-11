@@ -69,6 +69,7 @@ stillsuit --rebuild-all                # rebuild every layer, also the Debian pa
 ```
 
 - The words `add`, `list`, `remove`, `exec`, `ps` and `init` as the first argument are commands, see the next section. To send one to claude as a prompt, start with `--`, for example `stillsuit -- ps`.
+- Any other bare word as the first argument, for example `stillsuit help`, is refused with exit code 2. This catches a mistyped command. To start with a prompt, write `stillsuit -- "fix it"` or `stillsuit -p "fix it"`.
 - Every other argument goes to `claude` unchanged.
 - A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
 - `--bare` is refused. It ignores the Claude token.
