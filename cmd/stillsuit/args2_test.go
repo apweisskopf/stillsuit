@@ -257,3 +257,65 @@ func TestUsageHasSSHHost(t *testing.T) {
 		t.Error("usage misses --ssh-host")
 	}
 }
+
+func TestParseArgsBareFirstWord(t *testing.T) {
+	for _, args := range [][]string{
+		{"help"},
+		{"--rebuild", "help"},
+		{"--add-dir", "../a", "--config=c.json", "fix it"},
+		{"--add-dir", "a", "b"},
+		{"--rebuild", "ps"},
+	} {
+		_, err := parseArgs(args)
+		if err == nil {
+			t.Errorf("%q accepted", args)
+			continue
+		}
+		if !strings.Contains(err.Error(), args[len(args)-1]) {
+			t.Errorf("%q: message does not name the word: %v", args, err)
+		}
+	}
+	if code := run([]string{"help"}); code != 2 {
+		t.Errorf("run help: code %d, want 2", code)
+	}
+}
+
+func TestParseArgsBareWordAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		in, want []string
+	}{
+		{[]string{"-p", "fix it"}, []string{"-p", "fix it"}},
+		{[]string{"--resume", "ID"}, []string{"--resume", "ID"}},
+		{[]string{"--rebuild", "-p", "fix it"}, []string{"-p", "fix it"}},
+		{[]string{"--", "fix it"}, []string{"--", "fix it"}},
+		{[]string{"--rebuild", "--", "help"}, []string{"--", "help"}},
+		{[]string{"-p", "--", "help"}, []string{"-p", "--", "help"}},
+	} {
+		a, err := parseArgs(tc.in)
+		if err != nil || !reflect.DeepEqual(a.ClaudeArgs, tc.want) {
+			t.Errorf("%q: got %v, %v", tc.in, a.ClaudeArgs, err)
+		}
+	}
+}
+
+func TestParseArgsAddDirExtraValueHint(t *testing.T) {
+	for _, in := range [][]string{
+		{"--add-dir", "a", "b"},
+		{"--add-dir=a", "b"},
+	} {
+		_, err := parseArgs(in)
+		if err == nil || !strings.Contains(err.Error(), `unknown command "b"`) || !strings.Contains(err.Error(), "repeat the flag") {
+			t.Errorf("%q: got %v", in, err)
+		}
+	}
+	for _, in := range [][]string{
+		{"--rebuild", "b"},
+		{"b"},
+		{""},
+	} {
+		_, err := parseArgs(in)
+		if err == nil || strings.Contains(err.Error(), "repeat the flag") {
+			t.Errorf("%q: no hint expected, got %v", in, err)
+		}
+	}
+}

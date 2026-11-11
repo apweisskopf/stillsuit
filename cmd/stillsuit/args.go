@@ -29,9 +29,13 @@ type Args struct {
 // parseArgs takes the stillsuit flags out of args. Everything else is kept
 // for claude. After a bare "--", nothing is parsed. Mixed order is allowed,
 // so a claude flag value that looks like a stillsuit flag needs "--" in
-// front of it.
+// front of it. The first argument that is not a stillsuit flag or its value
+// must start with "-". A bare word there is refused, it is most likely a
+// mistyped command.
 func parseArgs(args []string) (Args, error) {
 	var a Args
+	// addDirAt is the index of the last --add-dir value, or -1.
+	addDirAt := -1
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -58,12 +62,14 @@ func parseArgs(args []string) (Args, error) {
 				return a, err
 			}
 			a.AddDirs = append(a.AddDirs, args[i])
+			addDirAt = i
 		case strings.HasPrefix(arg, "--add-dir="):
 			v := strings.TrimPrefix(arg, "--add-dir=")
 			if err := checkAddDir(v); err != nil {
 				return a, err
 			}
 			a.AddDirs = append(a.AddDirs, v)
+			addDirAt = i
 		case arg == "--aws-profile":
 			if i+1 >= len(args) {
 				return a, errors.New("--aws-profile needs a value")
@@ -104,6 +110,12 @@ func parseArgs(args []string) (Args, error) {
 			}
 			a.AWSProfiles = append(a.AWSProfiles, v)
 		default:
+			if len(a.ClaudeArgs) == 0 && !strings.HasPrefix(arg, "-") {
+				if addDirAt >= 0 && i == addDirAt+1 {
+					return a, fmt.Errorf("unknown command %q. stillsuit --add-dir takes one value, repeat the flag for more dirs. To send it to claude, put -- in front of it", arg)
+				}
+				return a, fmt.Errorf("unknown command %q. To send it to claude, put -- in front of it. Run stillsuit -h for the commands", arg)
+			}
 			a.ClaudeArgs = append(a.ClaudeArgs, arg)
 		}
 	}
@@ -207,8 +219,8 @@ Run stillsuit COMMAND -h for the usage of one.
   remove  Take something away from a session.
   exec    Run a shell or a command in the container of a session.
   init    Not available yet.
-A reserved word that is not the first argument goes to claude. Put "--" in
-front to send one first, for example: stillsuit -- ps
+A bare word as the first argument that is not a command is refused. Put "--"
+in front to send a prompt to claude, for example: stillsuit -- "fix it"
 
 Stillsuit flags:
   --add-dir PATH      Mount this dir too and give it to claude. Takes one
