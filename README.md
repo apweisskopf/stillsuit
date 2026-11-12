@@ -237,6 +237,7 @@ Details: [docs/spec/ssh.md](docs/spec/ssh.md).
 
 - The image holds Claude Code, gh, glab, git, AWS CLI, python3, build tools and mise.
 - With a mise config in the project dir, stillsuit installs its tools before claude starts, without any session secret. They are kept in a mise volume per project dir, so the next start finds them in place. After an image rebuild the next start installs them again. The session can add tools, but they are lost at exit.
+- That install needs a complete `mise.lock` in the project for the container platform. Run `mise lock` on the host and commit the file. Without it the start ends with exit 123.
 - Claude Code never updates itself. Run `stillsuit --rebuild-image`. It also refreshes gh, glab and mise. On Linux, the first start after a rebuild is slow.
 - The `model` from your Claude `settings.json` is kept. Auto memory is off.
 - Transcripts of the project are shared with the host, so `--resume` works both ways. The agent can read earlier host sessions of the project.

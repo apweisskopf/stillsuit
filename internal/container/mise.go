@@ -6,7 +6,8 @@ import (
 )
 
 // ExitMise is the exit code of SSHStartScript when `mise install` fails.
-// A mise exit code above 128 passes through instead.
+// A mise exit code above 128 passes through instead. RunInstall maps a
+// failed install step to it too.
 const ExitMise = 123
 
 // MiseConfigFiles are the mise config files that make SSHStartScript run

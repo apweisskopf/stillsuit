@@ -135,16 +135,19 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 		}
 		args = append(args, "-v", v)
 	}
-
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
+	if spec.MiseVolume != "" {
+		if seen[MiseDir] {
+			return Built{}, fmt.Errorf("container: two mounts at %s", MiseDir)
+		}
+		if err := checkVolumeName(spec.MiseVolume); err != nil {
+			return Built{}, err
+		}
+		// The overlay keeps the volume as it is. If podman rejects :O, the
+		// start fails. A rw mount would let the session write the volume.
+		args = append(args, "-v", spec.MiseVolume+":"+MiseDir+":O")
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		args = append(args, "--env", k)
-	}
 
+	args = append(args, envArgs(env)...)
 	args = append(args, spec.Image)
 	if spec.SSH != "" {
 		args = append(args, SSHStartScript, string(spec.SSH))
@@ -253,32 +256,10 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 		return nil, fmt.Errorf("container: bad SSH mode %q", spec.SSH)
 	}
 
-	host := map[string]string{}
-	for _, kv := range hostEnv {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			host[k] = v
-		}
-	}
+	host := hostMap(hostEnv)
 
 	// Host HTTP proxy.
-	anyProxy := false
-	for _, k := range proxyVars {
-		if v := host[k]; v != "" {
-			env[k] = proxyenv.RewriteProxyURL(v)
-			anyProxy = true
-		}
-	}
-	if anyProxy {
-		// Curl and git read the lowercase name first, Go tools the
-		// uppercase one. Both get the same value.
-		noProxy := host["NO_PROXY"]
-		if noProxy == "" {
-			noProxy = host["no_proxy"]
-		}
-		for _, k := range noProxyVars {
-			env[k] = fixNoProxy(noProxy)
-		}
-	}
+	addProxyEnv(env, host)
 
 	// The terminal name. Claude Code enables extended keys, such as
 	// shift-enter, only for a known name. Under tmux it gets none in the
@@ -334,6 +315,54 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 	}
 	env["GIT_CONFIG_COUNT"] = strconv.Itoa(n)
 	return env, nil
+}
+
+// envArgs returns a `--env KEY` arg for each key of env, sorted.
+func envArgs(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var args []string
+	for _, k := range keys {
+		args = append(args, "--env", k)
+	}
+	return args
+}
+
+// hostMap turns hostEnv in os.Environ form into a map.
+func hostMap(hostEnv []string) map[string]string {
+	host := map[string]string{}
+	for _, kv := range hostEnv {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			host[k] = v
+		}
+	}
+	return host
+}
+
+// addProxyEnv sets the upstream proxy vars of host in env. The session and
+// the mise install step use the same rules.
+func addProxyEnv(env, host map[string]string) {
+	anyProxy := false
+	for _, k := range proxyVars {
+		if v := host[k]; v != "" {
+			env[k] = proxyenv.RewriteProxyURL(v)
+			anyProxy = true
+		}
+	}
+	if anyProxy {
+		// Curl and git read the lowercase name first, Go tools the
+		// uppercase one. Both get the same value.
+		noProxy := host["NO_PROXY"]
+		if noProxy == "" {
+			noProxy = host["no_proxy"]
+		}
+		for _, k := range noProxyVars {
+			env[k] = fixNoProxy(noProxy)
+		}
+	}
 }
 
 // fixNoProxy removes the GitHub entries, so git does not skip the GitHub

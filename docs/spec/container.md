@@ -145,13 +145,21 @@ Mounts:
 
 Nothing else is mounted. No added dirs, no `~/.claude`, no session dir files, no AWS, GitLab or SSH files.
 
-The project dir stays ro. With the mise lockfile setting on, `mise install` may want to write `mise.lock` there. It then fails and the start ends with exit 123. This is a known limit.
+The project dir stays ro. So the install step runs mise in locked mode, `MISE_LOCKED=1`:
+
+- mise installs the versions and URLs from `mise.lock` and never writes the lockfile. By default mise writes it after every install, which fails in the ro dir.
+- A project with a mise config needs a complete `mise.lock` that covers the container platform, `linux-x64` or `linux-arm64`. mise reads `mise.lock` next to the config, also next to `.mise.toml`. `mise lock` on the host writes it, by default for a set of common platforms that includes both Linux ones.
+- Without a lockfile, or with a tool or the platform missing from it, mise fails. The start ends with exit 123 and starts no session, as for any failed install step. A config without tools needs no lockfile.
+- stillsuit has no host check for the lockfile. mise finds the lockfile by its own rules, and only mise can tell if it is complete.
+
+The start install in the session is not locked. There the project dir is rw, and mise may write `mise.lock` as on the host.
 
 Env:
 
 - `HOME`, the host home path
 - `MISE_TRUSTED_CONFIG_PATHS`, the resolved project dir
 - `MISE_CEILING_PATHS`, the parent of the project dir
+- `MISE_LOCKED=1`, see above
 - the upstream proxy variables, by the same rules as the session, see [Upstream proxy env](#upstream-proxy-env)
 - the image env, such as `MISE_DATA_DIR` and `PATH`
 
@@ -191,7 +199,7 @@ Failures:
 
 | Case | Exit | Message |
 | --- | --- | --- |
-| `mise install` in the install step exits with 1 to 128, except 125 to 127 | 123 | says that the mise install step failed, with the mise exit code. No session starts |
+| `mise install` in the install step exits with 1 to 128, except 125 to 127 | 123 | says that the mise install step failed, with the mise exit code. One hint line after the mise output says that the project needs a complete `mise.lock` for the container platform and to run `mise lock` on the host. No session starts |
 | mise in the install step exits above 128 | that code | as above. Such a code means a signal, for example Ctrl-C |
 | `podman run` of the install step exits 125, 126 or 127 | that code | a podman error, see [cli.md](cli.md#exit-codes) |
 | the lock cannot be taken, or the volume cannot be created or removed for the wipe | 1 | names the lock file or the volume, with the podman stderr |
@@ -223,6 +231,8 @@ The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
 - A plain start skips the install step while a container uses the volume, mostly a running session of the same project dir. It starts on the volume as it is, even with a stale stamp. A stopped container left behind keeps the volume in this state until it is removed.
 - `GOMODCACHE` and `GOCACHE` stay in `HOME` and are lost with it. They only matter when a tool that builds from source changes version.
 - The image removal race gets wider, see [image.md](image.md#old-images).
+- A project with a mise config and tools needs a complete `mise.lock` for the container platform. Without one no session starts. The hint names the fix. A lockfile made only for the host platform fails too.
+- The hint follows every failed install step, also when the lockfile is not the cause.
 
 ### Rejected ideas
 
@@ -245,7 +255,10 @@ The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
 | A plain read-only session mount | Every writing mise command fails, also a no-op `mise install`. |
 | Fall back to a rw mount when podman rejects `:O` | The session would write to the volume with secrets present. |
 | The stamp as a file inside the volume | The install step runs agent config with the volume rw and could forge it. |
-| Mount the project dir rw in the install step | Not needed yet. Revisit only if a real project needs a `mise.lock` write. |
+| Mount the project dir rw in the install step | The install step runs agent-written config. It could change project files that the host then uses, without any session. |
+| Mount the project dir with `:O` in the install step | It hides a missing or incomplete `mise.lock`. mise would resolve and download tools that no lockfile pins, without a checksum. |
+| Turn the lockfile off with `MISE_LOCKFILE=0` | mise then neither reads nor writes `mise.lock`. The volume could get other versions than the project pins, without a checksum. |
+| A host check for `mise.lock` before the install step | It would copy the lockfile rules of mise, and it cannot tell a complete lockfile. mise fails anyway, and the hint names the fix. |
 
 ## Mounts
 

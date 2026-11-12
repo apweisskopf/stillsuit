@@ -171,8 +171,28 @@ func fakePodman(t *testing.T, body string) string {
 	return dir
 }
 
+// The full image IDs of the fake podman of idBody.
+const (
+	oldID = "1111111111111111111111111111111111111111111111111111111111111111"
+	newID = "2222222222222222222222222222222222222222222222222222222222222222"
+)
+
+// idBody is the start of a fake podman body for the image ID. A build
+// leaves a mark. `image inspect` prints old before a build and newID
+// after it. With old empty it fails before a build, as for a missing tag.
+func idBody(old string) string {
+	return `d=$(dirname "$0")
+if [ "$1" = build ]; then touch "$d/built"; fi
+if [ "$1" = image ] && [ "$2" = inspect ]; then
+  if [ -e "$d/built" ]; then echo ` + newID + `; exit 0; fi
+  if [ -n "` + old + `" ]; then echo ` + old + `; exit 0; fi
+  echo "image not known" >&2; exit 125
+fi
+`
+}
+
 func TestEnsureExistingImage(t *testing.T) {
-	dir := fakePodman(t, "exit 0")
+	dir := fakePodman(t, idBody(oldID)+"exit 0")
 	tag, err := Ensure(t.Context(), Options{CACertPEM: []byte("ca")})
 	if err != nil {
 		t.Fatal(err)
@@ -188,8 +208,9 @@ func TestEnsureExistingImage(t *testing.T) {
 
 func TestEnsureBuildsOnExit1(t *testing.T) {
 	// $5 is the Containerfile path in `build -t TAG -f PATH ...`.
-	dir := fakePodman(t, `if [ "$1" = image ]; then exit 1; fi
+	dir := fakePodman(t, idBody("")+`if [ "$1" = image ]; then exit 1; fi
 echo building
+echo "build-proxy=$HTTPS_PROXY"
 d=$(dirname "$5")
 test -f "$d/ca.crt" && test -f "$d/proxy-ca.crt" && test -f "$d/gh-wrapper.sh" && test -f "$d/glab-wrapper.sh" && test -f "$d/glab-install.sh" && echo files-ok`)
 	t.Setenv("HTTPS_PROXY", "http://localhost:3128")
@@ -213,13 +234,15 @@ test -f "$d/ca.crt" && test -f "$d/proxy-ca.crt" && test -f "$d/gh-wrapper.sh" &
 	if !strings.Contains(out.String(), "files-ok") {
 		t.Errorf("build dir lacks files:\n%s", out.String())
 	}
-	if p, _ := os.ReadFile(filepath.Join(dir, "proxy")); strings.TrimSpace(string(p)) != "http://host.containers.internal:3128" {
-		t.Errorf("proxy in build env: %q", p)
+	// The image ID read after the build sees the host env, so the proxy
+	// file of fakePodman does not show the build env.
+	if !strings.Contains(out.String(), "build-proxy=http://host.containers.internal:3128\n") {
+		t.Errorf("proxy in build env:\n%s", out.String())
 	}
 }
 
 func TestEnsureRebuildSkipsExists(t *testing.T) {
-	dir := fakePodman(t, "exit 0")
+	dir := fakePodman(t, idBody("")+"exit 0")
 	if _, err := Ensure(t.Context(), Options{CACertPEM: []byte("ca"), Rebuild: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +254,7 @@ func TestEnsureRebuildSkipsExists(t *testing.T) {
 }
 
 func TestEnsureRebuildAllSkipsExists(t *testing.T) {
-	dir := fakePodman(t, "exit 0")
+	dir := fakePodman(t, idBody("")+"exit 0")
 	if _, err := Ensure(t.Context(), Options{CACertPEM: []byte("ca"), Rebuild: true, RebuildAll: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +407,7 @@ func TestLoadProxyCA(t *testing.T) {
 
 func TestEnsureBuildWritesProxyCA(t *testing.T) {
 	// $5 is the Containerfile path in `build -t TAG -f PATH ...`.
-	fakePodman(t, `if [ "$1" = image ]; then exit 1; fi
+	fakePodman(t, idBody("")+`if [ "$1" = image ]; then exit 1; fi
 d=$(dirname "$5")
 cat "$d/proxy-ca.crt"; echo "size=$(wc -c < "$d/proxy-ca.crt" | tr -d ' ')"`)
 	var out bytes.Buffer
@@ -891,55 +914,73 @@ func TestGlabInstallRejectsArch(t *testing.T) {
 }
 
 func TestEnsureImageReportsBuild(t *testing.T) {
-	// The tag exists with id old1 before the build (--rebuild).
-	fakePodman(t, `if [ "$1" = image ] && [ "$2" = inspect ]; then echo sha-old1; exit 0; fi
-exit 0`)
+	// The tag exists with oldID before the build (--rebuild-image).
+	fakePodman(t, idBody(oldID)+"exit 0")
 	r, err := EnsureImage(t.Context(), Options{CACertPEM: []byte("ca"), Rebuild: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Built || r.ReplacedID != "sha-old1" || !strings.HasPrefix(r.Tag, repo+":") {
+	if !r.Built || r.ReplacedID != oldID || r.ID != newID || !strings.HasPrefix(r.Tag, repo+":") {
 		t.Errorf("result: %+v", r)
 	}
 }
 
 func TestEnsureImageNoPreviousID(t *testing.T) {
-	fakePodman(t, `if [ "$1" = image ] && [ "$2" = inspect ]; then exit 125; fi
-if [ "$1" = image ]; then exit 1; fi
+	fakePodman(t, idBody("")+`if [ "$1" = image ]; then exit 1; fi
 exit 0`)
 	r, err := EnsureImage(t.Context(), Options{CACertPEM: []byte("ca")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Built || r.ReplacedID != "" {
+	if !r.Built || r.ReplacedID != "" || r.ID != newID {
 		t.Errorf("result: %+v", r)
 	}
 }
 
 func TestEnsureImageExistingNotBuilt(t *testing.T) {
-	dir := fakePodman(t, "exit 0")
+	dir := fakePodman(t, idBody(oldID)+"exit 0")
 	r, err := EnsureImage(t.Context(), Options{CACertPEM: []byte("ca")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Built || r.ReplacedID != "" {
+	if r.Built || r.ReplacedID != "" || r.ID != oldID {
 		t.Errorf("result: %+v", r)
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-	if strings.Contains(string(calls), "rmi") || strings.Contains(string(calls), "inspect") {
+	if strings.Contains(string(calls), "rmi") || strings.Contains(string(calls), "build") {
 		t.Errorf("calls:\n%s", calls)
 	}
 }
 
 func TestEnsureRemovesNothing(t *testing.T) {
-	dir := fakePodman(t, `if [ "$1" = image ] && [ "$2" = inspect ]; then echo sha-old1; fi
-exit 0`)
+	dir := fakePodman(t, idBody(oldID)+"exit 0")
 	if _, err := EnsureImage(t.Context(), Options{CACertPEM: []byte("ca"), RebuildAll: true}); err != nil {
 		t.Fatal(err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
 	if strings.Contains(string(calls), "rmi") || strings.Contains(string(calls), "images\n") {
 		t.Errorf("calls:\n%s", calls)
+	}
+}
+
+// A failed or odd image ID read ends the image check with an error.
+func TestEnsureImageIDErrors(t *testing.T) {
+	for name, body := range map[string]string{
+		"inspect fails": `if [ "$2" = inspect ]; then echo "storage is broken" >&2; exit 125; fi
+exit 0`,
+		"short id": `if [ "$2" = inspect ]; then echo abc123; fi
+exit 0`,
+		"id with prefix": `if [ "$2" = inspect ]; then echo sha256:` + newID + `; fi
+exit 0`,
+	} {
+		fakePodman(t, body)
+		_, err := EnsureImage(t.Context(), Options{CACertPEM: []byte("ca")})
+		if err == nil || !strings.Contains(err.Error(), "image ID") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if name == "inspect fails" && err != nil && !strings.Contains(err.Error(), "storage is broken") {
+			t.Errorf("%s: no podman stderr: %v", name, err)
+		}
 	}
 }
 

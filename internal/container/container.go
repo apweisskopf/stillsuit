@@ -20,7 +20,8 @@ import (
 
 // Spec describes one container run.
 type Spec struct {
-	// Image is the tag from image.Ensure.
+	// Image is the full image ID from image.EnsureImage, not the tag. The
+	// mise install step runs the same ID, see InstallSpec.
 	Image string
 	// Workdir is the working dir inside the container. It is the resolved
 	// project path. It is mounted read-write at the same path, unless an
@@ -57,6 +58,10 @@ type Spec struct {
 	// without. The contribution must then carry the env of the SSH agent
 	// filter. The zero value runs no relay.
 	SSH SSHMode
+	// MiseVolume is the mise volume of the project dir. It is mounted at
+	// MiseDir with the overlay option :O, so writes go to a layer that ends
+	// with the container. Empty mounts nothing there.
+	MiseVolume string
 	// SessionID goes into the LabelSession label. The orphan sweep uses it
 	// to find containers left behind by a dead session. Empty means no label.
 	SessionID string
@@ -113,7 +118,12 @@ func Run(ctx context.Context, spec Spec) (int, error) {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = spec.Stdin, spec.Stdout, spec.Stderr
+	return runPodman(ctx, cmd, spec.Name)
+}
 
+// runPodman starts cmd, waits for it to exit and returns the exit code as
+// exitCode does. name is the container name for the error messages.
+func runPodman(ctx context.Context, cmd *exec.Cmd, name string) (int, error) {
 	// Ignore SIGINT in stillsuit. With a TTY, podman puts the terminal in
 	// raw mode and Ctrl-C reaches claude as a byte. Without a TTY, podman
 	// gets the SIGINT from the terminal itself and forwards it.
@@ -147,7 +157,7 @@ func Run(ctx context.Context, spec Spec) (int, error) {
 			killTimer = nil
 			cmd.Process.Kill()
 		case err := <-done:
-			return exitCode(err, spec.Name)
+			return exitCode(err, name)
 		}
 	}
 }
