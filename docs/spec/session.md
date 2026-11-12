@@ -9,28 +9,29 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 1. Refuse to run as root.
 2. Check the project dir and the added dirs, see [cli.md](cli.md).
 3. Open the session log.
-4. Preflight, see [cli.md](cli.md). Read the remotes of the current repo and compare them with `pins.json`, see [current-repo.md](current-repo.md#pins). This check runs first, and a pin error ends the start alone, before the other preflight checks. Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
+4. Preflight, see [cli.md](cli.md). Read the remotes of the current repo and compare them with `pins.json`, see [current-repo.md](current-repo.md#pins). This check runs first, and a pin error ends the start alone, before the other preflight checks. Check that the project dir and the added dirs are not the podman storage dir, do not contain it and do not lie inside it, see [cli.md](cli.md#refused-dirs). Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
 5. On the first start in the dir, write its entry to `pins.json` and print the pinned remotes. Print the GitHub default grants and, without a `gitlab` section, the GitLab hint. See [current-repo.md](current-repo.md#output).
 6. Remove containers and session dirs left by crashed runs (sweep, below).
 7. Create the session dir and write the session record `session.json`, see [control.md](control.md#session-record). Check that the project, added dir and home paths can be mounted.
 8. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). The `gitlab/` dir is created also when nothing is minted. The GitLab default grants are printed after the project list. Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
-9. Load or create the CA, then make sure the image exists, see [image.md](image.md). After a build, remove the old images that no container uses, see [image.md](image.md#old-images).
-10. Write the AWS files, empty with no profile, and the credentials for each profile.
-11. Prepare the Claude dir, see [container.md](container.md).
-12. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
-13. Write the session `ssh/` dir and start the SSH agent filter, also with no SSH host, see [ssh.md](ssh.md).
-14. Start the control channel, see [control.md](control.md#control-channel).
-15. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error. On Linux and NFS, check that each nested mount can reach its target, see [container.md](container.md#nfs).
-16. Start the container.
-17. Once the container runs, on rootless podman only, run the dir mount helper once. It records the mount namespace of the container and the mount ids of the start dirs, see [container.md](container.md#record-at-start). A failure goes to the session log and does not end the start.
-18. Wait for the container to end.
+9. Load or create the CA, then make sure the image exists and note its full image ID, see [image.md](image.md). After a build, remove the old images that no container uses, then the mise volumes with a stale stamp, see [image.md](image.md#old-images).
+10. With a mise config in the project dir: take the mise volume lock, create the volume if it is missing, check if a container uses it, check the stamp, wipe the volume if needed, run the install step and write the stamp, see [container.md](container.md#mise-tool-cache). The lock stays held.
+11. Write the AWS files, empty with no profile, and the credentials for each profile.
+12. Prepare the Claude dir, see [container.md](container.md).
+13. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
+14. Write the session `ssh/` dir and start the SSH agent filter, also with no SSH host, see [ssh.md](ssh.md).
+15. Start the control channel, see [control.md](control.md#control-channel).
+16. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error. On Linux and NFS, check that each nested mount can reach its target, see [container.md](container.md#nfs).
+17. Start the container, by the image ID from step 9.
+18. Once the container runs, release the mise volume lock of step 10. If `podman run` returns before the container is seen running, the lock is released then. On rootless podman only, run the dir mount helper once. It records the mount namespace of the container and the mount ids of the start dirs, see [container.md](container.md#record-at-start). A failure goes to the session log and does not end the start.
+19. Wait for the container to end.
 
 ## Stop
 
 Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
 1. Mark the session as ending: always create the empty file `stopping`. Then close the listener of the control channel if there is one, see [control.md](control.md#control-channel). A change that is still running is finished or undone first. For a GitLab change the stop cancels its HTTP calls, so it does not hold up the exit. An `add gitlab` is then undone. A `remove gitlab` fails closed and deletes the token file. Step 4 revokes every token that was minted or may have been minted, by its record. Later requests fail.
-2. Remove the container with its `HOME` volume (`podman rm -f -v --ignore`), see [container.md](container.md#home-dir). It is registered before the container starts, so a container that podman left behind after an error is removed too. This also ends every `exec` process.
+2. Remove the container with its `HOME` volume (`podman rm -f -v --ignore`), see [container.md](container.md#home-dir). It is registered before the container starts, so a container that podman left behind after an error is removed too. This also ends every `exec` process. The container of the mise install step is registered the same way before it runs. After Ctrl-C or a failed start during the install step, it is removed by name with `podman rm -f -v`, see [container.md](container.md#install-step). The mise volume stays.
 3. Stop the GitHub proxy and the SSH agent filter. Each closes its listener and all open connections.
 4. Revoke every GitLab token of the session that has a token record, also a pending one. Normally that is the current token. A failed revoke keeps the token record for the next start, see [gitlab.md](gitlab.md#revoke-at-exit).
 5. Delete the session dir. The lock is released before the lock file is deleted, see [Session dir](#session-dir):
@@ -42,7 +43,7 @@ Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
 A failing step undoes only what was set up before it. A failing cleanup step does not stop the others. Its error is printed.
 
-Guarantee: after exit there is no container, no `HOME` volume, no listening proxy, agent filter or control channel, no change made during the session, no active GitLab session token unless its revoke failed, and no session dir. This is checked by hand, see [../testing.md](../testing.md).
+Guarantee: after exit there is no container, also no install step container, no `HOME` volume, no listening proxy, agent filter or control channel, no change made during the session, no active GitLab session token unless its revoke failed, and no session dir. The mise volume of the project dir and its stamp stay on purpose. This is checked by hand, see [../testing.md](../testing.md).
 
 One exception on NFS: another stillsuit process can have `.lock` open in the short gap between steps 5.3 and 5.4. This can be a session start or the lock probe of any command, such as `ps` or `add`. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
 
@@ -79,7 +80,7 @@ If deleting some files fails, or another process still has `.lock` open on NFS, 
 
 At every start, before the new session exists:
 
-1. Remove containers that carry the label `stillsuit.session=<id>` where the session of that id is dead. Their `HOME` volume goes with them (`podman rm -f -v`).
+1. Remove containers that carry the label `stillsuit.session=<id>` where the session of that id is dead. This includes containers of the mise install step, which carry the session label too. Their `HOME` volume goes with them (`podman rm -f -v`). The mise volume is not anonymous and stays.
 2. Remove session dirs that are dead, in the same order as the stop step: everything except `.lock` while the sweep holds the lock, with `stopping` last, then release the lock, then delete `.lock` and the dir.
 
 A session is dead when its dir is gone, its lock is free, or the dir has no lock file and is older than 1 minute. A live session in another project is never touched, because its lock is held. Sweep errors are only logged. On systems without file locks the sweep does nothing.
@@ -91,6 +92,6 @@ If a run crashes (for example `kill -9`), the next run removes the leftover dir 
 - `~/.local/state/stillsuit/logs/<time>-<random>.log`, mode 0600, in a dir with mode 0700. One file per run.
 - It is outside the session dir, so it survives the cleanup.
 - On an error stillsuit prints the log path.
-- It holds the session steps, the default grants and ignored remotes of the current repo (see [current-repo.md](current-repo.md#output)), the GitLab token id, name and projects (see [gitlab.md](gitlab.md#logging)), the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the changes made through the control channel (see [control.md](control.md#logging)), the Claude dir notes, and the container start and exit.
+- It holds the session steps, the default grants and ignored remotes of the current repo (see [current-repo.md](current-repo.md#output)), the GitLab token id, name and projects (see [gitlab.md](gitlab.md#logging)), the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the changes made through the control channel (see [control.md](control.md#logging)), the Claude dir notes, the mise volume steps (see [container.md](container.md#refill)), and the container start and exit.
 - It never holds a token, the proxy password, the agent filter password, SSH sign data or AWS secrets.
 - Logs are not rotated.

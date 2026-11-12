@@ -18,6 +18,8 @@ Commands:
 - `ps` lists the running sessions
 - `exec` runs a shell or a command in the container of a session
 
+`prune` is a command word too. It acts on no session. It removes mise volumes that are no longer needed, see [prune](#prune).
+
 Rules for every change:
 
 - A change applies to the running session only. It ends with the session.
@@ -35,6 +37,7 @@ stillsuit list [-s ID] [KIND]
 stillsuit add [-s ID] [KIND [VALUE...]]
 stillsuit remove [-s ID] [KIND [VALUE...]]
 stillsuit exec [-s ID] [-- COMMAND [ARGS...]]
+stillsuit prune
 ```
 
 The values per kind:
@@ -52,11 +55,11 @@ stillsuit remove ssh [USER@HOST[:PORT]...]
 stillsuit remove dir [PATH...]
 ```
 
-Reserved command words: `add`, `list`, `remove`, `exec`, `ps` and `init`.
+Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune` and `init`.
 
 - A reserved word counts only as the very first argument. `stillsuit ps` is a command. `stillsuit -p ps` sends `-p ps` to claude.
 - Any other first argument that starts with `-` starts a session, see [cli.md](cli.md). A bare word that is not a reserved word is refused with exit code 2. Startup flags such as `--config` come after `stillsuit` and before the claude args, never in front of a command word.
-- `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `-- ps`. This is the way to send a reserved word or any other prompt to claude as a first argument.
+- `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `-- ps`. `stillsuit -- prune` sends `prune` to claude the same way. This is the way to send a reserved word or any other prompt to claude as a first argument.
 - `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
 
 Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2.
@@ -68,8 +71,8 @@ Flags and arguments:
 - `-h` and `--help` after a command word print the usage of that command and exit 0.
 - Flags of a command can stand anywhere after the command word and before a bare `--`. After `--`, nothing is parsed.
 - Only `exec` takes a bare `--`. After `add`, `remove` or `list` it is an error with exit code 2. For `exec`, a bare `--` with nothing after it is an error with exit code 2.
-- An unknown flag, a value after `list KIND` or an argument to `ps` is an error with exit code 2. The message shows the usage of the command.
-- Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--config`, `--rebuild`, `--rebuild-all`) after a command word are unknown flags. A command never reads the config file.
+- An unknown flag, a value after `list KIND` or an argument to `ps` or `prune` is an error with exit code 2. The message shows the usage of the command.
+- Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--config`, `--rebuild-image`, `--rebuild-all`, `--rebuild-mise`) after a command word are unknown flags. So is the removed `--rebuild`. A command never reads the config file.
 - A command refuses to run as root, like a session start.
 
 Resume stays a claude argument, for example `stillsuit --resume` or `stillsuit -- --resume`. There is no `resume` command.
@@ -127,7 +130,7 @@ A menu takes one choice. To add or remove several at once, give them as argument
 
 ### Choosing a session
 
-Every command except `ps` acts on one session. The session is chosen first, then the kind and the values.
+Every command except `ps` and `prune` acts on one session. The session is chosen first, then the kind and the values.
 
 - `-s ID` names it. ID is the session id as `ps` shows it, or a prefix of it that fits exactly one running session. An exact match of an id wins over a prefix match of another. A prefix that fits none or several is an error with exit code 2. The message for several lists them.
 - A full id whose session dir exists but whose lock is free names a session that is not running. The command says so and exits 1. A full id with no session dir is unknown, exit 2.
@@ -276,6 +279,23 @@ What the shell gets:
 - The session log gets a `control: exec` line with the first word of the command, or `bash`. The arguments are not logged.
 
 The shell runs inside the boundary. The agent can have left files in the home dir or the project dir that the shell reads, for example a `~/.bashrc`. They run in the container, not on the host.
+
+## prune
+
+`stillsuit prune` removes each mise volume that no container uses and that matches one of:
+
+- its project dir is gone
+- its stamp is stale, see [container.md](container.md#mise-volume)
+
+Rules:
+
+- The same rules as the prune after an image build apply, see [image.md](image.md#mise-volumes). It skips a volume whose lock is held, removes without `--force`, deletes the stamp and lock files of a removed volume and deletes stamp files with no volume.
+- It takes no argument and no flag except `-h` and `--help`. An argument or an unknown flag is exit 2.
+- It never builds an image and never reads the config file.
+- Output: one stderr line per removed volume, with its name and project dir. Nothing on stdout.
+- A volume in use is skipped with a stderr line. It is not an error.
+- Exit 0 when it ran, also with nothing to remove. Exit 1 when podman is not usable or a removal fails for another reason than use.
+- It refuses to run as root, like every command.
 
 ## AWS
 
@@ -521,7 +541,7 @@ Text from the dir mount helper in messages and log lines has its control charact
 - The session runs all other checks below. The container must run. Before it runs the add fails with exit code 1, as for `exec`.
 - The session must have recorded the mount namespace of the container at start, see [container.md](container.md#record-at-start). While the record still runs, the add fails with exit code 1 and says that the session is starting. After a failed record it fails with exit code 1 and says to start a new session to change dirs. Four cases give another message: a kernel older than Linux 6.8 names the missing call, a failed read of the machine shares gives the error of the read, a missing helper says that it is not built in, and a share that covers the dir of the helper copy says so. See [container.md](container.md#record-at-start).
 - On a macOS build without the embedded helper, the add fails with exit code 1 and says that the helper is not built in, see [container.md](container.md#where-the-helper-runs).
-- The session runs the same checks as at start: the refused dirs and `:` or `,` in the path, see [cli.md](cli.md#refused-dirs). The exit codes and messages are the same as at start, except that a message names `add dir` and not `--add-dir`.
+- The session runs the same checks as at start: the refused dirs, the podman storage dir included, and `:` or `,` in the path, see [cli.md](cli.md#refused-dirs). The exit codes and messages are the same as at start, except that a message names `add dir` and not `--add-dir`.
 - On macOS the dir must be under a dir that the podman machine shares at the same path, by default the home dir. Otherwise the add fails with exit code 1 and says that the podman machine does not share the dir. A new share needs a restart of the machine.
 - The session reads the shares once, at the record step at start, see [container.md](container.md#record-at-start). A change of the shares needs a restart of the machine, which ends the container too. When the read failed, the record fails before the helper runs, because the helper needs the shares to check its copy in the machine. Then every add and remove fails as below.
 - The session reads the shares from the config file of the machine of the active podman connection, not of the default machine. `podman machine inspect` does not show them. `podman machine inspect --format '{{.ConfigDir.Path}}'` names the dir of the file, and the file is `<name>.json` in it. A share counts when its `Source` equals its `Target` in the `Mounts` list. Tests use a stub `podman` and a fake config file.
@@ -667,8 +687,8 @@ control: fail add gitlab team/new reason=no-project
 
 | Code | Case |
 | --- | --- |
-| 0 | the command did what it was asked, `ps` with no session, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, a failed mount or detach, a dir that cannot be removed, a menu with nothing to choose, an aborted prompt, running as root |
+| 0 | the command did what it was asked, `ps` with no session, `prune` with nothing to remove, `-h` |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, a failed mount or detach, a dir that cannot be removed, a menu with nothing to choose, an aborted prompt, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
 | 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |

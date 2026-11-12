@@ -52,7 +52,7 @@ On macOS, start `podman machine` first. The machine must share your home dir, wh
 ## Start a session
 
 ```
-stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
+stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [claude args...]
 ```
 
 Examples:
@@ -64,16 +64,18 @@ stillsuit --resume
 stillsuit --add-dir ../shared-lib      # repeatable, mounted read-write
 stillsuit --aws-profile dev-readonly   # repeatable
 stillsuit --ssh-host git@example.com   # repeatable, uses your ssh-agent
-stillsuit --rebuild                    # rebuild the image, for a newer Claude Code
+stillsuit --rebuild-image              # rebuild the image, for a newer Claude Code
 stillsuit --rebuild-all                # rebuild every layer, also the Debian packages
+stillsuit --rebuild-mise               # wipe and refill the mise tools of this project
 ```
 
-- The words `add`, `list`, `remove`, `exec`, `ps` and `init` as the first argument are commands, see the next section. To send one to claude as a prompt, start with `--`, for example `stillsuit -- ps`.
+- The words `add`, `list`, `remove`, `exec`, `ps`, `prune` and `init` as the first argument are commands, see the next section. `prune` is under [Logs and cleanup](#logs-and-cleanup). To send one to claude as a prompt, start with `--`, for example `stillsuit -- ps`.
 - Any other bare word as the first argument, for example `stillsuit help`, is refused with exit code 2. This catches a mistyped command. To start with a prompt, write `stillsuit -- "fix it"` or `stillsuit -p "fix it"`.
 - Every other argument goes to `claude` unchanged.
-- A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
+- A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild-image`.
 - `--bare` is refused. It ignores the Claude token.
-- The project dir and `--add-dir` refuse your home dir, `~/.ssh`, `~/.aws`, `~/.claude`, `/tmp` and system dirs.
+- `--rebuild` is gone. Use `--rebuild-image`.
+- The project dir and `--add-dir` refuse your home dir, `~/.ssh`, `~/.aws`, `~/.claude`, `/tmp`, system dirs and the podman storage dir.
 - Two sessions can run in the same project dir.
 - `stillsuit -h` shows the usage and the version.
 
@@ -233,8 +235,9 @@ Details: [docs/spec/ssh.md](docs/spec/ssh.md).
 
 ## Claude in the container
 
-- The image holds Claude Code, gh, glab, git, AWS CLI, python3, build tools and mise. The agent installs more tools with mise. They are lost at exit.
-- Claude Code never updates itself. Run `stillsuit --rebuild`. It also refreshes gh, glab and mise. On Linux, the first start after a rebuild is slow.
+- The image holds Claude Code, gh, glab, git, AWS CLI, python3, build tools and mise.
+- With a mise config in the project dir, stillsuit installs its tools before claude starts, without any session secret. They are kept in a mise volume per project dir, so the next start finds them in place. After an image rebuild the next start installs them again. The session can add tools, but they are lost at exit.
+- Claude Code never updates itself. Run `stillsuit --rebuild-image`. It also refreshes gh, glab and mise. On Linux, the first start after a rebuild is slow.
 - The `model` from your Claude `settings.json` is kept. Auto memory is off.
 - Transcripts of the project are shared with the host, so `--resume` works both ways. The agent can read earlier host sessions of the project.
 - The `env` block in your `settings.json` also applies in the container. It can override variables that stillsuit sets, such as the proxy or auth variables.
@@ -266,6 +269,7 @@ If the proxy inspects TLS, set `proxy_ca_file`. It also covers a GitLab host wit
 
 - Session logs are in `~/.local/state/stillsuit/logs/`, one file per run. They are never rotated. On an error, `stillsuit` prints the path.
 - Session dirs in `~/.local/state/stillsuit/sessions/` are deleted at exit. After a crash, the next run removes the leftovers and revokes old GitLab tokens.
+- mise volumes stay after exit. An image build removes those of old images. `stillsuit prune` also removes those of project dirs that are gone.
 
 ## More
 

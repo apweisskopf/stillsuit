@@ -14,14 +14,14 @@ stillsuit builds its image locally from an embedded Containerfile. The first run
   - python3, python3-venv and python3-pip. Claude Code hooks and small scripts expect a system `python3`. Debian blocks `pip install` into the system Python, so pip is used inside a venv.
   - build-essential and pkg-config. Native npm and pip packages and some mise tools compile from source.
   - vim-tiny, as the editor for git and gh. `EDITOR=vi` is set, because gh does not use the `vi` alternative and would fall back to nano, which is not in the image.
-- mise, from the official mise apt repo. The agent uses it to install tools. Its data dir is `/opt/mise` (`MISE_DATA_DIR`), mode 0777, so any run user can write to it. `HOME` has a host-specific path, so it cannot hold a fixed `PATH` entry. `/opt/mise/shims` is first in `PATH`, so installed tools work without a login shell. Tools and shims are lost when the container ends. At start the start script runs `mise install` for the project, see [container.md](container.md#mise-install). mise self-update is disabled by the empty marker file `/usr/lib/mise/.disable-self-update`. The image does not update tools by itself. `MISE_DISABLE_UPDATE_WARNING=1` hides new version warnings. mise connects directly and does not use the GitHub proxy. So it is not subject to the proxy rules and has anonymous GitHub rate limits.
+- mise, from the official mise apt repo. The agent uses it to install tools. Its data dir is `/opt/mise` (`MISE_DATA_DIR`), empty in the image, root-owned and mode 0777, so any run user can write to it. `HOME` has a host-specific path, so it cannot hold a fixed `PATH` entry. `/opt/mise/shims` is first in `PATH`, so installed tools work without a login shell. With a mise config in the project dir, a mise volume of the project is mounted there, see [container.md](container.md#mise-tool-cache). It keeps the tools of the project config across sessions. Tools and shims that the session adds are lost when the container ends. At start the start script runs `mise install` for the project, see [container.md](container.md#mise-install). mise self-update is disabled by the empty marker file `/usr/lib/mise/.disable-self-update`. The image does not update tools by itself. `MISE_DISABLE_UPDATE_WARNING=1` hides new version warnings. mise connects directly and does not use the GitHub proxy. So it is not subject to the proxy rules and has anonymous GitHub rate limits.
 - AWS CLI v2 in `/usr/local`. The zip is picked by `uname -m` (x86_64 or aarch64).
 - The stillsuit CA certificate in the system trust store.
 - The upstream proxy CA in the system trust store, if `proxy_ca_file` is set.
 - A `gh` wrapper at `/usr/local/bin/gh`, ahead of the real `/usr/bin/gh` in `PATH`.
 - A `glab` wrapper at `/usr/local/bin/glab`, ahead of the real `/usr/bin/glab` in `PATH`.
 - The SSH relay and its start script, see [The SSH relay](#the-ssh-relay).
-- `DISABLE_AUTOUPDATER=1`. Claude Code never updates itself. Use `stillsuit --rebuild`.
+- `DISABLE_AUTOUPDATER=1`. Claude Code never updates itself. Use `stillsuit --rebuild-image`.
 - `LANG=C.UTF-8` and `EDITOR=vi`.
 - `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, all set to `/etc/ssl/certs/ca-certificates.crt`, see [CAs](#cas).
 
@@ -69,9 +69,10 @@ ssh needs a unix socket for `SSH_AUTH_SOCK`. The SSH agent filter on the host li
 - A change to any input gives a new tag and a rebuild. The old image is removed when no container uses it, see [Old images](#old-images).
 - If the tag exists, nothing is built. A podman error other than "no such image" stops the start and shows the podman stderr.
 - Every build refreshes gh, glab, Claude Code and mise to the newest versions. The Debian packages and the AWS CLI come from the layer cache. So a new tag, for example after a new CA, never gets older tools than the image it replaces.
-- `stillsuit --rebuild` builds even if the tag exists, with `--pull=newer` and the layer cache. A newer base image redoes all layers anyway, since they build on it.
+- `stillsuit --rebuild-image` builds even if the tag exists, with `--pull=newer` and the layer cache. A newer base image redoes all layers anyway, since they build on it.
 - `stillsuit --rebuild-all` builds with `--no-cache --pull=newer`. It redoes every layer, also the Debian packages and the AWS CLI.
 - Neither rebuild changes the tag.
+- Every build gives a new image ID, also when the tag stays. So every mise volume needs a refill. Each is refilled at the next start in its project dir, see [container.md](container.md#refill).
 - Build output goes to stderr. An error carries the last 2 KB of it.
 
 Build behind an upstream proxy:
@@ -83,7 +84,7 @@ Build behind an upstream proxy:
 
 ### Old images
 
-After every successful build stillsuit removes the old stillsuit images that no container uses. This holds for a first build, `--rebuild` and `--rebuild-all`.
+After every successful build stillsuit removes the old stillsuit images that no container uses. This holds for a first build, `--rebuild-image` and `--rebuild-all`. In the same step it removes the mise volumes with a stale stamp, see [mise volumes](#mise-volumes).
 
 - The cleanup is a step of the session start, right after the image check, see [session.md](session.md#start). The image build itself removes nothing.
 - Integration tests build their images under their own name, `stillsuit-test:<12 hex>`. So a test never replaces or removes an image of a real run. The cleanup is turned off in tests.
@@ -97,7 +98,21 @@ After every successful build stillsuit removes the old stillsuit images that no 
 - Each removed image gets one stderr line and one log line with its tag or id.
 - A removal that fails for another reason gets a warning line on stderr and in the log. It never fails the start.
 
-Accepted risk: a build can remove the image of a session that checked its image but has not started its container yet. This needs two starts with different image tags at the same time. That start then fails with a podman error, and the next start builds the image again.
+Accepted risk: a build can remove the image of a session that checked its image but has not started its container yet. This needs two starts with different image tags at the same time. That start then fails with a podman error, and the next start builds the image again. The mise tool cache makes this window wider. A start now holds the image ID longer before its session container runs: through the wait for the mise volume lock, without a time limit, and through the install step. A build in another start can remove the image in that time, also by a same-tag rebuild. The risk is extended, not closed. A check of the image ID again after the lock would not close it, because the image can still go between the install step and the session start.
+
+#### mise volumes
+
+After the old images are removed, stillsuit removes every mise volume with a stale stamp, see [container.md](container.md#mise-volume). It runs after the image removal, so the stamps of removed images are stale.
+
+- It skips a volume whose lock is held. It takes the lock without waiting.
+- It removes with `podman volume rm`, without `--force`. podman refuses to remove a volume that a container uses. Such a volume stays and is refilled at its next start.
+- The stamp file and the lock file of a removed volume are deleted, the lock last and while held.
+- A stamp file with no volume is deleted.
+- Each removed volume gets one stderr line and one log line with its name and project dir.
+- A removal that fails for another reason gets a warning on stderr and in the log. It never fails the start.
+- The cleanup is off in tests, like the image cleanup.
+
+There is no automatic prune at a start without a build. `stillsuit prune` removes unused volumes by hand, see [control.md](control.md#prune).
 
 ## Layers
 

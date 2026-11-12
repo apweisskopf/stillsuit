@@ -101,24 +101,31 @@ start                                       stop (also after a failed start)
 1. checks: not root, project dir            1. create `stopping`, finish or undo a running
 2. open the log                                change, close the control channel
 3. read the remotes and check the pins,    2. remove the container
-   preflight (GitLab host token from glab),
-   write the pin, print the default grants,
+   preflight (GitLab host token from glab,
+   podman storage dir), write the pin,
+   print the default grants,
    sweep dead sessions                      3. stop the GitHub proxy and the SSH agent filter
 4. create the session dir,                  4. revoke the GitLab session tokens
    write `session.json`                     5. delete the session dir, `stopping` last
 5. GitHub token, GitLab cleanup and mint,      before the lock is released
    Claude token                             6. close the log
-6. load CA, ensure image
-7. AWS files, empty with no profile
-8. Claude dir
-9. start the GitHub proxy
-10. SSH dir, start the SSH agent filter, also with no SSH host
-11. start the control channel
-12. merge the contributions, check nested mounts on NFS
-13. run the container and wait
+6. load CA, ensure image, note its ID,
+   after a build remove old images and
+   stale mise volumes
+7. with a mise config: lock the mise
+   volume, check use and stamp, wipe if
+   needed, run the install step
+8. AWS files, empty with no profile
+9. Claude dir
+10. start the GitHub proxy
+11. SSH dir, start the SSH agent filter, also with no SSH host
+12. start the control channel
+13. merge the contributions, check nested mounts on NFS
+14. run the container by image ID, release
+    the mise lock once it runs, and wait
 ```
 
-Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists.
+Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists. Stop step 2 also removes a leftover install step container. The mise volume stays.
 
 ### A command on a running session
 
@@ -234,11 +241,12 @@ GitHub proxy and its rules              stillsuit CA cert (public)
 SSH agent filter and its allowlist
 control channel, session.json
 session log                             shared Claude config (ro mounts)
-                                        transcripts of this project (rw)
+mise stamps and locks (state dir)       transcripts of this project (rw)
+                                        mise volume of this project (overlay, writes end with the container)
 ```
 
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
-- Writes: the project dir, the transcripts of this project and its own `HOME` volume. Shared Claude config and the AWS dir are read-only.
+- Writes: the project dir, the transcripts of this project and its own `HOME` volume. Shared Claude config and the AWS dir are read-only. Writes to `/opt/mise` go to an overlay layer and end with the container.
 - Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
 - Read by the host: host git reads the remotes from the `.git/config` of the current dir, which the agent can write. git runs no hook or filter there. The pins file on the host catches a changed remote. Remote names and URLs are escaped before they are printed. For the SSH remote check, host git runs the two `get-url` calls a second time, like git in the container, with `safe.directory=*`. This is safe: it runs only after the calls with the full host config accepted the repo, `get-url` starts no hook, filter or `core.fsmonitor`, and its output is escaped before it is printed. Its failure only skips the check. See [current-repo.md](spec/current-repo.md).
 - Stays on the host: the GitHub token, the GitLab host token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
@@ -259,6 +267,15 @@ The dir mount helper crosses into the container:
 - It walks the path in the container without following symlinks, because the agent controls that file system. It attaches onto the fd from that walk and detaches through it. The path is never resolved twice.
 - It detaches only a mount whose mount id the session recorded, checked on that fd.
 - On macOS it runs in the podman machine. The agent has no access to the machine, and no mount of the container reaches the copy of the helper. The session checks the SHA-256 of the copy before each run.
+
+The mise install step is a second container, before the session container:
+
+- It runs `mise install` from the project config, which the agent can write. So it is as untrusted as the session.
+- It gets no session secret: no Claude token, no GitHub proxy, no GitLab token, no SSH agent filter, no git config. None of them is passed to it. The GitHub proxy and the SSH agent filter do not run yet.
+- It mounts the project dir read-only and only the mise volume of this project dir read-write. A planted binary reaches only later sessions of the same project dir. So the volume content is untrusted, even though it lives in the podman storage dir on the host.
+- The session sees the volume only through an overlay, so the session, which has the secrets, never writes it.
+- The stamp that says the volume is current lives on the host, outside every mount. The install step cannot forge it.
+- The podman storage dir holds every volume. It is a refused dir, so no session can mount it and write a volume directly.
 
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 

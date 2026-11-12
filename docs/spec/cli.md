@@ -1,13 +1,13 @@
 # CLI
 
 ```
-stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild] [--rebuild-all] [claude args...]
+stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [claude args...]
 stillsuit COMMAND ...
 ```
 
 stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts more dirs next to it, see [Added dirs](#added-dirs).
 
-The second form changes a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps` and `init`, as the first argument. `--` as the first argument always starts a session. Any other bare word as the first argument is refused, see the rules below. See [control.md](control.md#commands).
+The second form runs a command, mostly on a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps`, `prune` and `init`, as the first argument. `--` as the first argument always starts a session. Any other bare word as the first argument is refused, see the rules below. See [control.md](control.md#commands).
 
 ## Flags
 
@@ -17,19 +17,24 @@ The second form changes a running session. COMMAND is one of the reserved words 
 | `--aws-profile NAME` | Give the session credentials for this AWS profile. Repeatable. `--aws-profile=NAME` works too. Flags replace `aws_profiles` from the config file. |
 | `--ssh-host USER@HOST` | Allow SSH logins as this user on this host, through the host ssh-agent. Takes `USER@HOST` or `USER@HOST:PORT`. Repeatable. The `=` form works too. Flags replace `ssh_hosts` from the config file. See [ssh.md](ssh.md). |
 | `--config PATH` | Read the config from this file instead of `~/.config/stillsuit/config.json`. `--config=PATH` works too. See [Config file](#config-file). |
-| `--rebuild` | Rebuild the image to get the newest gh, glab, Claude Code and mise. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
-| `--rebuild-all` | Rebuild every layer of the image, also the Debian packages and the AWS CLI. If both flags are given, `--rebuild-all` wins. |
+| `--rebuild-image` | Build the image even if the tag exists, to get the newest gh, glab, Claude Code and mise. The build uses `--pull=newer` and the layer cache. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
+| `--rebuild-all` | Rebuild every layer of the image, also the Debian packages and the AWS CLI. A build with `--no-cache --pull=newer`. If given with `--rebuild-image`, `--rebuild-all` wins. |
+| `--rebuild-mise` | Wipe and refill the mise volume of this project dir, whatever its stamp says. Other volumes are not touched. See [container.md](container.md#refill). |
 | `-h`, `--help` | Print a short usage text with the commands and the stillsuit version, then exit 0. Release builds show the tag as version, other builds show `dev`. |
 
 Rules:
 
 - A reserved word as the first argument is a command, see [control.md](control.md#commands). A reserved word anywhere else is a bare word like any other, see the next rule.
-- The first argument that is not a stillsuit flag or the value of one must start with `-`. A bare word there, for example `stillsuit help` or `stillsuit --rebuild help`, is refused with exit code 2. The message names the word and says to put `--` in front to send it to claude. This catches a mistyped command that would start claude with it as the prompt. A bare word that is a reserved word is refused too unless it is the very first argument, where it is a command. An empty first argument, `stillsuit ""`, is refused as `unknown command ""`.
+- The first argument that is not a stillsuit flag or the value of one must start with `-`. A bare word there, for example `stillsuit help` or `stillsuit --rebuild-image help`, is refused with exit code 2. The message names the word and says to put `--` in front to send it to claude. This catches a mistyped command that would start claude with it as the prompt. A bare word that is a reserved word is refused too unless it is the very first argument, where it is a command. An empty first argument, `stillsuit ""`, is refused as `unknown command ""`.
 - Only that one argument is checked. A claude flag and everything after it goes to claude, so `stillsuit -p "fix it"` and `stillsuit --resume ID` work. To start with a prompt, put it after `--`, for example `stillsuit -- "fix it"`.
 - Every other argument goes to `claude` unchanged and in order.
 - If the host Claude `settings.json` sets `model`, stillsuit puts `--model <model>` in front of the claude args. A `--model X` or `--model=X` before a bare `--` wins, then stillsuit adds nothing. If `env.ANTHROPIC_MODEL` in that file is a non-empty string, stillsuit adds nothing either. See [container.md](container.md#model).
 - stillsuit flags are found anywhere before a bare `--`. After `--`, nothing is parsed.
-- A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild`.
+- A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild-image`.
+- `--rebuild` is removed. Using it is a bad-arguments error, exit 2. The message names `--rebuild-image`, `--rebuild-all` and `--rebuild-mise`.
+- The three rebuild flags take no value. `--rebuild-mise=x` is a bad-arguments error, like any other flag without a value.
+- `--rebuild-mise` combines with either image flag. The image is built first, then the volume is wiped and refilled. A new image ID would force the refill anyway.
+- `--rebuild-mise` in a project dir without a mise config prints one line on stderr that there is no mise config, and the start goes on.
 - An empty `--config` value is an error too.
 - An empty `--aws-profile` value, or one that starts with `-`, is an error. A duplicate counts once.
 - An empty `--ssh-host` value, one that starts with `-`, or one that breaks the [SSH host rules](#ssh-hosts), is an error. A duplicate counts once.
@@ -203,13 +208,13 @@ These are the codes of a session start. Commands have their own, see [control.md
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, proxy, SSH agent filter, container), running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
-| 2 | bad arguments, `--bare`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
+| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, SSH agent filter, container), `--rebuild-mise` while a session of the same project dir uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
+| 2 | bad arguments, `--bare`, `--rebuild`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
 | 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only when the session has SSH hosts at start. With an empty allowlist a relay failure is a warning, see [control.md](control.md#setup-at-start). A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |
-| 123 | `mise install` in the container failed, see [container.md](container.md#mise-install). stillsuit prints a message that says so. Only when the host sees a mise config in the project dir at start, by the same file list as the start script. Without one, 123 passes through with no message. A claude exit with 123 would get the same message. This is accepted, claude is not known to use the code. |
-| 125, 126, 127 | podman itself failed. stillsuit returns the code with an error message |
+| 123 | `mise install` in the container failed, see [container.md](container.md#mise-install). stillsuit prints a message that says so. Only when the host sees a mise config in the project dir at start, by the same file list as the start script. Without one, 123 passes through with no message. A claude exit with 123 would get the same message. This is accepted, claude is not known to use the code. Also when the mise install step before the session failed, with its own message and the mise exit code, see [container.md](container.md#refill). A mise exit above 128 in the install step ends the start with that code. |
+| 125, 126, 127 | podman itself failed, also in the mise install step. stillsuit returns the code with an error message |
 
 On every error after the session log is open, stillsuit prints its path.
 
@@ -220,9 +225,16 @@ These rules apply to the project dir and to every added dir. stillsuit exits wit
 - `/`, the home dir, or a parent of the home dir
 - `~/.config` itself
 - equal to, a parent of or inside one of: `~/.config/stillsuit`, the stillsuit state dir, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.config/glab-cli`, `~/.claude`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/Library`
+- equal to, a parent of or inside the podman storage dir, `graphroot` from `podman info`
 - equal to, a parent of or inside a system dir: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/tmp`, and on macOS also `/private` and `/System`
 
 System dirs hold host sockets, such as ssh-agent, gpg-agent and the podman API socket. The podman socket would let the agent start a container with the whole disk. Other system dirs hide parts of the image and break the container. "A parent of" matters: `/var` contains `/var/run`. Each system dir is checked as written and with symlinks resolved, because on macOS `/tmp`, `/var` and `/etc` point into `/private`, and on Linux `/var/run` usually points to `/run`. A system dir that does not exist is skipped. Other dirs such as `/opt`, `/srv`, `/mnt` and `/home` are allowed.
+
+The podman storage dir holds the mise volumes of all projects, together with the images, see [container.md](container.md#mise-tool-cache). A session with that dir mounted could write any project's volume directly, past the overlay, and plant binaries there. A dir inside it gives the same access to part of it, for example a volume's `_data` dir gives rw on that volume.
+
+- The project dir or added dir and the storage dir are compared with symlinks resolved, as for the other refused dirs.
+- The check needs podman, so it runs in the preflight, after the check that podman is usable. The exit code is 2 and the message is the usual refused-dir message. `add dir` in a running session runs it too, as it runs every refused-dir check.
+- On macOS the volumes and the storage dir live in the podman machine. `graphroot` is a path inside the machine and matches no host dir, so the check never refuses there. No host dir exposes the volumes.
 
 For an added dir, the message names the path as given and the resolved path, and says it came from `--add-dir`. The message for a missing path or a path that is not a dir also names the path as given.
 
@@ -236,7 +248,7 @@ stillsuit refuses to run as root (uid 0) and exits with code 1. The container us
 
 Before any side effect or slow step, stillsuit checks the host. It prints one line per problem and exits 1. The pin check runs first. A pin error ends the start alone, before the other checks:
 
-- podman is missing or not usable (for example the podman machine is stopped)
+- podman is missing or not usable (for example the podman machine is stopped). After this check the preflight also checks the project dir and the added dirs against the podman storage dir. A hit exits 2, see [Refused dirs](#refused-dirs)
 - `gh` is missing or not logged in to github.com
 - with a `gitlab` section: `glab` is missing, has no token for the host, cannot read it from the keyring or takes longer than 10 seconds. This is the only `glab` call at start. Later `glab` runs only after a 401: at most once at exit and at most once per GitLab change during the session, see [gitlab.md](gitlab.md#host-token)
 - `aws` is missing while AWS profiles are set

@@ -16,6 +16,7 @@ The container runs `claude` from the [image](image.md) with the project dir and 
 | `-i` | always | |
 | `-t` | only if stdin and stdout are both terminals | with a pipe the output would get CRLF and escapes |
 | `--workdir <project>` | the resolved project path | |
+| image | the full image ID from the image check at start, not the tag | the mise install step and the session run the same image, see [Install step](#install-step) |
 
 Claude Code runs in auto mode. It does not prompt, but a classifier blocks risky actions. The container is the boundary. Auto mode is a second layer.
 
@@ -23,7 +24,7 @@ Claude Code runs in auto mode. It does not prompt, but a classifier blocks risky
 
 `HOME` is the host home path. The path is the same inside, because Claude Code keys project history on it and git worktrees use absolute paths.
 
-The path does not exist in the image. `HOME` is an empty anonymous volume, owned by the developer, and the mounts below sit on top of it. So there is no `.gitconfig`, no shell dotfile and no host config in `HOME`. Other dirs that podman would create as implicit parents of a mount (for example `~/.cache` for a mount at `~/.cache/x`) would be root-owned. Direct children of `HOME` that are mount points are fine. A project dir or added dir under `~/.local` or `~/.cache` makes that dir unwritable for the developer. Then `mise install` cannot create its data, state or cache dir and the start fails with exit 123, see [mise install](#mise-install). Layouts like `~/projects/x` or `~/src/x` are not affected.
+The path does not exist in the image. `HOME` is an empty anonymous volume, owned by the developer, and the mounts below sit on top of it. So there is no `.gitconfig`, no shell dotfile and no host config in `HOME`. Other dirs that podman would create as implicit parents of a mount (for example `~/.cache` for a mount at `~/.cache/x`) would be root-owned. Direct children of `HOME` that are mount points are fine. A project dir or added dir under `~/.local` or `~/.cache` makes that dir unwritable for the developer. Then `mise install` cannot create its data, state or cache dir. This holds for the start install and for the [install step](#install-step), which mounts the project dir under an empty `HOME` volume too. The start fails with exit 123, see [mise install](#mise-install). Layouts like `~/projects/x` or `~/src/x` are not affected.
 
 The volume:
 
@@ -56,6 +57,8 @@ If the mode of `HOME` cannot be set, the script prints a warning and goes on.
 
 The start script runs `mise install` before claude when the project dir has a mise config. So tools pinned in the project are there from the first prompt. For example the Claude Code LSP plugin needs gopls.
 
+Before the session starts, a separate install step fills a mise volume for the project dir, see [mise tool cache](#mise-tool-cache). With a current volume the start install has nothing to do. It still runs, with the same rules as below.
+
 - The project dir has a mise config when it holds one of these files: `mise.toml`, `mise.local.toml`, `.mise.toml`, `.mise.local.toml`, `mise/config.toml`, `.mise/config.toml`, `.config/mise.toml`, `.config/mise/config.toml`, `.config/mise/mise.toml` or `.tool-versions`.
 - Only the project dir is checked, not its parents and not the added dirs. A project with only other mise files, such as `conf.d` fragments, gets no install.
 - Without a mise config nothing runs and nothing is printed.
@@ -77,10 +80,172 @@ Trust:
 
 Costs, accepted for now:
 
-- Tools are lost when the container ends. So every start downloads them again and takes longer. A persistent tool cache is a follow-up, see [../roadmap.md](../roadmap.md).
+- Tools that the session installs itself, for example with `mise use`, are lost when the container ends. The tools of the project config last in the mise volume. A cold volume, for example after an image build, downloads them again.
 - mise connects directly and has anonymous GitHub rate limits, see [image.md](image.md#contents). A start that hits the limit fails.
 - The project config decides what is installed, and the agent can write it. The install runs in the container, like anything the agent runs.
-- The project config can also come from upstream content, such as a fetched branch or a cloned repo. It can run code at every start, before the user types anything. That code has the session env: the Claude token, access through the GitHub proxy and the GitLab token. It still runs inside the container.
+- The project config can also come from upstream content, such as a fetched branch or a cloned repo. It can run code at every start, before the user types anything. In the start install that code has the session env: the Claude token, access through the GitHub proxy and the GitLab token. It still runs inside the container.
+- More risks of the tool cache are in [Accepted risks](#accepted-risks).
+
+## mise tool cache
+
+Each project dir with a mise config gets its own named volume for `/opt/mise`. A separate install step fills it before the session starts, without any session secret. The session sees the volume through a podman overlay, so nothing it writes there survives. A warm start then finds every tool in place.
+
+### mise volume
+
+- Name: `stillsuit-mise-<12 hex>`. The hex is the start of a sha256 over the resolved project dir, the same path that `MISE_TRUSTED_CONFIG_PATHS` gets.
+- One volume per project dir. Volumes are never shared across project dirs. Two worktrees of one repo are two project dirs and get two volumes.
+- Label `stillsuit.mise.project=<resolved project dir>`. It is set at creation. Prune uses it to find the volumes and their project dirs.
+- stillsuit creates the volume at start, with `podman volume create`, when the project dir has a mise config and the volume does not exist.
+- The stop step and the sweep remove containers with `podman rm -f -v`. `-v` removes anonymous volumes only, so the mise volume stays.
+- The image dir `/opt/mise` is empty, root-owned and mode 0777. On the first mount of a new, empty named volume, podman copies the image dir into the volume. It also gives the volume root the owner and mode of the image dir, so the run user can write it in the install step. The install step does not pass `nocopy`. A wipe creates a new volume, so this holds after a wipe too.
+
+The stamp:
+
+- The volume carries a stamp: the ID of the image it was filled under. The image ID is the full podman image ID of the image the session runs. It changes on every build, also when the tag stays.
+- The stamp is a host file, `~/.local/state/stillsuit/mise/<volume name>.stamp`, next to the lock. Only stillsuit writes it. It is readable without a container, also on macOS.
+- A stamp inside the volume would be forgeable by the install step. A volume label cannot change after creation, so it cannot say "filled successfully".
+- A stamp is stale when no existing image with a `stillsuit:` tag has its ID. A missing stamp counts as stale. This needs no config, so the prune command can use it too.
+- Drift between stamp and volume is harmless. A volume removed by hand comes back empty with no stamp and is filled again.
+
+Without a mise config in the project dir, by the file list and the rule of [mise install](#mise-install):
+
+- no volume is created, no lock is taken and no install step runs
+- nothing is mounted at `/opt/mise`. The session gets the empty image dir
+- an existing volume of this project dir is not touched. Prune removes it later by its rules, see [image.md](image.md#old-images) and [control.md](control.md#prune)
+
+Tests never touch real volumes or real lock and stamp files:
+
+- Test volumes use the prefix `stillsuit-test-mise-` and the label `stillsuit-test.mise.project`, like the `stillsuit-test:` images. Prune in tests sees only these. The stale rule there looks at `stillsuit-test:` images.
+- Tests use their own state dir for lock and stamp files.
+
+### Install step
+
+At every start with a mise config, a separate container runs `mise install` into the volume. Then it exits. With a current volume and no config change it has nothing to do and takes a fraction of a second.
+
+It runs after the image check and the cleanup of old images and volumes. The AWS files, the GitHub proxy and the SSH agent filter do not exist yet. See [session.md](session.md#start) step 10.
+
+Container:
+
+- the image ID checked at start, not the tag. The session container uses the same ID
+- the same run settings as the session: `--rm`, `--init`, `--userns=keep-id`, `--user UID:GID`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--http-proxy=false`, the session label and a random `stillsuit-` name. So the sweep removes a container left by a crashed start
+- no stdin and no `-t`. Its stdout and stderr both go to the stderr of stillsuit, as the start install does
+- the same network settings as the session, so an upstream proxy on the host loopback works, see [Network](#network)
+- `--workdir` is the resolved project dir
+- it runs `mise install` directly, not the start script
+
+The install container is registered for removal before it runs, like the session container. On Ctrl-C or a failed start during the install step, the stop step removes it by name with `podman rm -f -v`, see [session.md](session.md#stop).
+
+Mounts:
+
+| Host | Container | Mode |
+| --- | --- | --- |
+| empty anonymous volume, `U=true`, removed with the container | `HOME`, the host home path | rw |
+| the project dir, symlinks resolved | same path | ro |
+| the mise volume | `/opt/mise` | rw |
+
+Nothing else is mounted. No added dirs, no `~/.claude`, no session dir files, no AWS, GitLab or SSH files.
+
+The project dir stays ro. With the mise lockfile setting on, `mise install` may want to write `mise.lock` there. It then fails and the start ends with exit 123. This is a known limit.
+
+Env:
+
+- `HOME`, the host home path
+- `MISE_TRUSTED_CONFIG_PATHS`, the resolved project dir
+- `MISE_CEILING_PATHS`, the parent of the project dir
+- the upstream proxy variables, by the same rules as the session, see [Upstream proxy env](#upstream-proxy-env)
+- the image env, such as `MISE_DATA_DIR` and `PATH`
+
+No session secret reaches it. No Claude token, no GitHub proxy URL or password, no GitLab token, no SSH agent filter address or password, no git config. The GitHub proxy and the SSH agent filter do not run yet at this point.
+
+The trust and ceiling rules are the same as for the start install. Implicit parent dirs under `HOME` are root-owned here too. So a project dir under `~/.local` or `~/.cache` fails the install step, as it fails the start install, see [Home dir](#home-dir).
+
+### Lock
+
+stillsuit holds a host lock per volume while it works on the volume. Two cold installs into one volume at once can leave a tool half installed, and mise then counts it as installed.
+
+- File: `~/.local/state/stillsuit/mise/<volume name>.lock`, `flock`, in a dir with mode 0700.
+- It is taken before the in-use check and the stamp check. It is held through the wipe, the install step and the stamp write, until the session container runs.
+- "Runs" means: the check of [session.md](session.md#start) step 18 sees the container running (`podman container inspect`, `State.Running`). If `podman run` of step 17 returns first, the lock is released then.
+- Holding it until then means a second start always sees the first session container when it checks if the volume is in use.
+- A start in another project dir uses another lock and never waits.
+- If the lock is held, stillsuit prints one line on stderr that it waits for another start of this project to fill the mise volume. It waits without a time limit. Ctrl-C ends the start with 130, as any Ctrl-C during the start.
+- If the lock file cannot be created or opened, or the lock call fails, the start ends with exit 1. This also covers file systems without locks. The message names the lock file.
+- A failure to create the volume is exit 1 too. The message names the volume and shows the podman stderr.
+- After a start takes the lock, it checks that the file at the path is still the file it locked, as for the session lock in [session.md](session.md#session-dir). Prune may have deleted it. The start then locks the new file.
+
+### Refill
+
+Under the lock, in this order:
+
+1. Check if a container uses the volume, with `podman ps --filter volume=<name>`. If one does, it is a running session of the same project dir. podman cannot remove a volume in use, and changing the lower dir of a live overlay is undefined.
+   - Plain start: skip all steps below. Print a warning on stderr and start on the volume as it is. The stamp stays unchanged. The start install in the session fills gaps in its overlay.
+   - `--rebuild-mise`: exit 1. The message names the running session.
+2. Read the stamp. If it differs from the image ID of this start, or is missing, or `--rebuild-mise` is given, wipe the volume: remove it with `podman volume rm` and create it again with its label. stillsuit prints one line on stderr that the mise volume is filled again, and why.
+3. Delete the stamp.
+4. Run the install step.
+5. If it succeeds, write the image ID as the stamp.
+
+So any failed or interrupted install leaves no stamp, and the next start wipes and refills the volume. An image rebuild from any project invalidates every project's volume. Each volume is refilled at the next start in its project dir, not before.
+
+Failures:
+
+| Case | Exit | Message |
+| --- | --- | --- |
+| `mise install` in the install step exits with 1 to 128, except 125 to 127 | 123 | says that the mise install step failed, with the mise exit code. No session starts |
+| mise in the install step exits above 128 | that code | as above. Such a code means a signal, for example Ctrl-C |
+| `podman run` of the install step exits 125, 126 or 127 | that code | a podman error, see [cli.md](cli.md#exit-codes) |
+| the lock cannot be taken, or the volume cannot be created or removed for the wipe | 1 | names the lock file or the volume, with the podman stderr |
+| `--rebuild-mise` while a session of the same project dir uses the volume | 1 | names the running session |
+| Ctrl-C while waiting for the lock or during the install step | 130 | as any Ctrl-C during the start |
+
+- Every failure leaves the stamp missing. The next start wipes and refills.
+- The message of a failed install step is distinct from the message of a failed start install in the session. Both use 123.
+- On every error the session log path is printed, as for every start error.
+- The session log gets one line each for: the in-use check result, the stamp check result, a wipe, the install step exit code and the stamp write.
+
+### Session mount
+
+The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
+
+- Reads see the volume. Writes go to a throwaway upper layer that ends with the container.
+- `mise install`, `mise use` and new tools work in the session. Nothing of it survives. The next session sees the volume as the install step left it.
+- A plain read-only mount does not work. Every writing mise command fails, also `mise install` with nothing to do, because it always reshims.
+- If podman rejects `:O`, the start fails with the podman error. There is no fallback to a rw mount or to no volume.
+
+### Accepted risks
+
+- The agent can write a mise config or a script it runs. That shapes the volume at the next start. The install step runs it without secrets, and only this project dir's volume is affected.
+- The start install in the session still loads the project config with the session env. So the secret exposure of [overview.md](overview.md#accepted-risks) stays the same. What changes: the result of the install step now lasts across sessions of the project dir.
+- A binary planted in the volume survives `git clean -fdx` and a fresh checkout in the same dir. `--rebuild-mise` or a new image removes it.
+- Every project dir with a mise config leaves a volume until prune removes it. There is no automatic prune at a start without a build.
+- An image rebuild makes the next start in every project a cold install, with the anonymous GitHub rate limit of mise.
+- A long cold install of one start makes a second start in the same project dir wait.
+- A plain start next to a running session of the same project dir skips the install step. It starts on the volume as it is, even with a stale stamp.
+- `GOMODCACHE` and `GOCACHE` stay in `HOME` and are lost with it. They only matter when a tool that builds from source changes version.
+- The image removal race gets wider, see [image.md](image.md#old-images).
+
+### Rejected ideas
+
+| Idea | Why not |
+| --- | --- |
+| Keep `--rebuild` as an alias | Dropped by decision. It is an error, so old habits fail loudly. |
+| A persistent `/opt/mise` volume per project, mounted rw in the session | The session writes to it with secrets present, and an agent can plant binaries that the next session runs. |
+| A shared `/opt/mise` volume | An agent could plant a binary that a later session in any project runs. |
+| A shared cache volume, filled by a throwaway container and mounted with `:O` | One malicious project config poisons the cache for all projects. |
+| A read-only mount of the host mise dir | mise keeps one platform per data dir. On macOS the binaries are darwin builds. On Linux it needs the same arch and a compatible glibc. Some tools bake in their install path. It also exposes every host tool. |
+| Host mise installing for the container platform | mise has no such option. It would run the agent-written config on the host, and tools that compile would need a cross toolchain. |
+| An image per project, built from its mise config | Needs an image build at start, a key and image pruning. The volume with an install step gives the same protection with less machinery. |
+| An image per config hash, shared across projects | A config can reference other project files outside the hash. A second project would get an image built with the first project's files. |
+| An image per tool version, mounted with `--mount type=image` | Needs a tool list per project, which means asking mise. Tool options from the config get lost. |
+| A tool list from `mise ls --current --json` as build input and hash | `mise ls` loads the agent-written config, so it must run in a throwaway container. It needs offline mode, or mise drops tools it cannot resolve with only a warning. More moving parts than a per-project key. |
+| One image layer per tool | A change to an early layer rebuilds every later one. |
+| Cache only tools with prebuilt binaries | Misses the slow part, tools that build from source like gopls. |
+| A larger official base image | Saves at most the apt and AWS CLI layers, which rarely run. The refresh layer runs on every build anyway. |
+| No cache, accept the install time | 20 to 45 s on every start. |
+| A plain read-only session mount | Every writing mise command fails, also a no-op `mise install`. |
+| Fall back to a rw mount when podman rejects `:O` | The session would write to the volume with secrets present. |
+| The stamp as a file inside the volume | The install step runs agent config with the volume rw and could forge it. |
+| Mount the project dir rw in the install step | Not needed yet. Revisit only if a real project needs a `mise.lock` write. |
 
 ## Mounts
 
@@ -99,12 +264,14 @@ Costs, accepted for now:
 | status line and hook files under `~/.claude`, see [Settings copy](#settings-copy) | same path | ro |
 | `~/.claude/projects/<this project>/` | same path | rw |
 | session `claude-memory/` (empty) | `~/.claude/projects/<this project>/memory/` | rw |
+| the mise volume of the project dir, only with a mise config, see [Session mount](#session-mount) | `/opt/mise` | overlay (`:O`), writes end with the container |
 
 Rules:
 
 - The session dir itself is never mounted. Its `session.json` and `control.sock` stay out of the container, see [control.md](control.md#control-channel).
 - Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, `~/.config/glab-cli`, the host `~/.ssh` or anything at `~/.ssh`.
 - Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
+- The `/opt/mise` mount is not under `HOME`, so it has no ordering rule with the other mounts.
 - The project dir and the added dirs come right after the `HOME` volume. The project dir comes first, then the added dirs in the order given.
 - An added dir that contains the project dir replaces the project mount. Both would be read-write at the same path, so the project dir has no mount of its own. podman binds the added dir recursively, so the project dir is visible through it. claude still starts in the project dir.
 - An added dir under `HOME` sits on top of the `HOME` volume like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
@@ -134,7 +301,7 @@ Rules:
 - Dirs that stillsuit creates in the session `claude/` dir on the way to a mount target allow `go+x`.
 - If stillsuit creates `~/.claude/projects/<this project>/` on NFS, it creates it with mode 0711. It is the outer mount of the empty `memory/` mount.
 - stillsuit never changes the mode of a dir it did not create.
-- On Linux, at start, stillsuit checks the dirs it did not create, see [session.md](session.md#start) step 15. For each nested mount whose outer mount source is on NFS, every dir from the root of the outer mount down to the parent of the target must allow `go+x`. stillsuit finds NFS with `statfs`. Dirs on a local file system are never checked. On macOS podman machine reaches the home dir through the VM share, not as a subuid, so there is no check.
+- On Linux, at start, stillsuit checks the dirs it did not create, see [session.md](session.md#start) step 16. For each nested mount whose outer mount source is on NFS, every dir from the root of the outer mount down to the parent of the target must allow `go+x`. stillsuit finds NFS with `statfs`. Dirs on a local file system are never checked. On macOS podman machine reaches the home dir through the VM share, not as a subuid, so there is no check.
 - If a dir fails the check, stillsuit exits with code 1 before the container starts. The message says the dirs are on NFS and need `go+x`, and names each one. It prints the command to fix it: `chmod go+x` followed by all failing dirs as absolute paths, quoted for the shell where needed.
 
 With the mounts above, the only dir of the developer that the check can fail on is an existing `~/.claude/projects/<this project>/`. At start the project dir and the added dirs never nest, because a dir inside another one gets no mount of its own, see [cli.md](cli.md#added-dirs). A dir added during the session needs no check. The dir mount helper creates and opens its mount targets as the developer, not as a subuid, so no `go+x` check applies, see [Dirs in a running session](#dirs-in-a-running-session).
@@ -385,7 +552,7 @@ SSH to the allowed hosts goes out directly, like all other traffic. The agent fi
 | --- | --- | --- |
 | Runtime | podman machine, which must share the home dir (the default) | rootless podman with pasta |
 | Reach the host loopback | `host.containers.internal` is forwarded to the host loopback by gvproxy | stillsuit adds the pasta mapping below |
-| Tested | yes | Ubuntu 26.04 with podman 5.7, all integration tests pass. Ubuntu 24.04 with podman 4.9, the container integration tests pass. SELinux hosts are not supported |
+| Tested | yes | Ubuntu 26.04 with podman 5.7, all integration tests pass. Ubuntu 24.04 with podman 4.9, the container integration tests from before the mise volume passed, the mise volume tests did not run, and a manual check of a named volume mounted `:O` passed (nested, rootless, `--userns=keep-id`). SELinux hosts are not supported |
 
 ### macOS
 
