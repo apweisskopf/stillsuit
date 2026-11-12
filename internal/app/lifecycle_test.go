@@ -324,10 +324,21 @@ func TestPreflight(t *testing.T) {
 }
 
 func TestParsePs(t *testing.T) {
-	got := parsePs("c1 abc\n\nc2 def\njunk\nc3\n")
-	want := []labelled{{"c1", "abc"}, {"c2", "def"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %v", got)
+	got, err := parsePs(`[
+{"Names":["c1"],"Labels":{"stillsuit.session":"abc","other":"x"}},
+{"Names":["c2"],"Labels":null},
+{"Names":["c3"],"Labels":{"other":"x"}},
+{"Names":[],"Labels":{"stillsuit.session":"def"}},
+{"Names":["c4"],"Labels":{"stillsuit.session":"ghi"}}]`)
+	want := []labelled{{"c1", "abc"}, {"c4", "ghi"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, err %v", got, err)
+	}
+	if got, err := parsePs("[]"); err != nil || len(got) != 0 {
+		t.Errorf("empty: got %v, err %v", got, err)
+	}
+	if _, err := parsePs("junk"); err == nil {
+		t.Error("no error for bad JSON")
 	}
 }
 

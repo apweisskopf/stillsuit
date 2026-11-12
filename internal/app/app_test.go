@@ -1343,7 +1343,7 @@ func TestRemoveContainerWithVolume(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	log = stubPodman(t, "dead-c dead")
+	log = stubPodman(t, `[{"Names":["dead-c"],"Labels":{"stillsuit.session":"dead"}}]`)
 	removed, err := sweepContainers(home)
 	if err != nil || !reflect.DeepEqual(removed, []string{"dead-c"}) {
 		t.Fatalf("removed %v, err %v", removed, err)
@@ -1352,5 +1352,40 @@ func TestRemoveContainerWithVolume(t *testing.T) {
 	calls := strings.Split(strings.TrimSuffix(string(b), "\n\n"), "\n\n")
 	if len(calls) != 2 || !strings.HasPrefix(calls[0], "ps\n") || calls[1] != "rm\n-f\n-v\n--ignore\ndead-c" {
 		t.Errorf("sweep calls %q", calls)
+	}
+}
+
+// The sweep reads podman 5 ps JSON, where Names is a list and Labels a map,
+// and removes only the containers of dead sessions.
+func TestSweepContainersPodman5JSON(t *testing.T) {
+	home := t.TempDir()
+	live, err := session.New(t.TempDir(), home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	ps := `[
+{"Id":"1","Names":["stillsuit-live"],"Labels":{"stillsuit.session":"` + filepath.Base(live.Dir) + `","org.opencontainers.image.title":"x"}},
+{"Id":"2","Names":["stillsuit-dead"],"Labels":{"stillsuit.session":"dead"}},
+{"Id":"3","Names":["unlabelled"],"Labels":null}]`
+	log := stubPodman(t, ps)
+	removed, err := sweepContainers(home)
+	if err != nil || !reflect.DeepEqual(removed, []string{"stillsuit-dead"}) {
+		t.Fatalf("removed %v, err %v", removed, err)
+	}
+	b, _ := os.ReadFile(log)
+	calls := strings.Split(strings.TrimSuffix(string(b), "\n\n"), "\n\n")
+	if len(calls) != 2 || !strings.Contains(calls[0], "--format\njson") || calls[1] != "rm\n-f\n-v\n--ignore\nstillsuit-dead" {
+		t.Errorf("sweep calls %q", calls)
+	}
+
+	log = stubPodman(t, "[]")
+	removed, err = sweepContainers(home)
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("empty: removed %v, err %v", removed, err)
+	}
+	b, _ = os.ReadFile(log)
+	if strings.Contains(string(b), "rm\n") {
+		t.Errorf("rm called on empty output: %q", b)
 	}
 }

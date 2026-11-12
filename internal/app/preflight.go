@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -258,25 +259,37 @@ func sweepContainers(home string) ([]string, error) {
 	e := hostEnv()
 	ctx := context.Background()
 	out, err := e.run(ctx, "podman", "ps", "-a", "--filter", "label="+container.LabelSession,
-		"--format", `{{.Names}} {{index .Labels "`+container.LabelSession+`"}}`)
+		"--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("podman ps: %v: %s", err, strings.TrimSpace(out))
 	}
-	return removeOrphans(home, parsePs(out), removeContainer)
+	cs, err := parsePs(out)
+	if err != nil {
+		return nil, err
+	}
+	return removeOrphans(home, cs, removeContainer)
 }
 
 // labelled is a container with a session label.
 type labelled struct{ name, session string }
 
-// parsePs reads the output of the podman ps format above.
-func parsePs(out string) []labelled {
+// parsePs reads the JSON output of podman ps. Names is a list and Labels is
+// a map or null. It skips containers without a name or a session label.
+func parsePs(out string) ([]labelled, error) {
+	var ps []struct {
+		Names  []string
+		Labels map[string]string
+	}
+	if err := json.Unmarshal([]byte(out), &ps); err != nil {
+		return nil, fmt.Errorf("podman ps: %w", err)
+	}
 	var l []labelled
-	for _, line := range strings.Split(out, "\n") {
-		if f := strings.Fields(line); len(f) == 2 {
-			l = append(l, labelled{f[0], f[1]})
+	for _, p := range ps {
+		if s := p.Labels[container.LabelSession]; s != "" && len(p.Names) > 0 {
+			l = append(l, labelled{p.Names[0], s})
 		}
 	}
-	return l
+	return l, nil
 }
 
 // removeOrphans removes the containers whose session is dead. It continues
