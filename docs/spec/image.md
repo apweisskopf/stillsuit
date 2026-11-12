@@ -105,7 +105,7 @@ Accepted risk: a build can remove the image of a session that checked its image 
 After the old images are removed, stillsuit removes every mise volume with a stale stamp, see [container.md](container.md#mise-volume). It runs after the image removal, so the stamps of removed images are stale.
 
 - It skips a volume whose lock is held. It takes the lock without waiting.
-- It removes with `podman volume rm`, without `--force`. podman refuses to remove a volume that a container uses. Such a volume stays and is refilled at its next start.
+- It removes with `podman volume rm`, without `--force`. podman refuses to remove a volume that a container uses, running or stopped. Such a volume stays and is refilled at its next start.
 - The stamp file and the lock file of a removed volume are deleted, the lock last and while held.
 - A stamp file with no volume is deleted.
 - Each removed volume gets one stderr line and one log line with its name and project dir.

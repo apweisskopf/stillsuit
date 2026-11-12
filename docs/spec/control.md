@@ -293,7 +293,7 @@ Rules:
 - It takes no argument and no flag except `-h` and `--help`. An argument or an unknown flag is exit 2.
 - It never builds an image and never reads the config file.
 - Output: one stderr line per removed volume, with its name and project dir. Nothing on stdout.
-- A volume in use is skipped with a stderr line. It is not an error.
+- A volume that matches but that a container uses, running or stopped, is skipped with a stderr line. It is not an error.
 - Exit 0 when it ran, also with nothing to remove. Exit 1 when podman is not usable or a removal fails for another reason than use.
 - It refuses to run as root, like every command.
 

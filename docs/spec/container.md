@@ -177,9 +177,9 @@ stillsuit holds a host lock per volume while it works on the volume. Two cold in
 
 Under the lock, in this order:
 
-1. Check if a container uses the volume, with `podman ps --filter volume=<name>`. If one does, it is a running session of the same project dir. podman cannot remove a volume in use, and changing the lower dir of a live overlay is undefined.
-   - Plain start: skip all steps below. Print a warning on stderr and start on the volume as it is. The stamp stays unchanged. The start install in the session fills gaps in its overlay.
-   - `--rebuild-mise`: exit 1. The message names the running session.
+1. Check if a container uses the volume, with `podman ps -a --filter volume=<name>`. Any container counts, running or stopped. Mostly it is a running session of the same project dir. podman cannot remove a volume that a container uses, also a stopped one, and changing the lower dir of a live overlay is undefined.
+   - Plain start: skip all steps below. Print a warning on stderr that a container uses the volume, with its name, and start on the volume as it is. The stamp stays unchanged. The start install in the session fills gaps in its overlay.
+   - `--rebuild-mise`: exit 1. The message says that a container uses the volume and names it.
 2. Read the stamp. If it differs from the image ID of this start, or is missing, or `--rebuild-mise` is given, wipe the volume: remove it with `podman volume rm` and create it again with its label. stillsuit prints one line on stderr that the mise volume is filled again, and why.
 3. Delete the stamp.
 4. Run the install step.
@@ -195,7 +195,7 @@ Failures:
 | mise in the install step exits above 128 | that code | as above. Such a code means a signal, for example Ctrl-C |
 | `podman run` of the install step exits 125, 126 or 127 | that code | a podman error, see [cli.md](cli.md#exit-codes) |
 | the lock cannot be taken, or the volume cannot be created or removed for the wipe | 1 | names the lock file or the volume, with the podman stderr |
-| `--rebuild-mise` while a session of the same project dir uses the volume | 1 | names the running session |
+| `--rebuild-mise` while a container uses the volume, running or stopped | 1 | says that a container uses the volume and names it |
 | Ctrl-C while waiting for the lock or during the install step | 130 | as any Ctrl-C during the start |
 
 - Every failure leaves the stamp missing. The next start wipes and refills.
@@ -220,7 +220,7 @@ The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
 - Every project dir with a mise config leaves a volume until prune removes it. There is no automatic prune at a start without a build.
 - An image rebuild makes the next start in every project a cold install, with the anonymous GitHub rate limit of mise.
 - A long cold install of one start makes a second start in the same project dir wait.
-- A plain start next to a running session of the same project dir skips the install step. It starts on the volume as it is, even with a stale stamp.
+- A plain start skips the install step while a container uses the volume, mostly a running session of the same project dir. It starts on the volume as it is, even with a stale stamp. A stopped container left behind keeps the volume in this state until it is removed.
 - `GOMODCACHE` and `GOCACHE` stay in `HOME` and are lost with it. They only matter when a tool that builds from source changes version.
 - The image removal race gets wider, see [image.md](image.md#old-images).
 

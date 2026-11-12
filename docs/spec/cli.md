@@ -208,7 +208,7 @@ These are the codes of a session start. Commands have their own, see [control.md
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, SSH agent filter, container), `--rebuild-mise` while a session of the same project dir uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
+| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
 | 2 | bad arguments, `--bare`, `--rebuild`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
