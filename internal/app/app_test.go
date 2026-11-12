@@ -491,6 +491,32 @@ func TestFailingStepCleansUpWhatWasSetUp(t *testing.T) {
 	}
 }
 
+// A project dir that the real preflight refuses for the podman storage dir
+// ends the start with exit code 2, like the other refused dirs.
+func TestRunStorageDirRefusedExit2(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	reads := 0
+	st.preflight = func(ctx context.Context, o Options, writable []string) (sshSetup, string, error) {
+		r.events = append(r.events, "preflight")
+		return preflight(ctx, storageEnv([]string{o.ProjectDir}, nil, &reads), o, writable)
+	}
+	var stderr bytes.Buffer
+	code, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir:  t.TempDir(),
+		Home:       r.home,
+		ProjectDir: t.TempDir(),
+		Stderr:     &stderr,
+	})
+	if code != 2 || err == nil || !strings.Contains(err.Error(), "it overlaps the podman storage dir") {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if want := []string{"open log", "repo check", "preflight", "close log"}; !reflect.DeepEqual(r.events, want) {
+		t.Errorf("events:\n got %v\nwant %v", r.events, want)
+	}
+}
+
 func TestContainerFailureStillRemovesContainer(t *testing.T) {
 	r := &recorder{code: 125, runErr: errors.New("podman failed")}
 	code, err, _ := doRun(t, r, t.Context())

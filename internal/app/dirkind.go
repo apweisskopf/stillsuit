@@ -514,9 +514,22 @@ func (k *dirKind) Add(ctx context.Context, args json.RawMessage) (json.RawMessag
 		return fail(reason, err)
 	}
 
-	// The checks of the start, on every path.
+	// The checks of the start, on every path. The storage dir check needs
+	// podman, as in the preflight.
+	var storage []string
+	if k.cfg.Platform.storage != nil {
+		s, err := k.cfg.Platform.storage(ctx)
+		if err != nil {
+			return fail("storage-dir", control.FailedError("podman is not usable, is the podman machine or service running? %s", oneLine(err.Error())))
+		}
+		storage = s
+	}
 	for _, p := range paths {
-		if reason := refusedReason(p, k.cfg.Home, k.cfg.ConfigDir); reason != "" {
+		reason := refusedReason(p, k.cfg.Home, k.cfg.ConfigDir)
+		if reason == "" {
+			reason = storageReason(p, storage)
+		}
+		if reason != "" {
 			return fail("refused", control.UsageError("refusing add dir %s, %s", p, reason))
 		}
 		if err := container.CheckPath(p); err != nil {

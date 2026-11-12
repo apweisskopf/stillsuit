@@ -75,7 +75,7 @@ stillsuit --rebuild-mise               # wipe and refill the mise tools of this 
 - A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild-image`.
 - `--bare` is refused. It ignores the Claude token.
 - `--rebuild` is gone. Use `--rebuild-image`.
-- The project dir and `--add-dir` refuse your home dir, `~/.ssh`, `~/.aws`, `~/.claude`, `/tmp`, system dirs and the podman storage dir.
+- The project dir and `--add-dir` refuse your home dir, `~/.ssh`, `~/.aws`, `~/.claude`, `/tmp`, system dirs and the podman storage dirs.
 - Two sessions can run in the same project dir.
 - `stillsuit -h` shows the usage and the version.
 

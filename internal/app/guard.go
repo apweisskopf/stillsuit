@@ -94,6 +94,59 @@ func refusedReason(dir, home, configDir string) string {
 	return ""
 }
 
+// storageReason says why dir must not be mounted because of a podman
+// storage dir, or returns "" if it may. dir must have its symlinks
+// resolved. The storage dirs, graphroot and the volume path, hold the mise
+// volumes of all projects. A dir that is, contains or lies inside one
+// gives write access past the overlay. No storage dirs match nothing, as
+// on macOS, see storageDirsOn.
+func storageReason(dir string, storage []string) string {
+	for _, d := range storage {
+		s := resolveLoose(d)
+		if same, inside := relate(dir, s); same || inside {
+			return fmt.Sprintf("it overlaps the podman storage dir %s", s)
+		}
+		if _, inside := relate(s, dir); inside {
+			return fmt.Sprintf("it overlaps the podman storage dir %s", s)
+		}
+	}
+	return ""
+}
+
+// refusedDirError is a refused dir that only the preflight finds, as it
+// needs podman. It is a bad argument like the other refused dirs, so its
+// exit code is 2.
+type refusedDirError struct{ msg string }
+
+func (e *refusedDirError) Error() string { return e.msg }
+
+// ExitCode is the exit code of stillsuit for this error.
+func (e *refusedDirError) ExitCode() int { return 2 }
+
+// checkStorageDir refuses the project dir or an added dir that overlaps
+// a podman storage dir. project must be resolved. added are the
+// --add-dir values as given, resolved here again against project with the
+// rules of --add-dir. The messages are the ones of checkProjectDir and
+// resolveAddDirs.
+func checkStorageDir(project string, added []string, home string, storage []string) error {
+	if len(storage) == 0 {
+		return nil
+	}
+	if reason := storageReason(project, storage); reason != "" {
+		return &refusedDirError{fmt.Sprintf("refusing to run in %s, %s", project, reason)}
+	}
+	for _, g := range added {
+		p, err := resolveAddDir(g, project, home)
+		if err != nil {
+			return &refusedDirError{err.Error()}
+		}
+		if reason := storageReason(p, storage); reason != "" {
+			return &refusedDirError{fmt.Sprintf("refusing --add-dir %s (resolved %s), %s", g, p, reason)}
+		}
+	}
+	return nil
+}
+
 // systemDirs are the host dirs that must not be mounted, nor a dir inside
 // or around them. They hold host sockets, such as ssh-agent, gpg-agent and
 // the podman API socket, or they hide parts of the image. A var so tests

@@ -102,7 +102,7 @@ start                                       stop (also after a failed start)
 2. open the log                                change, close the control channel
 3. read the remotes and check the pins,    2. remove the container
    preflight (GitLab host token from glab,
-   podman storage dir), write the pin,
+   podman storage dirs), write the pin,
    print the default grants,
    sweep dead sessions                      3. stop the GitHub proxy and the SSH agent filter
 4. create the session dir,                  4. revoke the GitLab session tokens
@@ -272,10 +272,10 @@ The mise install step is a second container, before the session container:
 
 - It runs `mise install` from the project config, which the agent can write. So it is as untrusted as the session.
 - It gets no session secret: no Claude token, no GitHub proxy, no GitLab token, no SSH agent filter, no git config. None of them is passed to it. The GitHub proxy and the SSH agent filter do not run yet.
-- It mounts the project dir read-only and only the mise volume of this project dir read-write. A planted binary reaches only later sessions of the same project dir. So the volume content is untrusted, even though it lives in the podman storage dir on the host.
+- It mounts the project dir read-only and only the mise volume of this project dir read-write. A planted binary reaches only later sessions of the same project dir. So the volume content is untrusted, even though it lives in a podman storage dir on the host.
 - The session sees the volume only through an overlay, so the session, which has the secrets, never writes it.
 - The stamp that says the volume is current lives on the host, outside every mount. The install step cannot forge it.
-- The podman storage dir holds every volume. It is a refused dir, so no session can mount it and write a volume directly.
+- The podman storage dirs, graphroot and the volume path, hold every volume. They are refused dirs, so no session can mount one and write a volume directly.
 
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 

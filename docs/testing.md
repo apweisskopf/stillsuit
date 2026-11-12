@@ -438,7 +438,7 @@ The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection
     - `stillsuit --rebuild-image`, then a start in this project: the start refills the volume. A start in a second project dir with a mise config refills its own volume too.
     - `stillsuit --rebuild` exits 2 and names the three new flags. `stillsuit --rebuild-mise` in a project without a mise config prints that there is no mise config and starts.
     - delete or move a second project dir that has a volume, then run `stillsuit prune`. Pass: it prints that volume with its project dir and removes it, with its stamp and lock files. A volume of a running session stays. A second run prints nothing and exits 0.
-    - Linux only: `stillsuit --add-dir "$(podman info --format '{{.Store.GraphRoot}}')"` exits 2 with the refused-dir message. So does `stillsuit add dir` of that dir in a running session.
+    - Linux only: `stillsuit --add-dir "$(podman info --format '{{.Store.GraphRoot}}')"` exits 2 with the refused-dir message. So does `stillsuit add dir` of that dir in a running session. The same for `{{.Store.VolumePath}}`.
 
 ### Single checks
 

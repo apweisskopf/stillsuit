@@ -360,6 +360,11 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		if startCtx.Err() != nil {
 			return interrupted(startCtx)
 		}
+		// A refused dir that only the preflight finds is a bad argument.
+		var rd *refusedDirError
+		if errors.As(err, &rd) {
+			return rd.ExitCode(), err
+		}
 		return 1, err
 	}
 

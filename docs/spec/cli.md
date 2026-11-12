@@ -225,16 +225,16 @@ These rules apply to the project dir and to every added dir. stillsuit exits wit
 - `/`, the home dir, or a parent of the home dir
 - `~/.config` itself
 - equal to, a parent of or inside one of: `~/.config/stillsuit`, the stillsuit state dir, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.config/glab-cli`, `~/.claude`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/Library`
-- equal to, a parent of or inside the podman storage dir, `graphroot` from `podman info`
+- equal to, a parent of or inside a podman storage dir: `graphroot` and the volume path from `podman info`
 - equal to, a parent of or inside a system dir: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/tmp`, and on macOS also `/private` and `/System`
 
 System dirs hold host sockets, such as ssh-agent, gpg-agent and the podman API socket. The podman socket would let the agent start a container with the whole disk. Other system dirs hide parts of the image and break the container. "A parent of" matters: `/var` contains `/var/run`. Each system dir is checked as written and with symlinks resolved, because on macOS `/tmp`, `/var` and `/etc` point into `/private`, and on Linux `/var/run` usually points to `/run`. A system dir that does not exist is skipped. Other dirs such as `/opt`, `/srv`, `/mnt` and `/home` are allowed.
 
-The podman storage dir holds the mise volumes of all projects, together with the images, see [container.md](container.md#mise-tool-cache). A session with that dir mounted could write any project's volume directly, past the overlay, and plant binaries there. A dir inside it gives the same access to part of it, for example a volume's `_data` dir gives rw on that volume.
+The podman storage dirs hold the mise volumes of all projects, together with the images, see [container.md](container.md#mise-tool-cache). The volumes live in the volume path. It is `graphroot/volumes` by default, but `volume_path` in containers.conf can put it elsewhere, so both dirs are checked. A session with one of these dirs mounted could write any project's volume directly, past the overlay, and plant binaries there. A dir inside it gives the same access to part of it, for example a volume's `_data` dir gives rw on that volume.
 
-- The project dir or added dir and the storage dir are compared with symlinks resolved, as for the other refused dirs.
-- The check needs podman, so it runs in the preflight, after the check that podman is usable. The exit code is 2 and the message is the usual refused-dir message. `add dir` in a running session runs it too, as it runs every refused-dir check.
-- On macOS the volumes and the storage dir live in the podman machine. `graphroot` is a path inside the machine and matches no host dir, so the check never refuses there. No host dir exposes the volumes.
+- The project dir or added dir and the storage dirs are compared with symlinks resolved, as for the other refused dirs.
+- The check needs podman, so it runs in the preflight. On Linux one `podman info` call reads both dirs and also checks that podman is usable. A hit exits 2 with the usual refused-dir message. An empty or relative path fails like unusable podman, exit 1. `add dir` in a running session runs it too, as it runs every refused-dir check.
+- On macOS the volumes and the storage dirs live in the podman machine. Both are paths inside the machine and match no host dir, so the check never runs there. No host dir exposes the volumes.
 
 For an added dir, the message names the path as given and the resolved path, and says it came from `--add-dir`. The message for a missing path or a path that is not a dir also names the path as given.
 
@@ -248,7 +248,7 @@ stillsuit refuses to run as root (uid 0) and exits with code 1. The container us
 
 Before any side effect or slow step, stillsuit checks the host. It prints one line per problem and exits 1. The pin check runs first. A pin error ends the start alone, before the other checks:
 
-- podman is missing or not usable (for example the podman machine is stopped). After this check the preflight also checks the project dir and the added dirs against the podman storage dir. A hit exits 2, see [Refused dirs](#refused-dirs)
+- podman is missing or not usable (for example the podman machine is stopped). On Linux the same `podman info` call reads the podman storage dirs, and the preflight checks the project dir and the added dirs against them. A hit exits 2, see [Refused dirs](#refused-dirs)
 - `gh` is missing or not logged in to github.com
 - with a `gitlab` section: `glab` is missing, has no token for the host, cannot read it from the keyring or takes longer than 10 seconds. This is the only `glab` call at start. Later `glab` runs only after a 401: at most once at exit and at most once per GitLab change during the session, see [gitlab.md](gitlab.md#host-token)
 - `aws` is missing while AWS profiles are set
