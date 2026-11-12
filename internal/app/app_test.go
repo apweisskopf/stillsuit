@@ -704,7 +704,7 @@ func TestRebuildFlagsReachImageBuild(t *testing.T) {
 		r.home = t.TempDir()
 		_, err := run(t.Context(), t.Context(), st, Options{
 			ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(),
-			Rebuild: want.Rebuild, RebuildAll: want.RebuildAll, Stderr: io.Discard,
+			RebuildImage: want.Rebuild, RebuildAll: want.RebuildAll, Stderr: io.Discard,
 		})
 		if err != nil {
 			t.Fatal(err)

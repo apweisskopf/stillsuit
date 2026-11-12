@@ -11,12 +11,12 @@ import (
 )
 
 func TestParseArgsAfterDoubleDash(t *testing.T) {
-	in := []string{"-p", "--", "--rebuild", "--rebuild-all", "--aws-profile", "x", "--bare", "-h"}
+	in := []string{"-p", "--", "--rebuild-image", "--rebuild-all", "--aws-profile", "x", "--bare", "-h"}
 	a, err := parseArgs(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Rebuild || a.RebuildAll || a.Help || len(a.AWSProfiles) != 0 {
+	if a.RebuildImage || a.RebuildAll || a.Help || len(a.AWSProfiles) != 0 {
 		t.Errorf("got %+v", a)
 	}
 	if !reflect.DeepEqual(a.ClaudeArgs, in) {
@@ -27,7 +27,7 @@ func TestParseArgsAfterDoubleDash(t *testing.T) {
 func TestParseArgsBadProfile(t *testing.T) {
 	for _, args := range [][]string{
 		{"--aws-profile", ""},
-		{"--aws-profile", "--rebuild"},
+		{"--aws-profile", "--rebuild-image"},
 		{"--aws-profile=-x"},
 		{"--aws-profile="},
 	} {
@@ -45,7 +45,7 @@ func TestParseArgsBare(t *testing.T) {
 
 func TestParseArgsHelp(t *testing.T) {
 	for _, h := range []string{"-h", "--help"} {
-		a, err := parseArgs([]string{"--rebuild", h})
+		a, err := parseArgs([]string{"--rebuild-image", h})
 		if err != nil || !a.Help {
 			t.Errorf("%s: %+v %v", h, a, err)
 		}
@@ -176,7 +176,7 @@ func TestParseArgsBadAddDir(t *testing.T) {
 		{"--add-dir"},
 		{"--add-dir", ""},
 		{"--add-dir="},
-		{"--add-dir", "--rebuild"},
+		{"--add-dir", "--rebuild-image"},
 		{"--add-dir=-x"},
 	} {
 		if _, err := parseArgs(args); err == nil {
@@ -216,7 +216,7 @@ func TestParseArgsBadSSHHost(t *testing.T) {
 		{[]string{"--ssh-host"}, "needs a value"},
 		{[]string{"--ssh-host", ""}, "needs USER@HOST"},
 		{[]string{"--ssh-host="}, "needs USER@HOST"},
-		{[]string{"--ssh-host", "--rebuild"}, "needs USER@HOST"},
+		{[]string{"--ssh-host", "--rebuild-image"}, "needs USER@HOST"},
 		{[]string{"--ssh-host=-u@h"}, "needs USER@HOST"},
 		{[]string{"--ssh-host", "h"}, "exactly one @"},
 		{[]string{"--ssh-host=u@h:0"}, "leading zero"},
@@ -261,10 +261,10 @@ func TestUsageHasSSHHost(t *testing.T) {
 func TestParseArgsBareFirstWord(t *testing.T) {
 	for _, args := range [][]string{
 		{"help"},
-		{"--rebuild", "help"},
+		{"--rebuild-image", "help"},
 		{"--add-dir", "../a", "--config=c.json", "fix it"},
 		{"--add-dir", "a", "b"},
-		{"--rebuild", "ps"},
+		{"--rebuild-image", "ps"},
 	} {
 		_, err := parseArgs(args)
 		if err == nil {
@@ -286,9 +286,9 @@ func TestParseArgsBareWordAllowed(t *testing.T) {
 	}{
 		{[]string{"-p", "fix it"}, []string{"-p", "fix it"}},
 		{[]string{"--resume", "ID"}, []string{"--resume", "ID"}},
-		{[]string{"--rebuild", "-p", "fix it"}, []string{"-p", "fix it"}},
+		{[]string{"--rebuild-image", "-p", "fix it"}, []string{"-p", "fix it"}},
 		{[]string{"--", "fix it"}, []string{"--", "fix it"}},
-		{[]string{"--rebuild", "--", "help"}, []string{"--", "help"}},
+		{[]string{"--rebuild-image", "--", "help"}, []string{"--", "help"}},
 		{[]string{"-p", "--", "help"}, []string{"-p", "--", "help"}},
 	} {
 		a, err := parseArgs(tc.in)
@@ -309,7 +309,7 @@ func TestParseArgsAddDirExtraValueHint(t *testing.T) {
 		}
 	}
 	for _, in := range [][]string{
-		{"--rebuild", "b"},
+		{"--rebuild-image", "b"},
 		{"b"},
 		{""},
 	} {

@@ -80,10 +80,12 @@ type Options struct {
 	// GitLab is the gitlab section of the config. Nil turns GitLab
 	// support off: no glab call, no GitLab step, no mount.
 	GitLab *config.GitLab
-	// Rebuild forces an image rebuild that keeps the layer cache.
-	Rebuild bool
+	// RebuildImage forces an image rebuild that keeps the layer cache.
+	RebuildImage bool
 	// RebuildAll forces an image rebuild of every layer.
 	RebuildAll bool
+	// RebuildMise wipes and refills the mise volume of the project dir.
+	RebuildMise bool
 	// ClaudeArgs go to claude unchanged.
 	ClaudeArgs []string
 	// Version is the stillsuit version. It goes into the session record
@@ -582,7 +584,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	built, err := st.ensureImage(startCtx, image.Options{
 		CACertPEM:  authority.CertPEM(),
 		ProxyCAPEM: proxyCA,
-		Rebuild:    o.Rebuild,
+		Rebuild:    o.RebuildImage,
 		RebuildAll: o.RebuildAll,
 		Out:        o.Stderr,
 	})
