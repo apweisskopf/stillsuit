@@ -15,6 +15,8 @@ func TestStartsCommand(t *testing.T) {
 		{[]string{"ps"}, true},
 		{[]string{"exec", "--", "ls"}, true},
 		{[]string{"init"}, true},
+		{[]string{"prune"}, true},
+		{[]string{"--", "prune"}, false},
 		{[]string{"-p", "ps"}, false},
 		{[]string{"--", "ps"}, false},
 		{[]string{"--rebuild-image", "list"}, false},
@@ -28,7 +30,7 @@ func TestStartsCommand(t *testing.T) {
 }
 
 func TestIsCommandWord(t *testing.T) {
-	for _, w := range []string{"add", "list", "remove", "exec", "ps", "init"} {
+	for _, w := range []string{"add", "list", "remove", "exec", "ps", "prune", "init"} {
 		if !isCommandWord(w) {
 			t.Errorf("%s is not a command word", w)
 		}

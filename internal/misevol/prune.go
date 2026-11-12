@@ -34,7 +34,8 @@ type PruneOptions struct {
 //
 // A stamp file with no volume is deleted too. Prune returns an error when
 // podman cannot list the volumes or images, or when a removal fails for
-// another reason than use. Each failed removal also gets a warning.
+// another reason than use. Each failed removal also gets a warning. The
+// error for failed removals is a *NotRemovedError.
 func (s *Store) Prune(ctx context.Context, o PruneOptions) error {
 	p := pruner{s: s, o: o}
 	vols, err := s.Podman.Volumes(ctx, s.LabelKey)
@@ -65,9 +66,20 @@ func (s *Store) Prune(ctx context.Context, o PruneOptions) error {
 		return ctx.Err()
 	}
 	if p.failed > 0 {
-		return fmt.Errorf("prune: %d mise volumes or files could not be removed", p.failed)
+		return &NotRemovedError{Count: p.failed}
 	}
 	return nil
+}
+
+// NotRemovedError is the Prune error when removals failed. Each failed
+// removal already got its own warning.
+type NotRemovedError struct {
+	// Count is the number of volumes and files that stay.
+	Count int
+}
+
+func (e *NotRemovedError) Error() string {
+	return fmt.Sprintf("prune: %d mise volumes or files could not be removed", e.Count)
 }
 
 type pruner struct {

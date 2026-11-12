@@ -187,8 +187,8 @@ Under the lock, in this order:
 
 1. Check if a container uses the volume, with `podman ps -a --filter volume=<name>`. Any container counts, running or stopped. Mostly it is a running session of the same project dir. podman cannot remove a volume that a container uses, also a stopped one, and changing the lower dir of a live overlay is undefined.
    - Plain start: skip all steps below. Print a warning on stderr that a container uses the volume, with its name, and start on the volume as it is. The stamp stays unchanged. The start install in the session fills gaps in its overlay.
-   - `--rebuild-mise`: exit 1. The message says that a container uses the volume and names it.
-2. Read the stamp. If it differs from the image ID of this start, or is missing, or `--rebuild-mise` is given, wipe the volume: remove it with `podman volume rm` and create it again with its label. stillsuit prints one line on stderr that the mise volume is filled again, and why.
+   - `--rebuild-mise`: exit 1. The message says that a container uses the volume and names it. It asks to end that session or remove the container. Stopping it does not help.
+2. Read the stamp. If it differs from the image ID of this start, or is missing, or `--rebuild-mise` is given, wipe the volume: remove it with `podman volume rm` and create it again with its label. stillsuit prints one line on stderr that the mise volume is filled again, and why. A volume created at this start is empty already. It is not wiped and gets no such line. With `--rebuild-mise` it gets one line on stderr instead, that the volume is new and filled for the first time.
 3. Delete the stamp.
 4. Run the install step.
 5. If it succeeds, write the image ID as the stamp.
@@ -203,10 +203,10 @@ Failures:
 | mise in the install step exits above 128 | that code | as above. Such a code means a signal, for example Ctrl-C |
 | `podman run` of the install step exits 125, 126 or 127 | that code | a podman error, see [cli.md](cli.md#exit-codes) |
 | the lock cannot be taken, or the volume cannot be created or removed for the wipe | 1 | names the lock file or the volume, with the podman stderr |
-| `--rebuild-mise` while a container uses the volume, running or stopped | 1 | says that a container uses the volume and names it |
+| `--rebuild-mise` while a container uses the volume, running or stopped | 1 | says that a container uses the volume and names it. It asks to end that session or remove the container |
 | Ctrl-C while waiting for the lock or during the install step | 130 | as any Ctrl-C during the start |
 
-- Every failure leaves the stamp missing. The next start wipes and refills.
+- A failure from Refill step 3 on leaves the stamp missing. The next start wipes and refills. An earlier failure leaves the stamp as it was.
 - The message of a failed install step is distinct from the message of a failed start install in the session. Both use 123.
 - On every error the session log path is printed, as for every start error.
 - The session log gets one line each for: the in-use check result, the stamp check result, a wipe, the install step exit code and the stamp write.

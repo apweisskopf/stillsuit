@@ -229,7 +229,7 @@ func logPaths(ps []string) string {
 	return strings.Join(out, " ")
 }
 
-// record is start step 17. It waits until the container runs, then asks
+// record is start step 18. It waits until the container runs, then asks
 // podman for the rootless mode and runs the helper once. It records the
 // mount namespace of the container and the mount id of each start dir
 // with a mount of its own. On macOS it first reads the machine and its

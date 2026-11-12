@@ -239,11 +239,11 @@ func TestEnsureVolumeAndWipe(t *testing.T) {
 	s, p := testStore(t)
 	ctx := context.Background()
 	name := s.VolumeName("/p")
-	if err := s.EnsureVolume(ctx, name, "/p"); err != nil {
-		t.Fatal(err)
+	if created, err := s.EnsureVolume(ctx, name, "/p"); err != nil || !created {
+		t.Fatal(created, err)
 	}
-	if err := s.EnsureVolume(ctx, name, "/p"); err != nil {
-		t.Fatal(err)
+	if created, err := s.EnsureVolume(ctx, name, "/p"); err != nil || created {
+		t.Fatal(created, err)
 	}
 	if err := s.Wipe(ctx, name, "/p"); err != nil {
 		t.Fatal(err)

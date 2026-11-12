@@ -1145,7 +1145,7 @@ func TestDirEscapedPath(t *testing.T) {
 	}
 }
 
-// Start step 17 runs after the container starts. A failure goes to the
+// Start step 18 runs after the container starts. A failure goes to the
 // session log and does not end the start. With rootful podman the helper
 // does not run.
 func TestRunDirRecordStep(t *testing.T) {

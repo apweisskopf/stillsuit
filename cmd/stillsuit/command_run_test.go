@@ -31,7 +31,7 @@ func (h *harness) deadSession(id string) string {
 
 func TestHelpPrintsUsageOnStdout(t *testing.T) {
 	h := newHarness(t)
-	for _, name := range []string{"ps", "list", "add", "remove", "exec"} {
+	for _, name := range []string{"ps", "list", "add", "remove", "exec", "prune"} {
 		if code := h.run("", name, "-h"); code != 0 {
 			t.Errorf("%s -h: code %d", name, code)
 		}
@@ -74,7 +74,7 @@ func TestRefusesRoot(t *testing.T) {
 	h := newHarness(t)
 	h.startSession(sessionOpts{kinds: allKinds()})
 	h.env.EUID = 0
-	for _, args := range [][]string{{"ps"}, {"list"}, {"add", "aws", "x"}, {"remove", "aws", "x"}, {"exec"}} {
+	for _, args := range [][]string{{"ps"}, {"list"}, {"add", "aws", "x"}, {"remove", "aws", "x"}, {"exec"}, {"prune"}} {
 		if code := h.run("", args...); code != 1 {
 			t.Errorf("%v: code %d", args, code)
 		}

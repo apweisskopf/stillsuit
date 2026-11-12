@@ -37,7 +37,7 @@ func newPruneSetup(t *testing.T) *pruneSetup {
 	p.images["stillsuit-test"] = []string{"live"}
 	add := func(dir, stamp string) string {
 		name := s.VolumeName(dir)
-		if err := s.EnsureVolume(ctx, name, dir); err != nil {
+		if _, err := s.EnsureVolume(ctx, name, dir); err != nil {
 			t.Fatal(err)
 		}
 		if stamp != "" {

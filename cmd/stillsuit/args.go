@@ -228,6 +228,7 @@ Run stillsuit COMMAND -h for the usage of one.
   add     Give a session more of a kind (aws, github or ssh).
   remove  Take something away from a session.
   exec    Run a shell or a command in the container of a session.
+  prune   Remove the mise volumes that are no longer needed.
   init    Not available yet.
 A bare word as the first argument that is not a command is refused. Put "--"
 in front to send a prompt to claude, for example: stillsuit -- "fix it"

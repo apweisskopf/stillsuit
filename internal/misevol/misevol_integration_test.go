@@ -35,7 +35,7 @@ func TestVolumeInUseWithOverlay(t *testing.T) {
 		t.Fatalf("not a test volume: %s", name)
 	}
 	t.Cleanup(func() { exec.Command("podman", "volume", "rm", "-f", name).Run() })
-	if err := s.EnsureVolume(ctx, name, project); err != nil {
+	if _, err := s.EnsureVolume(ctx, name, project); err != nil {
 		t.Fatal(err)
 	}
 	vols, err := s.Podman.Volumes(ctx, s.LabelKey)

@@ -204,16 +204,17 @@ func (s *Store) Stale(ctx context.Context, name string) (bool, error) {
 }
 
 // EnsureVolume creates the volume with its label when it does not exist.
-// The error names the volume and holds the podman stderr.
-func (s *Store) EnsureVolume(ctx context.Context, name, projectDir string) error {
+// It reports whether it created the volume. The error names the volume and
+// holds the podman stderr.
+func (s *Store) EnsureVolume(ctx context.Context, name, projectDir string) (bool, error) {
 	ok, err := s.Podman.VolumeExists(ctx, name)
 	if err != nil {
-		return fmt.Errorf("check mise volume %s: %w", name, err)
+		return false, fmt.Errorf("check mise volume %s: %w", name, err)
 	}
 	if ok {
-		return nil
+		return false, nil
 	}
-	return s.create(ctx, name, projectDir)
+	return true, s.create(ctx, name, projectDir)
 }
 
 func (s *Store) create(ctx context.Context, name, projectDir string) error {
