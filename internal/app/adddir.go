@@ -25,8 +25,9 @@ type AddedDir struct {
 
 // resolveAddDirs resolves the --add-dir values, checks each one against the
 // refused dirs and applies the overlap rules. A relative path is relative to
-// project, the current dir. All errors are bad arguments (exit code 2).
-func resolveAddDirs(given []string, project, home, configDir string) ([]AddedDir, error) {
+// project, the current dir. mise are the mise global dirs, see
+// miseglobal.Files.Refused. All errors are bad arguments (exit code 2).
+func resolveAddDirs(given []string, project, home, configDir string, mise []string) ([]AddedDir, error) {
 	if len(given) == 0 {
 		return nil, nil
 	}
@@ -42,7 +43,7 @@ func resolveAddDirs(given []string, project, home, configDir string) ([]AddedDir
 		if err != nil {
 			return nil, err
 		}
-		if reason := refusedReason(p, home, configDir); reason != "" {
+		if reason := refusedReason(p, home, configDir, mise); reason != "" {
 			return nil, fmt.Errorf("refusing --add-dir %s (resolved %s), %s", g, p, reason)
 		}
 		dirs = append(dirs, AddedDir{Given: g, Path: p})

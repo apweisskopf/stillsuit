@@ -48,6 +48,7 @@ import (
 	"stillsuit/internal/gitlab"
 	"stillsuit/internal/image"
 	"stillsuit/internal/logscrub"
+	"stillsuit/internal/miseglobal"
 	"stillsuit/internal/misevol"
 	"stillsuit/internal/nfs"
 	"stillsuit/internal/session"
@@ -140,6 +141,8 @@ type gitlabToken interface {
 // steps are the actions of a session. Tests replace them.
 type steps struct {
 	geteuid func() int
+	// getenv reads the host env. Nil counts as an empty env.
+	getenv  func(string) string
 	openLog func(home string) (io.WriteCloser, string, error)
 	// repoCheck reads the remotes of the current dir and compares them with
 	// the pins file. An error ends the start.
@@ -200,6 +203,7 @@ type steps struct {
 func realSteps() steps {
 	return steps{
 		geteuid:         os.Geteuid,
+		getenv:          os.Getenv,
 		openLog:         openLog,
 		repoCheck:       realRepoCheck,
 		preflight:       realPreflight,
@@ -411,10 +415,16 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return 2, err
 	}
 	o.ProjectDir = project
-	if err := checkProjectDir(o.ProjectDir, home, o.ConfigDir); err != nil {
+	// The host mise dir and the symlink targets of the global files are
+	// refused dirs. A symlink loop ends the start.
+	miseFiles, err := miseglobal.Find(st.getenv, home)
+	if err != nil {
+		return 1, err
+	}
+	if err := checkProjectDir(o.ProjectDir, home, o.ConfigDir, miseFiles.Refused()); err != nil {
 		return 2, err
 	}
-	added, err := resolveAddDirs(o.AddDirs, o.ProjectDir, home, o.ConfigDir)
+	added, err := resolveAddDirs(o.AddDirs, o.ProjectDir, home, o.ConfigDir, miseFiles.Refused())
 	if err != nil {
 		return 2, err
 	}
@@ -737,6 +747,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		Project:   s.ProjectPath,
 		Home:      home,
 		ConfigDir: o.ConfigDir,
+		Getenv:    st.getenv,
 		Added:     added,
 		Container: runningContainer,
 		Platform:  st.dirs,

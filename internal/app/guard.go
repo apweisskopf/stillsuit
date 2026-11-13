@@ -18,14 +18,16 @@ import (
 //   - equal to, a parent of or inside one of the dirs that hold secrets
 //     or stillsuit state
 //   - equal to, a parent of or inside a system dir, see systemDirs
+//   - equal to, a parent of or inside a mise global dir, see
+//     miseglobal.Files.Refused
 //
 // All paths are compared with symlinks resolved.
-func checkProjectDir(project, home, configDir string) error {
+func checkProjectDir(project, home, configDir string, mise []string) error {
 	proj, err := resolveProject(project)
 	if err != nil {
 		return err
 	}
-	if reason := refusedReason(proj, home, configDir); reason != "" {
+	if reason := refusedReason(proj, home, configDir, mise); reason != "" {
 		return fmt.Errorf("refusing to run in %s, %s", proj, reason)
 	}
 	return nil
@@ -49,8 +51,9 @@ func resolveProject(project string) (string, error) {
 // dir must have its symlinks resolved. The rules are the ones of
 // checkProjectDir and apply to added dirs too. Paths are compared by
 // filesystem identity, see relate, so a path in another case or another
-// Unicode form on a case-insensitive filesystem is caught too.
-func refusedReason(dir, home, configDir string) string {
+// Unicode form on a case-insensitive filesystem is caught too. mise are
+// the mise global dirs, see miseglobal.Files.Refused.
+func refusedReason(dir, home, configDir string, mise []string) string {
 	home = resolveLoose(home)
 	if same, _ := relate(dir, string(filepath.Separator)); same {
 		return fmt.Sprintf("it contains the home dir %s", home)
@@ -84,6 +87,15 @@ func refusedReason(dir, home, configDir string) string {
 		}
 		if _, inside := relate(g, dir); inside {
 			return fmt.Sprintf("it overlaps %s", g)
+		}
+	}
+	for _, m := range mise {
+		m = resolveLoose(m)
+		if same, inside := relate(dir, m); same || inside {
+			return fmt.Sprintf("it overlaps %s, a host mise dir or the target dir of a symlinked mise file", m)
+		}
+		if _, inside := relate(m, dir); inside {
+			return fmt.Sprintf("it overlaps %s, a host mise dir or the target dir of a symlinked mise file", m)
 		}
 	}
 	for _, s := range systemDirs {

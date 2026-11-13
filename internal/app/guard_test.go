@@ -85,7 +85,7 @@ func TestSystemDirsRefused(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkProjectDir(tc.project, home, cfg)
+			err := checkProjectDir(tc.project, home, cfg, nil)
 			if (err == nil) != tc.ok {
 				t.Errorf("checkProjectDir(%s) = %v, want ok=%v", tc.project, err, tc.ok)
 			}
@@ -103,7 +103,7 @@ func TestSystemDirsAddDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	useSystemDirs(t, run)
-	_, err := resolveAddDirs([]string{run}, proj, home, cfg)
+	_, err := resolveAddDirs([]string{run}, proj, home, cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "system dir") {
 		t.Errorf("resolveAddDirs(%s) = %v, want a system dir refusal", run, err)
 	}
@@ -138,7 +138,7 @@ func TestSystemDirsHost(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if refusedReason(r, home, "") == "" {
+		if refusedReason(r, home, "", nil) == "" {
 			t.Errorf("%s (%s) allowed", d, r)
 		}
 	}

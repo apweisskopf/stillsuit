@@ -84,7 +84,7 @@ func TestCheckProjectDir(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkProjectDir(tc.project, home, cfg)
+			err := checkProjectDir(tc.project, home, cfg, nil)
 			if (err == nil) != tc.ok {
 				t.Errorf("checkProjectDir(%s) = %v, want ok=%v", tc.project, err, tc.ok)
 			}

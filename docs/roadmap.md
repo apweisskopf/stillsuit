@@ -9,6 +9,7 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.
 - Prune mise volumes automatically at start. Today only an image build and `stillsuit prune` remove them, see [spec/image.md](spec/image.md#mise-volumes).
+- An option to override refused dirs, for example to work on a dotfiles repo that holds the host global mise config, see [spec/cli.md](spec/cli.md#host-global-mise-dirs).
 - Give the implicit parent dirs of a project dir or added dir under `HOME` their own anonymous volumes, owned by the developer with `U=true` and removed with `rm -v` like `HOME`. Today podman creates them as root, so a project under `~/.local` or `~/.cache` fails the start in `mise install`, see [spec/container.md](spec/container.md#home-dir).
 
 ## Planned

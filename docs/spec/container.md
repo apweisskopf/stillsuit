@@ -220,6 +220,55 @@ The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
 - A plain read-only mount does not work. Every writing mise command fails, also `mise install` with nothing to do, because it always reshims.
 - If podman rejects `:O`, the start fails with the podman error. There is no fallback to a rw mount or to no volume.
 
+### Host global tools
+
+stillsuit takes only the `[tools]` table of the host global mise config file. No settings, env, hooks, tasks or any other table of it is passed on. The options of each tool entry pass as written.
+
+stillsuit reads the host file itself, with a TOML library. It runs no mise on the host, so the host needs no mise for the global tools.
+
+The host file:
+
+- With `MISE_GLOBAL_CONFIG_FILE` set on the host, that file.
+- Otherwise the first of `config.toml`, `mise.toml` and `config.local.toml` that exists in the host mise dir. This is the file `mise config get -g` reads.
+- The host mise dir is the dir of `MISE_GLOBAL_CONFIG_FILE` if set. Else `MISE_CONFIG_DIR` if set, else `$XDG_CONFIG_HOME/mise` if `XDG_CONFIG_HOME` is set, else `~/.config/mise`. An empty or relative value counts as unset.
+- macOS uses the same rules. mise uses `~/.config/mise` there too, not `~/Library`.
+- Symlinks are followed, see the symlink rules below.
+- `conf.d/*.toml` is not read, and no second file is merged in.
+
+stillsuit finds the host mise dir, the host file and its lockfile at step 2 of the start, for the refused dir check, see [session.md](session.md#start). `add dir` in a running session finds them again for its check.
+
+The host lockfile:
+
+- It is `mise.local.lock` when the name of the host file ends in `.local.toml`, else `mise.lock`. `mise lock -g` writes these names.
+- It lies in the dir of the host file as named, not in the dir of a symlink target. mise writes it next to the symlink.
+
+Symlinks of the host file and the host lockfile:
+
+- A chain of symlinks is followed to the end.
+- A broken symlink counts as missing. For the host file, the lookup goes on to the next name.
+- A symlink loop, or a target that cannot be resolved for another reason, ends the start with exit 1. The message names the path. `add dir` exits 1 the same way.
+
+Reading the host file:
+
+- No host file: no global tools. Nothing is printed.
+- A file without a `[tools]` table, or with an empty one: no global tools. Nothing is printed.
+- A file that cannot be read or parsed, or whose `tools` key is not a table: stillsuit prints one warning on stderr and in the log. The start goes on without global tools.
+- The warning names the file and, for a parse error, the line number. stillsuit builds the text from these two only. It never shows the error text of the TOML library, because that can quote the file content.
+- Otherwise the entries of the `[tools]` table are the global tools.
+
+The generated files, in the session dir:
+
+- `mise/config.toml` holds one `[tools]` table with every entry of the host table. There is no filter. Values and options keep their values. Comments and formatting of the host file are not kept.
+- Tool names are written as TOML keys, quoted where TOML needs it, for example `"npm:@scope/pkg"`.
+- Tool entries and option keys may come out in another order than in the host file. Lists keep their order, because the first version of a list is the default.
+- `mise-install/` holds the same `config.toml` and a copy of the host lockfile, if there is one. The copy is named `mise.lock`, whatever the host name, and has the same bytes.
+- The dirs are mode 0700 and the files mode 0600, as the other session dir files. The containers run as the developer's UID, so they can read them.
+- Without global tools, no file is written and no lockfile is copied.
+- If a file cannot be written, the start ends with exit 1. The message names the file.
+- If the host lockfile exists but cannot be read, the start ends with exit 1. The message names the file.
+
+The host mise dir and the symlink target dirs of the host file and the host lockfile are refused dirs, see [cli.md](cli.md#host-global-mise-dirs).
+
 ### Accepted risks
 
 - The agent can write a mise config or a script it runs. That shapes the volume at the next start. The install step runs it without secrets, and only this project dir's volume is affected.

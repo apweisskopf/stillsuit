@@ -208,8 +208,8 @@ These are the codes of a session start. Commands have their own, see [control.md
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x` |
-| 2 | bad arguments, `--bare`, `--rebuild`, a refused project dir or added dir (list below), or an added dir that does not exist or is not a dir |
+| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. |
+| 2 | bad arguments, `--bare`, `--rebuild`, a refused project dir or added dir (list below), the host mise dir and the symlink target dirs of the global mise files included, or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
 | 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only when the session has SSH hosts at start. With an empty allowlist a relay failure is a warning, see [control.md](control.md#setup-at-start). A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |
@@ -226,6 +226,7 @@ These rules apply to the project dir and to every added dir. stillsuit exits wit
 - `~/.config` itself
 - equal to, a parent of or inside one of: `~/.config/stillsuit`, the stillsuit state dir, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.config/glab-cli`, `~/.claude`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/Library`
 - equal to, a parent of or inside a podman storage dir: `graphroot` and the volume path from `podman info`
+- equal to, a parent of or inside the host mise dir, or the dir of the final target of the host global mise file or its lockfile when that is a symlink, see [Host global mise dirs](#host-global-mise-dirs)
 - equal to, a parent of or inside a system dir: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/tmp`, and on macOS also `/private` and `/System`
 
 System dirs hold host sockets, such as ssh-agent, gpg-agent and the podman API socket. The podman socket would let the agent start a container with the whole disk. Other system dirs hide parts of the image and break the container. "A parent of" matters: `/var` contains `/var/run`. Each system dir is checked as written and with symlinks resolved, because on macOS `/tmp`, `/var` and `/etc` point into `/private`, and on Linux `/var/run` usually points to `/run`. A system dir that does not exist is skipped. Other dirs such as `/opt`, `/srv`, `/mnt` and `/home` are allowed.
@@ -243,6 +244,17 @@ stillsuit exits with code 1 when the project path, an added dir path or the home
 stillsuit exits with code 1 when a nested mount on NFS passes a dir without `go+x`. The message names the dirs and prints the `chmod go+x` command to fix them. See [container.md](container.md#nfs).
 
 stillsuit refuses to run as root (uid 0) and exits with code 1. The container user mapping needs a normal user.
+
+### Host global mise dirs
+
+The host global mise config feeds the global tools of every project, see [container.md](container.md#host-global-tools). A session with one of these dirs mounted could change the global tools of every project, and the host config with them. A symlink into a dotfiles repo is the common case.
+
+- The host mise dir is refused, also when it does not exist, as for the other refused dirs. The lookup rules are in [container.md](container.md#host-global-tools), for example `~/.config/mise`, `MISE_CONFIG_DIR` or the dir of `MISE_GLOBAL_CONFIG_FILE`.
+- When the host file is a symlink, the dir of its final target is refused. The same holds for the host lockfile. A link in the middle of a chain is not refused.
+- A broken symlink adds no refused dir.
+- The dirs are compared with symlinks resolved.
+- The host files are found at step 2 of the start, see [session.md](session.md#start). `add dir` in a running session finds them again for its check.
+- A symlink loop, or a target that cannot be resolved for another reason, exits 1. The message names the path.
 
 ## Preflight
 

@@ -121,7 +121,7 @@ func TestResolveAddDirs(t *testing.T) {
 		{".", proj},
 	}
 	for _, tc := range tests {
-		got, err := resolveAddDirs([]string{tc.given}, proj, home, cfg)
+		got, err := resolveAddDirs([]string{tc.given}, proj, home, cfg, nil)
 		if err != nil {
 			t.Errorf("%s: %v", tc.given, err)
 			continue
@@ -140,7 +140,7 @@ func TestResolveAddDirsRelativeToResolvedCwd(t *testing.T) {
 	if err := os.Symlink(proj, cwd); err != nil {
 		t.Fatal(err)
 	}
-	got, err := resolveAddDirs([]string{"../other"}, cwd, home, cfg)
+	got, err := resolveAddDirs([]string{"../other"}, cwd, home, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestResolveAddDirsErrors(t *testing.T) {
 		{"~/.config", []string{"--add-dir ~/.config", "stillsuit config"}},
 	}
 	for _, tc := range tests {
-		_, err := resolveAddDirs([]string{"../other", tc.given}, proj, home, cfg)
+		_, err := resolveAddDirs([]string{"../other", tc.given}, proj, home, cfg, nil)
 		if err == nil {
 			t.Errorf("%s accepted", tc.given)
 			continue
@@ -229,7 +229,7 @@ func TestResolveAddDirsRefusedDirIsSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, given := range []string{elsewhere, filepath.Join(elsewhere, "aws")} {
-		_, err := resolveAddDirs([]string{given}, proj, home, cfg)
+		_, err := resolveAddDirs([]string{given}, proj, home, cfg, nil)
 		if err == nil || !strings.Contains(err.Error(), "overlaps") {
 			t.Errorf("%s: err=%v", given, err)
 		}
@@ -382,17 +382,17 @@ func TestCaseVariantsOnCaseInsensitiveFS(t *testing.T) {
 	}
 	homeUpper := filepath.Join(filepath.Dir(home), "HOME")
 	for _, given := range []string{"~/.SSH", "~/library", homeUpper, "~/.CONFIG", "~/.Config/Stillsuit"} {
-		if _, err := resolveAddDirs([]string{given}, proj, home, cfg); err == nil {
+		if _, err := resolveAddDirs([]string{given}, proj, home, cfg, nil); err == nil {
 			t.Errorf("%s accepted", given)
 		}
 	}
 	for _, p := range []string{filepath.Join(home, "LIBRARY", "x"), homeUpper, filepath.Join(home, ".SSH")} {
-		if err := checkProjectDir(p, home, cfg); err == nil {
+		if err := checkProjectDir(p, home, cfg, nil); err == nil {
 			t.Errorf("project %s accepted", p)
 		}
 	}
 
-	got, err := resolveAddDirs([]string{"../PROJ", "../other", "../OTHER", "SUB"}, proj, home, cfg)
+	got, err := resolveAddDirs([]string{"../PROJ", "../other", "../OTHER", "SUB"}, proj, home, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +419,7 @@ func TestCaseVariantsOnCaseInsensitiveFS(t *testing.T) {
 	if p, err := resolveProject(projUpper); err != nil || p != proj {
 		t.Errorf("resolveProject(%s) = %s, %v, want %s", projUpper, p, err, proj)
 	}
-	got, err = resolveAddDirs([]string{"~/Work/Proj/Sub", "~/WORK", "~/work/OTHER"}, projUpper, home, cfg)
+	got, err = resolveAddDirs([]string{"~/Work/Proj/Sub", "~/WORK", "~/work/OTHER"}, projUpper, home, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

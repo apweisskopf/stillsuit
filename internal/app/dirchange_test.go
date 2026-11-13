@@ -71,6 +71,8 @@ type dirEnv struct {
 	m               *fakeMounter
 	plat            dirPlatform
 	running         bool
+	// env is the fake host env of the session.
+	env map[string]string
 }
 
 func newDirEnv(t *testing.T) *dirEnv {
@@ -110,6 +112,7 @@ func (e *dirEnv) kind(added ...string) *dirKind {
 		Project:   e.proj,
 		Home:      e.home,
 		ConfigDir: e.cfg,
+		Getenv:    func(k string) string { return e.env[k] },
 		Added:     planAddedDirs(e.proj, dirs),
 		Container: func(context.Context) (string, error) {
 			if !e.running {

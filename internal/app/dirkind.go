@@ -16,6 +16,7 @@ import (
 	"stillsuit/internal/control"
 	"stillsuit/internal/currentrepo"
 	"stillsuit/internal/dirmount"
+	"stillsuit/internal/miseglobal"
 )
 
 // Roles of a dir in the list.
@@ -149,6 +150,9 @@ type dirKindConfig struct {
 	Home    string
 	// ConfigDir is refused like at start.
 	ConfigDir string
+	// Getenv reads the host env for the mise global dirs, which are
+	// refused like at start. Nil counts as an empty env.
+	Getenv func(string) string
 	// Added are the planned dirs from --add-dir, see planAddedDirs.
 	Added []AddedDir
 	// Container returns the name of the container while it runs, and an
@@ -524,8 +528,14 @@ func (k *dirKind) Add(ctx context.Context, args json.RawMessage) (json.RawMessag
 		}
 		storage = s
 	}
+	// The mise global files are found again, as they may have changed
+	// since the start.
+	miseFiles, err := miseglobal.Find(k.cfg.Getenv, k.cfg.Home)
+	if err != nil {
+		return fail("mise-global", control.FailedError("%v", err))
+	}
 	for _, p := range paths {
-		reason := refusedReason(p, k.cfg.Home, k.cfg.ConfigDir)
+		reason := refusedReason(p, k.cfg.Home, k.cfg.ConfigDir, miseFiles.Refused())
 		if reason == "" {
 			reason = storageReason(p, storage)
 		}

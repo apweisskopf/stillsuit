@@ -7,7 +7,7 @@ A session is one container run. Its scope comes from the config and the flags at
 Steps run in this order. The cheap checks come first, so a missing login fails before the slow image build.
 
 1. Refuse to run as root.
-2. Check the project dir and the added dirs, see [cli.md](cli.md).
+2. Find the host mise dir, the host global mise file and its lockfile, with symlinks resolved, see [container.md](container.md#host-global-tools). A symlink loop, or a target that cannot be resolved for another reason, ends the start with exit 1. Check the project dir and the added dirs, see [cli.md](cli.md#refused-dirs). The host mise dir and the symlink target dirs of the global files are refused dirs.
 3. Open the session log.
 4. Preflight, see [cli.md](cli.md). Read the remotes of the current repo and compare them with `pins.json`, see [current-repo.md](current-repo.md#pins). This check runs first, and a pin error ends the start alone, before the other preflight checks. Check that the project dir and the added dirs are not a podman storage dir, do not contain one and do not lie inside one, see [cli.md](cli.md#refused-dirs). Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
 5. On the first start in the dir, write its entry to `pins.json` and print the pinned remotes. Print the GitHub default grants and, without a `gitlab` section, the GitLab hint. See [current-repo.md](current-repo.md#output).
