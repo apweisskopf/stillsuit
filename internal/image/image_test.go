@@ -501,8 +501,15 @@ func TestStartScriptMise(t *testing.T) {
 		strings.Contains(start, "export") {
 		t.Error("start script does not run mise install with the ceiling for this command only")
 	}
-	if !strings.Contains(start, "if [ \"$rc\" -gt 128 ]; then\n            exit \"$rc\"\n") {
+	if !strings.Contains(start, "if [ \"$rc\" -gt 128 ]; then\n        exit \"$rc\"\n") {
 		t.Error("start script does not pass a mise exit above 128 through")
+	}
+	// The generated global config makes mise install run too, after the
+	// config files and without one.
+	if !strings.Contains(start, "\nif [ -z \"$run_mise\" ] && [ -f /etc/stillsuit/mise/config.toml ]; then\n    run_mise=1\n") ||
+		!strings.Contains(start, "\nif [ -n \"$run_mise\" ]; then\n") ||
+		!strings.Contains(start, "[ -f "+container.MiseConfigDir+"/config.toml ]") {
+		t.Error("start script does not run mise install when the global config exists")
 	}
 	order := []string{
 		"\nif ! chmod 700 \"$HOME\"; then\n",

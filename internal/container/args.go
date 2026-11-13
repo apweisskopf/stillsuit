@@ -146,6 +146,16 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 		// start fails. A rw mount would let the session write the volume.
 		args = append(args, "-v", spec.MiseVolume+":"+MiseDir+":O")
 	}
+	if spec.MiseGlobalDir != "" {
+		if seen[MiseConfigDir] {
+			return Built{}, fmt.Errorf("container: two mounts at %s", MiseConfigDir)
+		}
+		v, err := mountArg(session.Mount{Host: spec.MiseGlobalDir, Container: MiseConfigDir, ReadOnly: true})
+		if err != nil {
+			return Built{}, err
+		}
+		args = append(args, "-v", v)
+	}
 
 	args = append(args, envArgs(env)...)
 	args = append(args, spec.Image)
@@ -213,7 +223,7 @@ var noProxyVars = []string{"NO_PROXY", "no_proxy"}
 // ownedEnv are the keys that BuildArgs sets itself. A contribution must not
 // set them, because one of the two values would silently win.
 var ownedEnv = func() map[string]bool {
-	m := map[string]bool{"HOME": true, "SSH_AUTH_SOCK": true, "MISE_TRUSTED_CONFIG_PATHS": true, "TERM_PROGRAM": true}
+	m := map[string]bool{"HOME": true, "SSH_AUTH_SOCK": true, "MISE_TRUSTED_CONFIG_PATHS": true, "MISE_CONFIG_DIR": true, "TERM_PROGRAM": true}
 	for _, k := range append(append([]string{}, proxyVars...), noProxyVars...) {
 		m[k] = true
 	}
@@ -245,6 +255,11 @@ func buildEnv(spec Spec, hostEnv []string) (map[string]string, error) {
 		return nil, err
 	}
 	env["MISE_TRUSTED_CONFIG_PATHS"] = spec.Workdir
+	if spec.MiseGlobalDir != "" {
+		// mise loads config.toml there as its global config. It trusts it
+		// without the trusted paths, and the ro mount keeps it as it is.
+		env["MISE_CONFIG_DIR"] = MiseConfigDir
+	}
 	switch spec.SSH {
 	case "":
 	case SSHRequired, SSHOptional:

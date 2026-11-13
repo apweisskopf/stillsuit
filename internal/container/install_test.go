@@ -212,3 +212,98 @@ func TestRunInstall(t *testing.T) {
 		}
 	}
 }
+
+// With global tools, the install step mounts the generated dir read-only
+// after the volume and sets MISE_CONFIG_DIR. Without them, neither.
+func TestBuildInstallArgsGlobal(t *testing.T) {
+	s := installSpec()
+	s.GlobalDir = "/tmp/sess/mise-install"
+	b, err := BuildInstallArgs(s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(b.Args, "/tmp/sess/mise-install:/etc/stillsuit/mise:ro")
+	if i < 2 || b.Args[i-1] != "-v" || b.Args[i-2] != "stillsuit-mise-0123456789ab:/opt/mise" || b.Args[i+1] != "--env" {
+		t.Errorf("global mount at %d:\n%q", i, b.Args)
+	}
+	if b.Env["MISE_CONFIG_DIR"] != "/etc/stillsuit/mise" || !slices.Contains(b.Args, "MISE_CONFIG_DIR") {
+		t.Errorf("env %v, args %q", b.Env, b.Args)
+	}
+	if b.Env["MISE_LOCKED"] != "1" {
+		t.Errorf("locked mode: %v", b.Env)
+	}
+
+	s.GlobalDir = ""
+	b, err = BuildInstallArgs(s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range b.Args {
+		if strings.Contains(a, "/etc/stillsuit/mise") || a == "MISE_CONFIG_DIR" {
+			t.Errorf("global arg without global tools: %q", a)
+		}
+	}
+	if _, ok := b.Env["MISE_CONFIG_DIR"]; ok {
+		t.Errorf("MISE_CONFIG_DIR without global tools: %v", b.Env)
+	}
+
+	s.GlobalDir = "/tmp/a,b"
+	if _, err := BuildInstallArgs(s, nil); err == nil {
+		t.Error("bad global dir: no error")
+	}
+}
+
+// The hint names the lock command that fits.
+func TestLockHint(t *testing.T) {
+	for _, tc := range []struct {
+		project, global bool
+		want, not       []string
+	}{
+		{true, false, []string{"`mise lock` on the host"}, []string{"-g", "`os`"}},
+		{false, true, []string{"`mise lock -g` on the host", "`os` option"}, []string{"`mise lock` "}},
+		{true, true, []string{"`mise lock` and `mise lock -g` on the host", "`os` option"}, nil},
+		{false, false, []string{"`mise lock` on the host"}, []string{"-g"}},
+	} {
+		h := LockHint(tc.project, tc.global)
+		for _, w := range tc.want {
+			if !strings.Contains(h, w) {
+				t.Errorf("project=%v global=%v: %q lacks %q", tc.project, tc.global, h, w)
+			}
+		}
+		for _, n := range tc.not {
+			if strings.Contains(h, n) {
+				t.Errorf("project=%v global=%v: %q has %q", tc.project, tc.global, h, n)
+			}
+		}
+		if strings.Contains(h, "\n") || !strings.HasPrefix(h, "stillsuit: hint: ") {
+			t.Errorf("hint %q", h)
+		}
+	}
+}
+
+// RunInstall writes the hint that fits the spec after a failed mise.
+func TestRunInstallHint(t *testing.T) {
+	for _, tc := range []struct {
+		global, noProject bool
+		hint              string
+	}{
+		{false, false, LockHint(true, false)},
+		{true, true, LockHint(false, true)},
+		{true, false, LockHint(true, true)},
+	} {
+		fakePodman(t, `exit 1`)
+		var out bytes.Buffer
+		s := installSpec()
+		s.Output = &out
+		if tc.global {
+			s.GlobalDir = "/tmp/sess/mise-install"
+		}
+		s.NoProjectConfig = tc.noProject
+		if code, _ := RunInstall(t.Context(), s); code != ExitMise {
+			t.Fatalf("code %d", code)
+		}
+		if out.String() != tc.hint+"\n" {
+			t.Errorf("global=%v noProject=%v: output %q", tc.global, tc.noProject, out.String())
+		}
+	}
+}

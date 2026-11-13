@@ -9,11 +9,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+
+	"stillsuit/internal/session"
 )
 
 // MiseDir is the mise data dir in the image. The mise volume of a project
 // dir is mounted there.
 const MiseDir = "/opt/mise"
+
+// MiseConfigDir is where the generated global mise config is mounted, read
+// only, in the install step and in the session. The mount is outside HOME,
+// so ~/.config stays an ordinary dir of the developer.
+const MiseConfigDir = "/etc/stillsuit/mise"
 
 // InstallSpec describes one run of the mise install step. It runs
 // `mise install` into the mise volume before the session starts. It gets
@@ -31,6 +38,14 @@ type InstallSpec struct {
 	// Volume is the mise volume of the project dir. It is mounted
 	// read-write at MiseDir.
 	Volume string
+	// GlobalDir is the host dir with the generated global mise config and
+	// the lockfile copy, session mise-install/. It is mounted read-only at
+	// MiseConfigDir, and MISE_CONFIG_DIR points to it. Empty without
+	// global tools, then neither is set.
+	GlobalDir string
+	// NoProjectConfig says that the project dir has no mise config. It
+	// only picks the lock hint, so a zero value gives the project hint.
+	NoProjectConfig bool
 	// UID and GID run the container process. RunInstall fills them from
 	// the host user if both are 0.
 	UID, GID int
@@ -60,8 +75,8 @@ func checkVolumeName(name string) error {
 
 // BuildInstallArgs builds the `podman run` args of the mise install step.
 // It is pure. hostEnv is the host environment in os.Environ form. Only
-// HOME, the mise trust, ceiling and locked vars and the upstream proxy
-// vars reach the container.
+// HOME, the mise trust, ceiling, locked and config dir vars and the
+// upstream proxy vars reach the container.
 func BuildInstallArgs(spec InstallSpec, hostEnv []string) (Built, error) {
 	if spec.Image == "" {
 		return Built{}, errors.New("container: image is empty")
@@ -90,6 +105,18 @@ func BuildInstallArgs(spec InstallSpec, hostEnv []string) (Built, error) {
 		"MISE_LOCKED": "1",
 	}
 	addProxyEnv(env, hostMap(hostEnv))
+	var globalMount string
+	if spec.GlobalDir != "" {
+		var err error
+		globalMount, err = mountArg(session.Mount{Host: spec.GlobalDir, Container: MiseConfigDir, ReadOnly: true})
+		if err != nil {
+			return Built{}, err
+		}
+		// mise loads config.toml there as its global config. It trusts it
+		// without MISE_TRUSTED_CONFIG_PATHS, and the ceiling does not
+		// block it.
+		env["MISE_CONFIG_DIR"] = MiseConfigDir
+	}
 
 	// The run settings of the session, without -i and -t.
 	args := []string{"run", "--rm", "--init", "--userns=keep-id",
@@ -110,6 +137,9 @@ func BuildInstallArgs(spec InstallSpec, hostEnv []string) (Built, error) {
 		"--mount", "type=volume,destination="+spec.HomeDir+",U=true",
 		"-v", spec.Workdir+":"+spec.Workdir+":ro",
 		"-v", spec.Volume+":"+MiseDir)
+	if globalMount != "" {
+		args = append(args, "-v", globalMount)
+	}
 	args = append(args, envArgs(env)...)
 	args = append(args, spec.Image, "mise", "install")
 	return Built{Args: args, Env: env}, nil
@@ -120,8 +150,8 @@ func BuildInstallArgs(spec InstallSpec, hostEnv []string) (Built, error) {
 // for stillsuit and an error:
 //   - podman exit 125, 126 or 127 gives that code and the podman error
 //   - a mise exit code above 128 means a signal and passes through
-//   - any other mise exit code gives ExitMise, and the output gets
-//     MiseLockHint
+//   - any other mise exit code gives ExitMise, and the output gets the
+//     hint line that fits, see LockHint
 func RunInstall(ctx context.Context, spec InstallSpec) (int, error) {
 	if spec.UID == 0 && spec.GID == 0 {
 		spec.UID, spec.GID = os.Getuid(), os.Getgid()
@@ -142,15 +172,32 @@ func RunInstall(ctx context.Context, spec InstallSpec) (int, error) {
 	cmd.Stdout, cmd.Stderr = spec.Output, spec.Output
 	code, err := installExit(runPodman(ctx, cmd, spec.Name))
 	if err != nil && code == ExitMise && spec.Output != nil {
-		fmt.Fprintln(spec.Output, MiseLockHint)
+		fmt.Fprintln(spec.Output, LockHint(!spec.NoProjectConfig, spec.GlobalDir != ""))
 	}
 	return code, err
 }
 
 // MiseLockHint is the line RunInstall writes to the output after a failed
-// mise. The install step runs mise with MISE_LOCKED, so a missing or
-// incomplete mise.lock is a likely cause.
+// mise with a project config only. The install step runs mise with
+// MISE_LOCKED, so a missing or incomplete mise.lock is a likely cause.
 const MiseLockHint = "stillsuit: hint: the project needs a complete mise.lock for the container platform, run `mise lock` on the host"
+
+// osHint is added to the hints for global tools. A global tool that does
+// not install in the container fails the install step in every project.
+const osHint = ". A tool that is only for the host needs the `os` option in its entry"
+
+// LockHint returns the hint line that names the lock command that fits:
+// `mise lock` with a project config only, `mise lock -g` with global tools
+// only, both with both. Without either it is MiseLockHint.
+func LockHint(project, global bool) string {
+	switch {
+	case project && global:
+		return "stillsuit: hint: the project and the global tools need a complete mise.lock for the container platform, run `mise lock` and `mise lock -g` on the host" + osHint
+	case global:
+		return "stillsuit: hint: the global tools need a complete mise.lock for the container platform, run `mise lock -g` on the host" + osHint
+	}
+	return MiseLockHint
+}
 
 // installExit maps the result of runPodman for the install step.
 func installExit(code int, err error) (int, error) {

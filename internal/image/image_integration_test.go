@@ -88,11 +88,13 @@ func TestEnsureAndTrust(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 
+	// Run as the host user, as a session does. Mounted host dirs are then readable.
+	ids := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
 	// HOME is a writable volume, as in a session. glab needs a writable
 	// config dir under it.
 	const home = "/home/stillsuit"
 	run := func(env []string, cmd ...string) (string, error) {
-		args := []string{"run", "--rm", "--userns=keep-id", "--user", "1000:1000",
+		args := []string{"run", "--rm", "--userns=keep-id", "--user", ids,
 			"--cap-drop=ALL", "--security-opt=no-new-privileges",
 			"--mount", "type=volume,destination=" + home + ",U=true", "-e", "HOME=" + home}
 		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
@@ -283,8 +285,10 @@ func TestProxyCATrust(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 
+	// Run as the host user, as a session does.
+	ids := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
 	run := func(cmd ...string) (string, error) {
-		args := []string{"run", "--rm", "--userns=keep-id", "--user", "1000:1000",
+		args := []string{"run", "--rm", "--userns=keep-id", "--user", ids,
 			"--cap-drop=ALL", "--security-opt=no-new-privileges"}
 		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
 		args = append(args, tag)
@@ -361,11 +365,13 @@ func TestSSHRelay(t *testing.T) {
 	}()
 	addr := "host.containers.internal:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 
+	// Run as the host user, as a session does. Mounted host dirs are then readable.
+	ids := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
 	// HOME is a volume, as in a session, so the start script can set its
 	// mode.
 	const home = "/home/stillsuit"
 	podmanArgs := func(env []string) []string {
-		args := []string{"run", "--rm", "--init", "--userns=keep-id", "--user", "1000:1000",
+		args := []string{"run", "--rm", "--init", "--userns=keep-id", "--user", ids,
 			"--cap-drop=ALL", "--security-opt=no-new-privileges",
 			"--mount", "type=volume,destination=" + home + ",U=true", "-e", "HOME=" + home}
 		args = append(args, container.NetworkArgs(container.HostPlatform(t.Context()))...)
@@ -392,7 +398,7 @@ func TestSSHRelay(t *testing.T) {
 
 	o, code := run(good, container.SSHRequired, "sh", "-c", "stat -c '%a %u' /tmp/stillsuit-ssh "+container.SSHAuthSock+" && ssh-add -l && ssh-add -l")
 	fp := ssh.FingerprintSHA256(signer.PublicKey())
-	if code != 0 || !strings.Contains(o, "700 1000\n600 1000\n") || strings.Count(o, fp+" stub key (ED25519)") != 2 {
+	if code != 0 || !strings.Contains(o, "700 "+strconv.Itoa(os.Getuid())+"\n600 "+strconv.Itoa(os.Getuid())+"\n") || strings.Count(o, fp+" stub key (ED25519)") != 2 {
 		t.Errorf("relay: exit %d\n%s", code, o)
 	}
 	if n := authFails.Load(); n != 0 {
@@ -446,6 +452,9 @@ exit "${STUB_MISE_EXIT:-0}"
 	// whether the ceiling is in its env.
 	const command = `stat -c "home=%a" "$HOME"; [ -e /tmp/mise-ran ] && echo cmd-after-mise; ` +
 		`env | grep -q '^MISE_CEILING_PATHS=' && echo ceiling-in-env; echo claude ran; exit 7`
+	// globalDir, if set, is mounted read-only at the global config dir, as
+	// in a session with global tools.
+	var globalDir string
 	runMise := func(files []string, miseExit string) (stdout, stderr string, code int) {
 		setup := `set -e
 mkdir -p /tmp/bin /tmp/w/parent/proj /tmp/w/added
@@ -457,7 +466,11 @@ for f in "$@"; do mkdir -p "$(dirname "$f")"; : > "$f"; done
 cd /tmp/w/parent/proj
 PATH=/tmp/bin:$PATH exec ` + container.SSHStartScript + ` ` + string(container.SSHRequired) + ` sh -c "$STUB_CMD"`
 		env := append(append([]string(nil), good...), "STUB_MISE="+stubMise, "STUB_MISE_EXIT="+miseExit, "STUB_CMD="+command)
-		args := append(podmanArgs(env), append([]string{"sh", "-c", setup, "setup"}, files...)...)
+		args := podmanArgs(env)
+		if globalDir != "" {
+			args = slices.Insert(args, len(args)-1, "-v", globalDir+":"+container.MiseConfigDir+":ro")
+		}
+		args = append(args, append([]string{"sh", "-c", setup, "setup"}, files...)...)
 		var so, se bytes.Buffer
 		cmd := exec.Command("podman", args...)
 		cmd.Stdout, cmd.Stderr = &so, &se
@@ -493,6 +506,34 @@ PATH=/tmp/bin:$PATH exec ` + container.SSHStartScript + ` ` + string(container.S
 			t.Errorf("mise exit %d: exit %d\nstdout:\n%s\nstderr:\n%s", c, code, so, se)
 		}
 	}
+	// With the global config mounted, mise install runs in a project dir
+	// without a mise config too. The dir is under the host home, because
+	// podman machine shares the home dir, not /tmp.
+	hostHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gdir, err := os.MkdirTemp(hostHome, ".stillsuit-test-global-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(gdir) })
+	if err := os.WriteFile(filepath.Join(gdir, "config.toml"), []byte("[tools]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	globalDir = gdir
+	for name, files := range map[string][]string{"no config": nil, "config in the parent": {"parent/mise.toml"}} {
+		so, se, code := runMise(files, "0")
+		if code != 7 || so != "home=700\ncmd-after-mise\nclaude ran\n" || !strings.Contains(se, wantRan) {
+			t.Errorf("global config, %s: exit %d\nstdout:\n%s\nstderr:\n%s", name, code, so, se)
+		}
+	}
+	so, se, code = runMise(nil, "1")
+	if code != container.ExitMise || strings.Contains(so, "claude ran") || !strings.Contains(se, "mise install failed with exit 1") {
+		t.Errorf("global config, failed mise: exit %d\nstdout:\n%s\nstderr:\n%s", code, so, se)
+	}
+	globalDir = ""
+
 	// A HOME whose mode cannot be set gets a warning, the command runs.
 	o, code = run(append(append([]string(nil), good...), "HOME=/"), container.SSHOptional, "sh", "-c", "echo claude ran; exit 7")
 	if code != 7 || !strings.Contains(o, "claude ran") || !strings.Contains(o, "stillsuit: warning: could not set / to mode 0700") {

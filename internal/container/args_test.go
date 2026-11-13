@@ -667,3 +667,56 @@ func TestSessionMiseVolumeErrors(t *testing.T) {
 		t.Errorf("second mount at %s: %v", MiseDir, err)
 	}
 }
+
+// With global tools, the session mounts the generated dir read-only
+// outside HOME, after the mise volume, and sets MISE_CONFIG_DIR. Without
+// them, neither.
+func TestSessionMiseGlobal(t *testing.T) {
+	s := baseSpec()
+	s.MiseVolume = "stillsuit-mise-0123456789ab"
+	s.MiseGlobalDir = "/tmp/sess/mise"
+	b, err := BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(b.Args, "/tmp/sess/mise:/etc/stillsuit/mise:ro")
+	if i < 2 || b.Args[i-1] != "-v" || b.Args[i-2] != "stillsuit-mise-0123456789ab:/opt/mise:O" || b.Args[i+1] != "--env" {
+		t.Errorf("global mount at %d:\n%q", i, b.Args)
+	}
+	if b.Env["MISE_CONFIG_DIR"] != "/etc/stillsuit/mise" || !slices.Contains(b.Args, "MISE_CONFIG_DIR") {
+		t.Errorf("env %v, args %q", b.Env, b.Args)
+	}
+
+	s.MiseGlobalDir = ""
+	b, err = BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range b.Args {
+		if strings.Contains(a, "/etc/stillsuit/mise") || a == "MISE_CONFIG_DIR" {
+			t.Errorf("global arg without global tools: %q", a)
+		}
+	}
+	if _, ok := b.Env["MISE_CONFIG_DIR"]; ok {
+		t.Errorf("MISE_CONFIG_DIR without global tools: %v", b.Env)
+	}
+}
+
+func TestSessionMiseGlobalErrors(t *testing.T) {
+	s := baseSpec()
+	s.MiseGlobalDir = "/tmp/a:b"
+	if _, err := BuildArgs(s, nil, false); err == nil {
+		t.Error("bad global dir: no error")
+	}
+	s = baseSpec()
+	s.MiseGlobalDir = "/tmp/sess/mise"
+	s.Contribution.Mounts = append(s.Contribution.Mounts, session.Mount{Host: "/x", Container: MiseConfigDir})
+	if _, err := BuildArgs(s, nil, false); err == nil || !strings.Contains(err.Error(), "two mounts") {
+		t.Errorf("second mount at %s: %v", MiseConfigDir, err)
+	}
+	s = baseSpec()
+	s.Contribution.Env["MISE_CONFIG_DIR"] = "/x"
+	if _, err := BuildArgs(s, nil, false); err == nil {
+		t.Error("contribution sets MISE_CONFIG_DIR: no error")
+	}
+}

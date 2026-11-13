@@ -637,7 +637,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		pruneAfterBuild(startCtx, st, o, s, miseStore)
 	}
 
-	mise, code, err := prepareMise(startCtx, st, o, s, miseStore, built.ID, &cl)
+	mise, code, err := prepareMise(startCtx, st, o, s, miseStore, built.ID, miseFiles, &cl)
 	if err != nil {
 		if startCtx.Err() != nil {
 			return interrupted(startCtx)
@@ -800,8 +800,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return interrupted(startCtx)
 	}
 	// The start script runs `mise install` with a mise config in the
-	// project dir. Seen from the host at start, by the same file list.
-	miseConfig := container.HasMiseConfig(s.ProjectPath)
+	// project dir, or with global tools. Seen from the host at start, by
+	// the same file list and the generated global config.
+	miseConfig := mise.project || mise.globalDir != ""
 	name := st.newName()
 	// Registered before the run, so a container that podman left behind
 	// after an error is removed too.
@@ -824,20 +825,21 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		}
 	}()
 	code, err = st.runContainer(ctx, container.Spec{
-		Image:        built.ID,
-		Workdir:      s.ProjectPath,
-		AddDirs:      addDirMounts(added),
-		HomeDir:      home,
-		Name:         name,
-		SessionID:    filepath.Base(s.Dir),
-		ClaudeArgs:   o.ClaudeArgs,
-		Command:      o.command,
-		SSH:          sshMode,
-		MiseVolume:   mise.name,
-		Contribution: merged,
-		Stdin:        o.Stdin,
-		Stdout:       o.Stdout,
-		Stderr:       o.Stderr,
+		Image:         built.ID,
+		Workdir:       s.ProjectPath,
+		AddDirs:       addDirMounts(added),
+		HomeDir:       home,
+		Name:          name,
+		SessionID:     filepath.Base(s.Dir),
+		ClaudeArgs:    o.ClaudeArgs,
+		Command:       o.command,
+		SSH:           sshMode,
+		MiseVolume:    mise.name,
+		MiseGlobalDir: mise.globalDir,
+		Contribution:  merged,
+		Stdin:         o.Stdin,
+		Stdout:        o.Stdout,
+		Stderr:        o.Stderr,
 	})
 	close(runDone)
 	mise.releaseLock()
@@ -857,7 +859,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		err = fmt.Errorf("the SSH relay in the container did not start (exit %d), see its output above", code)
 	}
 	// The same holds for a claude exit with 123. Without a mise config
-	// the start script never exits with it.
+	// and without global tools the start script never exits with it.
 	if err == nil && miseConfig && code == container.ExitMise {
 		err = fmt.Errorf("mise install in the container failed (exit %d), see its output above", code)
 	}
