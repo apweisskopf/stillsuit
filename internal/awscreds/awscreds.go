@@ -127,7 +127,7 @@ func (x Exporter) Export(ctx context.Context, name string) (Profile, error) {
 		SecretAccessKey: pc.SecretAccessKey,
 		SessionToken:    pc.SessionToken,
 		Expiration:      pc.Expiration,
-		Region:          region(ctx, x.Aws, name),
+		Region:          region(name),
 	}
 	if err := Check(p); err != nil {
 		// Check never shows a value.
@@ -317,12 +317,4 @@ func ssoExpired(stderr, profile string) bool {
 		}
 	}
 	return false
-}
-
-// region returns the host region for the profile, or "" if unset.
-// `aws configure get` exits 1 with empty output when the key is not set.
-func region(ctx context.Context, aws, name string) string {
-	out, _ := exec.CommandContext(ctx, aws, "configure", "get", "region",
-		"--profile", name).Output()
-	return strings.TrimSpace(string(out))
 }
