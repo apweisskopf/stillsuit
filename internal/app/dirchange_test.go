@@ -1145,7 +1145,7 @@ func TestDirEscapedPath(t *testing.T) {
 	}
 }
 
-// Start step 17 runs after the container starts. A failure goes to the
+// Start step 18 runs after the container starts. A failure goes to the
 // session log and does not end the start. With rootful podman the helper
 // does not run.
 func TestRunDirRecordStep(t *testing.T) {
@@ -1352,5 +1352,138 @@ func TestDirAddMachineConfigFailsClosed(t *testing.T) {
 	wantCode(t, err, control.CodeFailed, "from "+file)
 	if len(e.m.reqs) != 0 || len(listPaths(t, k)) != 1 {
 		t.Errorf("reqs %v", e.m.reqs)
+	}
+}
+
+func TestDirAddStorageDir(t *testing.T) {
+	e := newDirEnv(t)
+	storage := e.dir(t, ".local/share/containers/storage")
+	inside := e.dir(t, ".local/share/containers/storage/volumes/v/_data")
+	link := filepath.Join(e.home, "w", "link")
+	e.dir(t, "w")
+	if err := os.Symlink(storage, link); err != nil {
+		t.Fatal(err)
+	}
+	// A volume path outside graphroot, as containers.conf can set.
+	volumes := e.dir(t, "data/volumes")
+	volInside := e.dir(t, "data/volumes/v/_data")
+	vlink := filepath.Join(e.home, "w", "vlink")
+	if err := os.Symlink(volumes, vlink); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	answer, answerErr := []string{storage, volumes}, error(nil)
+	e.plat.storage = func(context.Context) ([]string, error) {
+		reads++
+		return answer, answerErr
+	}
+	k := e.recorded(t)
+	ok := e.dir(t, "w/ok")
+	reason := ", it overlaps the podman storage dir " + storage
+
+	// The command resolves symlinks before it sends a path, see
+	// ResolveDirArg, so the session gets the target of link.
+	resolved, err := ResolveDirArg(link, e.home, e.home)
+	if err != nil || resolved != storage {
+		t.Fatalf("ResolveDirArg(%s) = %q, %v", link, resolved, err)
+	}
+	for _, p := range []string{resolved, inside, filepath.Join(e.home, ".local", "share")} {
+		_, err := addDirs(t, k, ok, p)
+		wantCode(t, err, control.CodeUsage, "refusing add dir "+p+reason)
+	}
+	// The volume path: equal, inside, contains, and through a symlink.
+	volReason := ", it overlaps the podman storage dir " + volumes
+	resolved, err = ResolveDirArg(filepath.Join(vlink, "v"), e.home, e.home)
+	if err != nil || resolved != filepath.Join(volumes, "v") {
+		t.Fatalf("ResolveDirArg(%s) = %q, %v", vlink, resolved, err)
+	}
+	for _, p := range []string{volumes, volInside, filepath.Join(e.home, "data"), resolved} {
+		_, err := addDirs(t, k, p)
+		wantCode(t, err, control.CodeUsage, "refusing add dir "+p+volReason)
+	}
+	// The storage dirs spelt through a symlink.
+	answer = []string{filepath.Join(link, "volumes"), vlink}
+	_, err = addDirs(t, k, inside)
+	wantCode(t, err, control.CodeUsage, "refusing add dir "+inside+", it overlaps the podman storage dir "+filepath.Join(storage, "volumes"))
+	_, err = addDirs(t, k, volInside)
+	wantCode(t, err, control.CodeUsage, "refusing add dir "+volInside+volReason)
+
+	// A failed read fails as at start, with exit code 1.
+	answer, answerErr = nil, errors.New("podman info: exit status 125: boom")
+	_, err = addDirs(t, k, ok)
+	wantCode(t, err, control.CodeFailed, "podman is not usable, is the podman machine or service running? podman info: exit status 125: boom")
+
+	if len(e.m.reqs) != 0 {
+		t.Errorf("helper ran: %+v", e.m.reqs)
+	}
+	if reads != 10 {
+		t.Errorf("%d reads, want one per add", reads)
+	}
+	want := []string{
+		"control: fail add dir " + ok + " " + storage + " reason=refused",
+		"control: fail add dir " + ok + " " + inside + " reason=refused",
+		"control: fail add dir " + ok + " " + filepath.Join(e.home, ".local", "share") + " reason=refused",
+		"control: fail add dir " + volumes + " reason=refused",
+		"control: fail add dir " + volInside + " reason=refused",
+		"control: fail add dir " + filepath.Join(e.home, "data") + " reason=refused",
+		"control: fail add dir " + filepath.Join(volumes, "v") + " reason=refused",
+		"control: fail add dir " + inside + " reason=refused",
+		"control: fail add dir " + volInside + " reason=refused",
+		"control: fail add dir " + ok + " reason=storage-dir",
+	}
+	if got := logLines(e); !reflect.DeepEqual(got, want) {
+		t.Errorf("log %q\nwant %q", got, want)
+	}
+
+	// A dir beside the storage dirs is fine.
+	answer, answerErr = []string{storage, volumes}, nil
+	if _, err := addDirs(t, k, ok); err != nil {
+		t.Errorf("add %s: %v", ok, err)
+	}
+}
+
+// On macOS the storage dir is a path inside the podman machine. add dir
+// never refuses for it and podman is not asked.
+func TestDirAddStorageDirMacOS(t *testing.T) {
+	e := newDirEnv(t)
+	storage := e.dir(t, ".local/share/containers/storage")
+	reads := 0
+	e.plat.storage = storageDirsOn("darwin", func(context.Context) ([]string, error) {
+		reads++
+		return []string{storage}, nil
+	})
+	k := e.recorded(t)
+	if _, err := addDirs(t, k, storage); err != nil || reads != 0 {
+		t.Errorf("add %s: %v, %d reads", storage, err, reads)
+	}
+}
+
+func TestPodmanStorageDirs(t *testing.T) {
+	for _, tc := range []struct {
+		out  string
+		want []string
+		err  bool
+	}{
+		{`"/home/u/.local/share/containers/storage" "/home/u/.local/share/containers/storage/volumes"`, []string{"/home/u/.local/share/containers/storage", "/home/u/.local/share/containers/storage/volumes"}, false},
+		{`"/var/lib/containers/storage/" "/srv/volumes/"`, []string{"/var/lib/containers/storage", "/srv/volumes"}, false},
+		{`"/a b/storage" "/a\nb/volumes"`, []string{"/a b/storage", "/a\nb/volumes"}, false},
+		{`"" "/srv/volumes"`, nil, true},
+		{`"storage" "/srv/volumes"`, nil, true},
+		{`"/var/lib/containers/storage" ""`, nil, true},
+		{`"/var/lib/containers/storage" "volumes"`, nil, true},
+		{`"/var/lib/containers/storage"`, nil, true},
+		{``, nil, true},
+	} {
+		stubPodmanScript(t, `[ "$*" = "info --format {{json .Store.GraphRoot}} {{json .Store.VolumePath}}" ] || exit 9
+cat <<'EOF'
+`+tc.out+"\nEOF\n")
+		got, err := podmanStorageDirs(t.Context())
+		if !reflect.DeepEqual(got, tc.want) || (err != nil) != tc.err {
+			t.Errorf("%q: got %q err %v", tc.out, got, err)
+		}
+	}
+	stubPodmanScript(t, "echo boom >&2; exit 125\n")
+	if _, err := podmanStorageDirs(t.Context()); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("err %v", err)
 	}
 }

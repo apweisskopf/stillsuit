@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -43,6 +45,10 @@ type env struct {
 	// glabToken reads the GitLab host token from glab, see
 	// gitlab.HostToken.
 	glabToken func(ctx context.Context, g config.GitLab, home string) (string, error)
+	// storageDirs returns the podman storage dirs, see storageDirsOn. Its
+	// podman call is also the check that podman is usable. Nil skips the
+	// storage dir check, for tests that do not need it.
+	storageDirs func(ctx context.Context) ([]string, error)
 }
 
 func hostEnv() env {
@@ -60,6 +66,10 @@ func hostEnv() env {
 		sshG:         runSSHG,
 		loadHostKeys: sshagent.LoadKnownHosts,
 		glabToken:    gitlab.HostToken,
+		storageDirs: storageDirsOn(runtime.GOOS, func(ctx context.Context) ([]string, error) {
+			// The read is also the podman usable check, which has 15s.
+			return podmanStorageDirsWithin(ctx, 15*time.Second)
+		}),
 	}
 }
 
@@ -99,8 +109,25 @@ func preflight(ctx context.Context, e env, o Options, writable []string) (sshSet
 	}
 	if _, err := e.lookPath("podman"); err != nil {
 		add("podman not found in PATH, install podman")
-	} else if out, err := e.run(ctx, "podman", "info"); err != nil {
-		add("podman is not usable, is the podman machine or service running? %s", lastLine(out, err))
+	} else {
+		// The storage dir read asks podman, so it also checks that podman
+		// is usable. Without dirs, as on macOS, podman was not asked yet.
+		var storage []string
+		var err error
+		if e.storageDirs != nil {
+			storage, err = e.storageDirs(ctx)
+		}
+		if err != nil {
+			add("podman is not usable, is the podman machine or service running? %s", oneLine(err.Error()))
+		} else if len(storage) == 0 {
+			if out, err := e.run(ctx, "podman", "info"); err != nil {
+				add("podman is not usable, is the podman machine or service running? %s", lastLine(out, err))
+			}
+		} else if err := checkStorageDir(o.ProjectDir, o.AddDirs, o.Home, storage); err != nil {
+			// A refused dir is a bad argument, as before the preflight. It
+			// ends the start alone, with exit code 2.
+			return sshSetup{}, "", err
+		}
 	}
 	if _, err := e.lookPath("gh"); err != nil {
 		add("gh not found in PATH, install the GitHub CLI")
@@ -232,25 +259,37 @@ func sweepContainers(home string) ([]string, error) {
 	e := hostEnv()
 	ctx := context.Background()
 	out, err := e.run(ctx, "podman", "ps", "-a", "--filter", "label="+container.LabelSession,
-		"--format", `{{.Names}} {{index .Labels "`+container.LabelSession+`"}}`)
+		"--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("podman ps: %v: %s", err, strings.TrimSpace(out))
 	}
-	return removeOrphans(home, parsePs(out), removeContainer)
+	cs, err := parsePs(out)
+	if err != nil {
+		return nil, err
+	}
+	return removeOrphans(home, cs, removeContainer)
 }
 
 // labelled is a container with a session label.
 type labelled struct{ name, session string }
 
-// parsePs reads the output of the podman ps format above.
-func parsePs(out string) []labelled {
+// parsePs reads the JSON output of podman ps. Names is a list and Labels is
+// a map or null. It skips containers without a name or a session label.
+func parsePs(out string) ([]labelled, error) {
+	var ps []struct {
+		Names  []string
+		Labels map[string]string
+	}
+	if err := json.Unmarshal([]byte(out), &ps); err != nil {
+		return nil, fmt.Errorf("podman ps: %w", err)
+	}
 	var l []labelled
-	for _, line := range strings.Split(out, "\n") {
-		if f := strings.Fields(line); len(f) == 2 {
-			l = append(l, labelled{f[0], f[1]})
+	for _, p := range ps {
+		if s := p.Labels[container.LabelSession]; s != "" && len(p.Names) > 0 {
+			l = append(l, labelled{p.Names[0], s})
 		}
 	}
-	return l
+	return l, nil
 }
 
 // removeOrphans removes the containers whose session is dead. It continues

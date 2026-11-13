@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,7 +49,7 @@ type Options struct {
 	// ProxyCAPEM is the optional upstream proxy CA. The build and the
 	// image trust it too.
 	ProxyCAPEM []byte
-	// Rebuild forces a rebuild, for --rebuild. It keeps the layer cache.
+	// Rebuild forces a rebuild, for --rebuild-image. It keeps the layer cache.
 	Rebuild bool
 	// RebuildAll forces a rebuild of every layer, for --rebuild-all. It
 	// wins over Rebuild.
@@ -130,6 +131,10 @@ func tag(fsys fs.FS, caCertPEM, proxyCAPEM []byte) (string, error) {
 type Result struct {
 	// Tag is the image tag.
 	Tag string
+	// ID is the full image ID of Tag, read at the image check. The
+	// session and the mise install step run the image by this ID. It
+	// changes on every build, also when the tag stays.
+	ID string
 	// Built is true when the call built the image.
 	Built bool
 	// ReplacedID is the id the tag had before a build. It is empty when the
@@ -160,7 +165,11 @@ func EnsureImage(ctx context.Context, opts Options) (Result, error) {
 		cmd.Stderr = &stderr
 		err := cmd.Run()
 		if err == nil {
-			return Result{Tag: tag}, nil
+			id, err := imageID(ctx, tag)
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{Tag: tag, ID: id}, nil
 		}
 		var ee *exec.ExitError
 		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
@@ -175,7 +184,30 @@ func EnsureImage(ctx context.Context, opts Options) (Result, error) {
 	if err := build(ctx, tag, opts); err != nil {
 		return Result{}, err
 	}
-	return Result{Tag: tag, Built: true, ReplacedID: replaced}, nil
+	id, err := imageID(ctx, tag)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Tag: tag, ID: id, Built: true, ReplacedID: replaced}, nil
+}
+
+// fullID is a full podman image ID, 64 hex digits.
+var fullID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// imageID returns the full image ID of tag.
+func imageID(ctx context.Context, tag string) (string, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "podman", "image", "inspect", "--format", "{{.Id}}", tag)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("image: read the image ID of %s: %w%s", tag, err, outputSuffix(stderr.String()))
+	}
+	id := strings.TrimSpace(string(out))
+	if !fullID.MatchString(id) {
+		return "", fmt.Errorf("image: podman image inspect gave %q as the image ID of %s", id, tag)
+	}
+	return id, nil
 }
 
 func build(ctx context.Context, tag string, opts Options) error {

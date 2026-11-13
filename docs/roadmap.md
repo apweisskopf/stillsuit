@@ -8,8 +8,7 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - Pin the apt key fingerprints and verify the AWS CLI signature.
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.
-- A persistent mise tool cache, so a start does not download the project tools again. Today every session installs them anew, see [spec/container.md](spec/container.md#mise-install). A plain volume for `/opt/mise` shared by all sessions is rejected: an agent could plant a binary there that a later session runs. Open point: how a cache keeps what one session writes from running in the next.
-
+- Prune mise volumes automatically at start. Today only an image build and `stillsuit prune` remove them, see [spec/image.md](spec/image.md#mise-volumes).
 - Give the implicit parent dirs of a project dir or added dir under `HOME` their own anonymous volumes, owned by the developer with `U=true` and removed with `rm -v` like `HOME`. Today podman creates them as root, so a project under `~/.local` or `~/.cache` fails the start in `mise install`, see [spec/container.md](spec/container.md#home-dir).
 
 ## Planned

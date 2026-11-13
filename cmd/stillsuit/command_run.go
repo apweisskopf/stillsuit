@@ -12,6 +12,7 @@ import (
 
 	"stillsuit/internal/control"
 	"stillsuit/internal/currentrepo"
+	"stillsuit/internal/misevol"
 	"stillsuit/internal/session"
 )
 
@@ -38,6 +39,9 @@ type cmdEnv struct {
 	PSTimeout time.Duration
 	// GitLabTimeout is how long a GitLab change waits. Zero means 3 min.
 	GitLabTimeout time.Duration
+	// Mise is the store of the mise volumes for prune. Nil means the real
+	// one under Home.
+	Mise *misevol.Store
 
 	p *prompter
 }
@@ -67,8 +71,11 @@ func (e *cmdEnv) run(ctx context.Context, c Command) error {
 	if e.EUID == 0 {
 		return failf("stillsuit must not run as root")
 	}
-	if c.Name == "ps" {
+	switch c.Name {
+	case "ps":
 		return e.runPS(ctx)
+	case "prune":
+		return e.runPrune(ctx)
 	}
 	if _, ok := kindCmds[c.Kind]; c.Kind != "" && c.Name != "list" && !ok {
 		return usagef("%s is not available yet", c.Kind)

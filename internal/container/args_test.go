@@ -618,3 +618,52 @@ func TestSSHErrors(t *testing.T) {
 		t.Error("bad SSH mode: no error")
 	}
 }
+
+// The session runs the image by its ID and mounts the mise volume with
+// the overlay option, after the bind mounts and before the env.
+func TestSessionMiseVolume(t *testing.T) {
+	s := baseSpec()
+	s.Image = testImageID
+	s.MiseVolume = "stillsuit-mise-0123456789ab"
+	b, err := BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(b.Args, "stillsuit-mise-0123456789ab:/opt/mise:O")
+	if i < 1 || b.Args[i-1] != "-v" || b.Args[i-2] != "/tmp/aws:/home/u/.aws:ro" || b.Args[i+1] != "--env" {
+		t.Errorf("mise mount at %d:\n%q", i, b.Args)
+	}
+	for _, a := range b.Args {
+		if strings.Contains(a, "/opt/mise") && a != "stillsuit-mise-0123456789ab:/opt/mise:O" {
+			t.Errorf("second /opt/mise arg %q", a)
+		}
+	}
+	if j := slices.Index(b.Args, testImageID); j < 0 || b.Args[j+1] != "claude" {
+		t.Errorf("image ID not the image arg:\n%q", b.Args)
+	}
+
+	s.MiseVolume = ""
+	b, err = BuildArgs(s, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range b.Args {
+		if strings.Contains(a, "/opt/mise") {
+			t.Errorf("mise mount without a volume: %q", a)
+		}
+	}
+}
+
+func TestSessionMiseVolumeErrors(t *testing.T) {
+	s := baseSpec()
+	s.MiseVolume = "v:/x"
+	if _, err := BuildArgs(s, nil, false); err == nil {
+		t.Error("bad volume name: no error")
+	}
+	s = baseSpec()
+	s.MiseVolume = "stillsuit-mise-0123456789ab"
+	s.Contribution.Mounts = append(s.Contribution.Mounts, session.Mount{Host: "/x", Container: MiseDir})
+	if _, err := BuildArgs(s, nil, false); err == nil || !strings.Contains(err.Error(), "two mounts") {
+		t.Errorf("second mount at %s: %v", MiseDir, err)
+	}
+}

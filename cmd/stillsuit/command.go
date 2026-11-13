@@ -10,7 +10,7 @@ import (
 
 // commandWords are the reserved words. They count only as the first
 // argument, see docs/spec/control.md.
-var commandWords = []string{"add", "list", "remove", "exec", "ps", "init"}
+var commandWords = []string{"add", "list", "remove", "exec", "ps", "prune", "init"}
 
 func isCommandWord(s string) bool {
 	for _, w := range commandWords {
@@ -29,7 +29,7 @@ var listKinds = kindWords
 
 // Command is a parsed command line, from the command word on.
 type Command struct {
-	// Name is the command word: add, list, remove, exec or ps.
+	// Name is the command word: add, list, remove, exec, ps or prune.
 	Name string
 	// Session is the -s value as given.
 	Session string
@@ -105,7 +105,7 @@ loop:
 		case arg == "-h" || arg == "--help":
 			c.Help = true
 			return c, nil
-		case c.Name != "ps" && (arg == "-s" || arg == "--session"):
+		case !noSession(c.Name) && (arg == "-s" || arg == "--session"):
 			if i+1 >= len(args) {
 				return c, bad("%s needs a session id", arg)
 			}
@@ -113,11 +113,11 @@ loop:
 			if err := setSession(args[i]); err != nil {
 				return c, err
 			}
-		case c.Name != "ps" && strings.HasPrefix(arg, "--session="):
+		case !noSession(c.Name) && strings.HasPrefix(arg, "--session="):
 			if err := setSession(strings.TrimPrefix(arg, "--session=")); err != nil {
 				return c, err
 			}
-		case c.Name != "ps" && strings.HasPrefix(arg, "-s="):
+		case !noSession(c.Name) && strings.HasPrefix(arg, "-s="):
 			if err := setSession(strings.TrimPrefix(arg, "-s=")); err != nil {
 				return c, err
 			}
@@ -131,9 +131,9 @@ loop:
 	}
 
 	switch c.Name {
-	case "ps":
+	case "ps", "prune":
 		if len(pos) > 0 {
-			return c, bad("ps takes no arguments")
+			return c, bad("%s takes no arguments", c.Name)
 		}
 	case "exec":
 		if len(pos) > 0 {
@@ -161,6 +161,10 @@ loop:
 	return c, nil
 }
 
+// noSession reports whether the command acts on no session, so it takes
+// no -s.
+func noSession(name string) bool { return name == "ps" || name == "prune" }
+
 // commandUsage is the text of -h per command, and of a bad command line.
 var commandUsage = map[string]string{
 	"ps": `Usage: stillsuit ps
@@ -168,6 +172,12 @@ var commandUsage = map[string]string{
 Lists the running sessions on stdout, newest first. The counts are the AWS
 profiles, the GitHub rules, the GitLab rules, the SSH hosts and the added
 dirs of each session. A GitHub or GitLab count N+D has D default grants.
+`,
+	"prune": `Usage: stillsuit prune
+
+Removes the mise volumes that are no longer needed: each volume whose
+project dir is gone or whose image is gone, if no container uses it. A
+volume in use is kept. Prints one line per removed volume on stderr.
 `,
 	"list": `Usage: stillsuit list [-s ID] [KIND]
 

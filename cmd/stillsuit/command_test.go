@@ -15,9 +15,11 @@ func TestStartsCommand(t *testing.T) {
 		{[]string{"ps"}, true},
 		{[]string{"exec", "--", "ls"}, true},
 		{[]string{"init"}, true},
+		{[]string{"prune"}, true},
+		{[]string{"--", "prune"}, false},
 		{[]string{"-p", "ps"}, false},
 		{[]string{"--", "ps"}, false},
-		{[]string{"--rebuild", "list"}, false},
+		{[]string{"--rebuild-image", "list"}, false},
 		{[]string{"psx"}, false},
 	}
 	for _, tc := range tests {
@@ -28,7 +30,7 @@ func TestStartsCommand(t *testing.T) {
 }
 
 func TestIsCommandWord(t *testing.T) {
-	for _, w := range []string{"add", "list", "remove", "exec", "ps", "init"} {
+	for _, w := range []string{"add", "list", "remove", "exec", "ps", "prune", "init"} {
 		if !isCommandWord(w) {
 			t.Errorf("%s is not a command word", w)
 		}
@@ -70,7 +72,10 @@ func TestParseCommand(t *testing.T) {
 		{name: "list dash", args: []string{"list", "--"}, code: 2, msg: "does not take --"},
 		{name: "list unknown flag", args: []string{"list", "-x"}, code: 2, msg: "unknown flag -x"},
 		{name: "startup flag config", args: []string{"list", "--config", "x"}, code: 2, msg: "unknown flag --config"},
-		{name: "startup flag rebuild", args: []string{"add", "--rebuild"}, code: 2, msg: "unknown flag --rebuild"},
+		{name: "startup flag rebuild", args: []string{"add", "--rebuild-image"}, code: 2, msg: "unknown flag --rebuild-image"},
+		{name: "startup flag rebuild old", args: []string{"add", "--rebuild"}, code: 2, msg: "unknown flag --rebuild"},
+		{name: "startup flag rebuild all", args: []string{"list", "--rebuild-all"}, code: 2, msg: "unknown flag --rebuild-all"},
+		{name: "startup flag rebuild mise", args: []string{"remove", "--rebuild-mise"}, code: 2, msg: "unknown flag --rebuild-mise"},
 		{name: "startup flag add-dir", args: []string{"remove", "--add-dir=x"}, code: 2, msg: "unknown flag --add-dir=x"},
 		{name: "startup flag aws", args: []string{"exec", "--aws-profile", "x"}, code: 2, msg: "unknown flag --aws-profile"},
 		{name: "startup flag ssh", args: []string{"add", "--ssh-host=a@b"}, code: 2, msg: "unknown flag"},

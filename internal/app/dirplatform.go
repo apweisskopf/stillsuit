@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,10 @@ type dirPlatform struct {
 	// poll is the wait between two looks at the container in the record
 	// step.
 	poll time.Duration
+	// storage returns the podman storage dirs, see storageDirsOn. add dir
+	// refuses a dir that overlaps one. Nil skips the check, for tests that
+	// do not need it.
+	storage func(ctx context.Context) ([]string, error)
 }
 
 // builtIn reports whether this host has a dir mount helper. Without one,
@@ -46,6 +51,7 @@ func realDirPlatform() dirPlatform {
 		rootless: podmanRootless,
 		pid:      containerPid,
 		poll:     200 * time.Millisecond,
+		storage:  storageDirsOn(runtime.GOOS, podmanStorageDirs),
 	}
 	setDirRunner(&p)
 	return p
@@ -57,7 +63,12 @@ const podmanTimeout = 10 * time.Second
 // podmanOutput runs podman and returns its stdout. stderr goes into the
 // error.
 func podmanOutput(ctx context.Context, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, podmanTimeout)
+	return podmanOutputWithin(ctx, podmanTimeout, args...)
+}
+
+// podmanOutputWithin is podmanOutput with its own timeout.
+func podmanOutputWithin(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "podman", args...)
@@ -84,6 +95,46 @@ func podmanRootless(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("podman info: unexpected rootless value %q", strings.TrimSpace(out))
+}
+
+// podmanStorageDirs asks one `podman info` for the storage dirs: graphroot
+// and the volume path. The volume path is graphroot/volumes by default,
+// but containers.conf can put it elsewhere. It fails on an empty or
+// relative path, so the check never runs against a wrong dir.
+func podmanStorageDirs(ctx context.Context) ([]string, error) {
+	return podmanStorageDirsWithin(ctx, podmanTimeout)
+}
+
+// podmanStorageDirsWithin is podmanStorageDirs with its own timeout.
+func podmanStorageDirsWithin(ctx context.Context, timeout time.Duration) ([]string, error) {
+	out, err := podmanOutputWithin(ctx, timeout, "info", "--format", "{{json .Store.GraphRoot}} {{json .Store.VolumePath}}")
+	if err != nil {
+		return nil, err
+	}
+	var graphRoot, volumePath string
+	dec := json.NewDecoder(strings.NewReader(out))
+	if dec.Decode(&graphRoot) != nil || dec.Decode(&volumePath) != nil {
+		return nil, fmt.Errorf("podman info: unexpected storage dirs %q", strings.TrimSpace(out))
+	}
+	var dirs []string
+	for _, d := range []string{graphRoot, volumePath} {
+		if !filepath.IsAbs(d) {
+			return nil, fmt.Errorf("podman info: unexpected storage dir %q", d)
+		}
+		dirs = append(dirs, filepath.Clean(d))
+	}
+	return dirs, nil
+}
+
+// storageDirsOn returns read, except on macOS. There it returns a function
+// that gives no dirs and does not ask podman. On macOS the storage dirs
+// are paths inside the podman machine. They say nothing about host dirs
+// and no host dir exposes them, so the check does not run.
+func storageDirsOn(goos string, read func(ctx context.Context) ([]string, error)) func(ctx context.Context) ([]string, error) {
+	if goos == "darwin" {
+		return func(context.Context) ([]string, error) { return nil, nil }
+	}
+	return read
 }
 
 // containerPid asks podman for the pid of the container init. A container

@@ -69,7 +69,7 @@ RUN echo "refresh ${STILLSUIT_REFRESH}" \
 # No USER line, so root is the image default. stillsuit always starts the
 # container with --user, never run it without.
 
-# Claude Code never updates itself. Use stillsuit --rebuild instead.
+# Claude Code never updates itself. Use stillsuit --rebuild-image instead.
 ENV DISABLE_AUTOUPDATER=1
 
 ENV LANG=C.UTF-8
@@ -88,8 +88,10 @@ ENV REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 
 # mise data (tools and shims) lives in a fixed dir, because HOME has a
 # host-specific path. The dir is world-writable, so any run user can
-# install tools. It is lost when the container ends. The shims dir is on
-# PATH, so installed tools work without a login shell or `mise activate`.
+# install tools. A mise volume of the project can be mounted here, and it
+# keeps the tools of the project config. Tools that the session adds are
+# lost when the container ends. The shims dir is on PATH, so installed
+# tools work without a login shell or `mise activate`.
 RUN install -d -m 0777 /opt/mise
 ENV MISE_DATA_DIR=/opt/mise
 # No "new version available" warnings. The image is rebuilt to update mise.

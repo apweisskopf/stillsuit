@@ -5,12 +5,14 @@
 // repo, preflight with the GitLab host token, pin write and default
 // grant lines, container sweep, dir sweep, session and session record,
 // GitHub token, GitLab setup, cleanup, mint and token file, Claude token, CA,
-// image, AWS credentials, Claude dir, GitHub proxy, SSH dir and SSH agent
-// filter, control channel, NFS check, container, dir record. The cheap
+// image, mise volume and install step, AWS credentials, Claude dir, GitHub
+// proxy, SSH dir and SSH agent filter, control channel, NFS check,
+// container, dir record and mise volume lock release. The cheap
 // checks come first, so a missing login fails before the slow image build.
 // Stop, also after a failed start: first mark the session as ending and
 // close the control channel, then in reverse: container, SSH agent
-// filter, proxy, GitLab revoke, session dir, log file.
+// filter, proxy, GitLab revoke, session dir, log file. The mise install
+// container and the mise volume lock go with the container step.
 package app
 
 import (
@@ -46,6 +48,7 @@ import (
 	"stillsuit/internal/gitlab"
 	"stillsuit/internal/image"
 	"stillsuit/internal/logscrub"
+	"stillsuit/internal/misevol"
 	"stillsuit/internal/nfs"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
@@ -80,10 +83,12 @@ type Options struct {
 	// GitLab is the gitlab section of the config. Nil turns GitLab
 	// support off: no glab call, no GitLab step, no mount.
 	GitLab *config.GitLab
-	// Rebuild forces an image rebuild that keeps the layer cache.
-	Rebuild bool
+	// RebuildImage forces an image rebuild that keeps the layer cache.
+	RebuildImage bool
 	// RebuildAll forces an image rebuild of every layer.
 	RebuildAll bool
+	// RebuildMise wipes and refills the mise volume of the project dir.
+	RebuildMise bool
 	// ClaudeArgs go to claude unchanged.
 	ClaudeArgs []string
 	// Version is the stillsuit version. It goes into the session record
@@ -153,7 +158,15 @@ type steps struct {
 	// cleanImages removes the old images after a build, see image.Cleanup.
 	// Integration tests turn it off.
 	cleanImages func(ctx context.Context, o image.CleanupOptions)
-	ghToken     func(ctx context.Context) (string, error)
+	// miseStore returns the store of the mise volumes. Tests use
+	// misevol.TestConfig.
+	miseStore func(home string) *misevol.Store
+	// pruneMise removes the mise volumes with a stale stamp after a
+	// build, see misevol.Store.Prune. Tests turn it off.
+	pruneMise func(ctx context.Context, s *misevol.Store, o misevol.PruneOptions) error
+	// runInstall runs the mise install step, see container.RunInstall.
+	runInstall func(ctx context.Context, spec container.InstallSpec) (int, error)
+	ghToken    func(ctx context.Context) (string, error)
 	// gitlabStart returns the GitLab state of the session, see gitlab.Open.
 	// A nil token comes with an error only.
 	gitlabStart func(ctx context.Context, c gitlab.Config) (gitlabToken, error)
@@ -200,7 +213,14 @@ func realSteps() steps {
 		loadCA:          ca.LoadOrCreate,
 		ensureImage:     image.EnsureImage,
 		cleanImages:     image.Cleanup,
-		ghToken:         ghproxy.TokenFromGH,
+		miseStore: func(home string) *misevol.Store {
+			return misevol.New(misevol.DefaultConfig(home), nil)
+		},
+		pruneMise: func(ctx context.Context, s *misevol.Store, o misevol.PruneOptions) error {
+			return s.Prune(ctx, o)
+		},
+		runInstall: container.RunInstall,
+		ghToken:    ghproxy.TokenFromGH,
 		gitlabStart: func(ctx context.Context, c gitlab.Config) (gitlabToken, error) {
 			t, err := gitlab.Open(ctx, c)
 			// A nil *gitlab.Live must stay a nil interface.
@@ -357,6 +377,11 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	fail := func(err error) (int, error) {
 		if startCtx.Err() != nil {
 			return interrupted(startCtx)
+		}
+		// A refused dir that only the preflight finds is a bad argument.
+		var rd *refusedDirError
+		if errors.As(err, &rd) {
+			return rd.ExitCode(), err
 		}
 		return 1, err
 	}
@@ -582,7 +607,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	built, err := st.ensureImage(startCtx, image.Options{
 		CACertPEM:  authority.CertPEM(),
 		ProxyCAPEM: proxyCA,
-		Rebuild:    o.Rebuild,
+		Rebuild:    o.RebuildImage,
 		RebuildAll: o.RebuildAll,
 		Out:        o.Stderr,
 	})
@@ -590,6 +615,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("image: %w", err))
 	}
 	tag := built.Tag
+	miseStore := st.miseStore(home)
 	if built.Built {
 		st.cleanImages(startCtx, image.CleanupOptions{
 			Tag:        tag,
@@ -597,6 +623,16 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			Stderr:     o.Stderr,
 			Logf:       s.Logf,
 		})
+		// After the old images are gone, so their stamps are stale.
+		pruneAfterBuild(startCtx, st, o, s, miseStore)
+	}
+
+	mise, code, err := prepareMise(startCtx, st, o, s, miseStore, built.ID, &cl)
+	if err != nil {
+		if startCtx.Err() != nil {
+			return interrupted(startCtx)
+		}
+		return code, err
 	}
 
 	awsC, awsKind, err := st.awsCreds(startCtx, s, o.AWSProfiles)
@@ -759,15 +795,25 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// Registered before the run, so a container that podman left behind
 	// after an error is removed too.
 	cl.add("remove container", func() error { return st.removeContainer(name) })
-	s.Logf("container start name=%s image=%s", name, tag)
+	s.Logf("container start name=%s image=%s id=%s", name, tag, built.ID)
 	execName.Store(&name)
-	// Step 17 runs once the container runs. It ends with the container
+	// Step 18 runs once the container runs. It ends with the container
 	// and never ends the start.
 	recordCtx, endRecord := context.WithCancel(ctx)
 	defer endRecord()
 	go dirs.record(recordCtx, name)
+	// The mise volume lock goes once the container runs, or when podman
+	// run returns first.
+	runDone := make(chan struct{})
+	lockDone := make(chan struct{})
+	go func() {
+		defer close(lockDone)
+		if mise.release != nil {
+			releaseWhenRunning(ctx, st.containerRunning, name, mise, runDone)
+		}
+	}()
 	code, err = st.runContainer(ctx, container.Spec{
-		Image:        tag,
+		Image:        built.ID,
 		Workdir:      s.ProjectPath,
 		AddDirs:      addDirMounts(added),
 		HomeDir:      home,
@@ -776,11 +822,15 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		ClaudeArgs:   o.ClaudeArgs,
 		Command:      o.command,
 		SSH:          sshMode,
+		MiseVolume:   mise.name,
 		Contribution: merged,
 		Stdin:        o.Stdin,
 		Stdout:       o.Stdout,
 		Stderr:       o.Stderr,
 	})
+	close(runDone)
+	mise.releaseLock()
+	<-lockDone
 	execName.Store(nil)
 	endRecord()
 	<-dirs.recordDone

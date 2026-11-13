@@ -28,6 +28,7 @@ import (
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/gitlab"
 	"stillsuit/internal/image"
+	"stillsuit/internal/misevol"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
 )
@@ -93,6 +94,29 @@ type recorder struct {
 	dirRequests []dirmount.Request
 	// started is closed when the fake container runs.
 	started chan struct{}
+	// onRun, if set, runs in the fake container run before it returns.
+	onRun func()
+	// onRunEnter, if set, runs when the fake container run is entered,
+	// before started is closed.
+	onRunEnter func()
+	// runningAfterStart makes the container state check report running
+	// only once started is closed.
+	runningAfterStart bool
+	// names counts the container names handed out.
+	names int
+	// mise is the mise volume store with the fake podman misePodman.
+	// prunes are the calls of the prune after a build, pruneErr is
+	// returned by it.
+	mise       *misevol.Store
+	misePodman *fakeMisePodman
+	prunes     []misevol.PruneOptions
+	pruneErr   error
+	// installSpec is what the install step got. installCode and
+	// installErr are returned by it. onInstall, if set, runs first.
+	installSpec container.InstallSpec
+	installCode int
+	installErr  error
+	onInstall   func()
 }
 
 // runnerFunc is a dirmount.Runner.
@@ -203,6 +227,10 @@ func (r *recorder) step(name string) error {
 
 func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 	r.started = make(chan struct{})
+	if r.mise == nil {
+		r.misePodman = newFakeMisePodman()
+		r.mise = misevol.New(misevol.TestConfig(t.TempDir()), r.misePodman)
+	}
 	return steps{
 		geteuid: func() int { return 1000 },
 		openLog: func(string) (io.WriteCloser, string, error) {
@@ -270,7 +298,7 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 		},
 		loadCA: func(string) (*ca.CA, error) { return authority, r.step("ca") },
 		ensureImage: func(context.Context, image.Options) (image.Result, error) {
-			return image.Result{Tag: "stillsuit:test", Built: r.imageBuilt, ReplacedID: r.replacedID}, r.step("image")
+			return image.Result{Tag: "stillsuit:test", ID: fakeImageID, Built: r.imageBuilt, ReplacedID: r.replacedID}, r.step("image")
 		},
 		cleanImages: func(_ context.Context, o image.CleanupOptions) {
 			r.cleanups = append(r.cleanups, o)
@@ -278,6 +306,20 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			if o.Logf != nil {
 				o.Logf("removed old image stillsuit:old")
 			}
+		},
+		miseStore: func(string) *misevol.Store { return r.mise },
+		pruneMise: func(_ context.Context, _ *misevol.Store, o misevol.PruneOptions) error {
+			r.prunes = append(r.prunes, o)
+			r.step("prunemise")
+			return r.pruneErr
+		},
+		runInstall: func(_ context.Context, spec container.InstallSpec) (int, error) {
+			r.installSpec = spec
+			r.events = append(r.events, "install")
+			if r.onInstall != nil {
+				r.onInstall()
+			}
+			return r.installCode, r.installErr
 		},
 		ghToken: func(context.Context) (string, error) { return fakeGitHubToken, r.step("ghtoken") },
 		gitlabStart: func(_ context.Context, c gitlab.Config) (gitlabToken, error) {
@@ -332,14 +374,27 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 				return sshagent.Checked{}, errors.New("no check in this test")
 			}
 		},
-		newName: func() string { return "stillsuit-test" },
+		// The first name is "stillsuit-test", later ones get a number.
+		newName: func() string {
+			r.names++
+			if r.names == 1 {
+				return "stillsuit-test"
+			}
+			return fmt.Sprintf("stillsuit-test-%d", r.names)
+		},
 		runContainer: func(_ context.Context, spec container.Spec) (int, error) {
 			r.spec = spec
 			if err := r.step("run"); err != nil {
 				return 0, err
 			}
+			if r.onRunEnter != nil {
+				r.onRunEnter()
+			}
 			close(r.started)
 			r.waitRecord()
+			if r.onRun != nil {
+				r.onRun()
+			}
 			return r.code, r.runErr
 		},
 		removeContainer: func(name string) error {
@@ -347,6 +402,13 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			return nil
 		},
 		containerRunning: func(_ context.Context, name string) (bool, error) {
+			if r.runningAfterStart {
+				select {
+				case <-r.started:
+				default:
+					return false, r.containerErr
+				}
+			}
 			return !r.containerStopped && r.containerErr == nil, r.containerErr
 		},
 		dirs: dirPlatform{
@@ -418,7 +480,7 @@ func TestRunOrderAndCleanup(t *testing.T) {
 	if _, err := os.Stat(r.session.Dir); !os.IsNotExist(err) {
 		t.Error("session dir still exists")
 	}
-	if r.spec.Name != "stillsuit-test" || r.spec.Image != "stillsuit:test" ||
+	if r.spec.Name != "stillsuit-test" || r.spec.Image != fakeImageID || r.spec.MiseVolume != "" ||
 		r.spec.Workdir != r.session.ProjectPath || r.spec.HomeDir != r.home ||
 		r.spec.SessionID != filepath.Base(r.session.Dir) || r.spec.SessionID == "" ||
 		!reflect.DeepEqual(r.spec.ClaudeArgs, []string{"-p", "hi"}) {
@@ -488,6 +550,32 @@ func TestFailingStepCleansUpWhatWasSetUp(t *testing.T) {
 				t.Errorf("stderr lacks the log path: %q", stderr)
 			}
 		})
+	}
+}
+
+// A project dir that the real preflight refuses for the podman storage dir
+// ends the start with exit code 2, like the other refused dirs.
+func TestRunStorageDirRefusedExit2(t *testing.T) {
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	reads := 0
+	st.preflight = func(ctx context.Context, o Options, writable []string) (sshSetup, string, error) {
+		r.events = append(r.events, "preflight")
+		return preflight(ctx, storageEnv([]string{o.ProjectDir}, nil, &reads), o, writable)
+	}
+	var stderr bytes.Buffer
+	code, err := run(t.Context(), t.Context(), st, Options{
+		ConfigDir:  t.TempDir(),
+		Home:       r.home,
+		ProjectDir: t.TempDir(),
+		Stderr:     &stderr,
+	})
+	if code != 2 || err == nil || !strings.Contains(err.Error(), "it overlaps the podman storage dir") {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if want := []string{"open log", "repo check", "preflight", "close log"}; !reflect.DeepEqual(r.events, want) {
+		t.Errorf("events:\n got %v\nwant %v", r.events, want)
 	}
 }
 
@@ -616,18 +704,21 @@ func TestImageCleanupRunsAfterBuild(t *testing.T) {
 		t.Errorf("cleanup options: %+v", c)
 	}
 	// The cleanup is a step between the image check and the AWS files.
-	img, clean, aws := -1, -1, -1
+	// The mise volume prune follows the image removal.
+	img, clean, prune, aws := -1, -1, -1, -1
 	for i, e := range r.events {
 		switch e {
 		case "image":
 			img = i
 		case "cleanimages":
 			clean = i
+		case "prunemise":
+			prune = i
 		case "aws":
 			aws = i
 		}
 	}
-	if !(img >= 0 && clean == img+1 && aws == clean+1) {
+	if !(img >= 0 && clean == img+1 && prune == clean+1 && aws == prune+1) {
 		t.Errorf("events: %v", r.events)
 	}
 	// Its log lines go to the session log.
@@ -645,7 +736,7 @@ func TestImageCleanupSkippedWithoutBuild(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.cleanups) != 0 || contains(r.events, "cleanimages") {
+	if len(r.cleanups) != 0 || contains(r.events, "cleanimages") || len(r.prunes) != 0 {
 		t.Errorf("cleanup ran: %v", r.events)
 	}
 }
@@ -704,7 +795,7 @@ func TestRebuildFlagsReachImageBuild(t *testing.T) {
 		r.home = t.TempDir()
 		_, err := run(t.Context(), t.Context(), st, Options{
 			ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(),
-			Rebuild: want.Rebuild, RebuildAll: want.RebuildAll, Stderr: io.Discard,
+			RebuildImage: want.Rebuild, RebuildAll: want.RebuildAll, Stderr: io.Discard,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1252,7 +1343,7 @@ func TestRemoveContainerWithVolume(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	log = stubPodman(t, "dead-c dead")
+	log = stubPodman(t, `[{"Names":["dead-c"],"Labels":{"stillsuit.session":"dead"}}]`)
 	removed, err := sweepContainers(home)
 	if err != nil || !reflect.DeepEqual(removed, []string{"dead-c"}) {
 		t.Fatalf("removed %v, err %v", removed, err)
@@ -1261,5 +1352,40 @@ func TestRemoveContainerWithVolume(t *testing.T) {
 	calls := strings.Split(strings.TrimSuffix(string(b), "\n\n"), "\n\n")
 	if len(calls) != 2 || !strings.HasPrefix(calls[0], "ps\n") || calls[1] != "rm\n-f\n-v\n--ignore\ndead-c" {
 		t.Errorf("sweep calls %q", calls)
+	}
+}
+
+// The sweep reads podman 5 ps JSON, where Names is a list and Labels a map,
+// and removes only the containers of dead sessions.
+func TestSweepContainersPodman5JSON(t *testing.T) {
+	home := t.TempDir()
+	live, err := session.New(t.TempDir(), home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	ps := `[
+{"Id":"1","Names":["stillsuit-live"],"Labels":{"stillsuit.session":"` + filepath.Base(live.Dir) + `","org.opencontainers.image.title":"x"}},
+{"Id":"2","Names":["stillsuit-dead"],"Labels":{"stillsuit.session":"dead"}},
+{"Id":"3","Names":["unlabelled"],"Labels":null}]`
+	log := stubPodman(t, ps)
+	removed, err := sweepContainers(home)
+	if err != nil || !reflect.DeepEqual(removed, []string{"stillsuit-dead"}) {
+		t.Fatalf("removed %v, err %v", removed, err)
+	}
+	b, _ := os.ReadFile(log)
+	calls := strings.Split(strings.TrimSuffix(string(b), "\n\n"), "\n\n")
+	if len(calls) != 2 || !strings.Contains(calls[0], "--format\njson") || calls[1] != "rm\n-f\n-v\n--ignore\nstillsuit-dead" {
+		t.Errorf("sweep calls %q", calls)
+	}
+
+	log = stubPodman(t, "[]")
+	removed, err = sweepContainers(home)
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("empty: removed %v, err %v", removed, err)
+	}
+	b, _ = os.ReadFile(log)
+	if strings.Contains(string(b), "rm\n") {
+		t.Errorf("rm called on empty output: %q", b)
 	}
 }

@@ -31,6 +31,7 @@ import (
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/gitlab"
 	"stillsuit/internal/image"
+	"stillsuit/internal/misevol"
 	"stillsuit/internal/session"
 )
 
@@ -76,7 +77,10 @@ func TestSessionIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &sessionHarness{home: home, cfgDir: cfgDir, proxyCAFile: proxyCAFile}
+	// The mise volumes of the runs are test volumes, with lock and stamp
+	// files in a temp dir.
+	mise := misevol.New(misevol.TestConfig(t.TempDir()), nil)
+	h := &sessionHarness{home: home, cfgDir: cfgDir, proxyCAFile: proxyCAFile, mise: mise}
 
 	t.Run("read", func(t *testing.T) {
 		fake := fakegithub.New(t)
@@ -346,6 +350,97 @@ true
 	t.Run("ssh", func(t *testing.T) { testSSHSession(t, h) })
 
 	t.Run("add dir", func(t *testing.T) { testAddDirSession(t, h) })
+
+	t.Run("mise", func(t *testing.T) { testMiseSession(t, h) })
+}
+
+// testMiseSession runs a cold and a warm start in one project dir with a
+// mise config, on a test volume. The config has no tools, so nothing is
+// downloaded. The volume, the install step and the stamp still run.
+func testMiseSession(t *testing.T, h *sessionHarness) {
+	// Not under ~/.cache: podman creates the parent dirs of a mount in HOME
+	// root-owned, and mise writes to ~/.cache, ~/.config and ~/.local.
+	top, err := os.MkdirTemp(h.home, ".stillsuit-test-mise-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(top) })
+	if top, err = filepath.EvalSymlinks(top); err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(top, "proj")
+	if err := os.Mkdir(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, "mise.toml"), []byte("[tools]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	name := h.mise.VolumeName(proj)
+	if !strings.HasPrefix(name, "stillsuit-test-mise-") {
+		t.Fatalf("not a test volume: %s", name)
+	}
+	t.Cleanup(func() { exec.Command("podman", "volume", "rm", "-f", name).Run() })
+	h.projDir = proj
+	defer func() { h.projDir = "" }()
+
+	// Writes in the session go to the overlay and never reach the volume.
+	script := `
+grep -q ' /opt/mise ' /proc/mounts && echo mise_mounted
+[ -e /opt/mise/session-marker ] && echo marker_survived
+touch /opt/mise/session-marker && echo overlay_write_ok
+`
+	check := func(out, logData string) {
+		t.Helper()
+		for _, want := range []string{"mise_mounted", "overlay_write_ok"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q", want)
+			}
+		}
+		if strings.Contains(out, "marker_survived") {
+			t.Error("a session write reached the volume")
+		}
+		for _, want := range []string{
+			"mise volume " + name + ": not in use\n",
+			"mise install step exit code=0 err=<nil>\n",
+			"mise stamp written image=",
+			"mise volume " + name + ": lock released\n",
+		} {
+			if !strings.Contains(logData, want) {
+				t.Errorf("log lacks %q", want)
+			}
+		}
+		if strings.Contains(h.stderr, "filled again") {
+			t.Errorf("stderr has a refill line:\n%s", tail(h.stderr))
+		}
+		// The install container is gone.
+		users, err := exec.Command("podman", "ps", "-a", "--filter", "volume="+name, "--format", "{{.Names}}").Output()
+		if err != nil || strings.TrimSpace(string(users)) != "" {
+			t.Errorf("containers on the volume: %q %v", users, err)
+		}
+	}
+
+	out, logData, _ := h.run(t, fakegithub.New(t), rules.Config{}, script)
+	check(out, logData)
+	if !strings.Contains(logData, "mise volume "+name+": created\n") || !strings.Contains(logData, "mise stamp: missing\n") {
+		t.Errorf("cold start log lacks the create and the missing stamp")
+	}
+	label, err := exec.Command("podman", "volume", "inspect", "--format", `{{index .Labels "stillsuit-test.mise.project"}}`, name).Output()
+	if err != nil || strings.TrimSpace(string(label)) != proj {
+		t.Errorf("volume label %q: %v", label, err)
+	}
+	stamp, err := h.mise.ReadStamp(name)
+	if err != nil || len(stamp) != 64 {
+		t.Fatalf("stamp %q: %v", stamp, err)
+	}
+
+	out, logData, _ = h.run(t, fakegithub.New(t), rules.Config{}, script)
+	check(out, logData)
+	if !strings.Contains(logData, "mise stamp: current\n") || strings.Contains(logData, ": created\n") || strings.Contains(logData, ": wiped") {
+		t.Errorf("warm start log is not warm")
+	}
+	if again, _ := h.mise.ReadStamp(name); again != stamp {
+		t.Errorf("stamp changed from %s to %s", stamp, again)
+	}
 }
 
 // testAddDirSession adds a dir to a running session over the control
@@ -492,6 +587,10 @@ type sessionHarness struct {
 	runErr   error
 	// stderr is the stderr of the last run.
 	stderr string
+	// mise is the store of the test mise volumes. projDir, if set, is the
+	// project dir of the next run. The caller makes and removes it.
+	mise    *misevol.Store
+	projDir string
 }
 
 // tempDir makes a dir that the container can mount and removes it at the
@@ -530,11 +629,15 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	if h.projParent != "" {
 		base = h.projParent
 	}
-	proj, err := os.MkdirTemp(base, "app-")
-	if err != nil {
-		t.Fatal(err)
+	proj := h.projDir
+	if proj == "" {
+		p, err := os.MkdirTemp(base, "app-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(p) })
+		proj = p
 	}
-	t.Cleanup(func() { os.RemoveAll(proj) })
 	if h.markProject != "" {
 		if err := os.WriteFile(filepath.Join(proj, h.markProject), nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -586,8 +689,15 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		}
 		return image.TestCA()
 	}
-	// The cleanup is off, the test images are not stillsuit:* anyway.
+	// The cleanup is off, the test images are not stillsuit:* anyway. So
+	// is the mise volume prune. The volumes are test volumes.
 	st.cleanImages = func(context.Context, image.CleanupOptions) {}
+	st.pruneMise = func(context.Context, *misevol.Store, misevol.PruneOptions) error { return nil }
+	miseStore := h.mise
+	if miseStore == nil {
+		miseStore = misevol.New(misevol.TestConfig(t.TempDir()), nil)
+	}
+	st.miseStore = func(string) *misevol.Store { return miseStore }
 	runContainerReal := st.runContainer
 	st.runContainer = func(ctx context.Context, spec container.Spec) (int, error) {
 		h.claudeArgs = spec.Contribution.ClaudeArgs

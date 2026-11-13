@@ -101,24 +101,31 @@ start                                       stop (also after a failed start)
 1. checks: not root, project dir            1. create `stopping`, finish or undo a running
 2. open the log                                change, close the control channel
 3. read the remotes and check the pins,    2. remove the container
-   preflight (GitLab host token from glab),
-   write the pin, print the default grants,
+   preflight (GitLab host token from glab,
+   podman storage dirs), write the pin,
+   print the default grants,
    sweep dead sessions                      3. stop the GitHub proxy and the SSH agent filter
 4. create the session dir,                  4. revoke the GitLab session tokens
    write `session.json`                     5. delete the session dir, `stopping` last
 5. GitHub token, GitLab cleanup and mint,      before the lock is released
    Claude token                             6. close the log
-6. load CA, ensure image
-7. AWS files, empty with no profile
-8. Claude dir
-9. start the GitHub proxy
-10. SSH dir, start the SSH agent filter, also with no SSH host
-11. start the control channel
-12. merge the contributions, check nested mounts on NFS
-13. run the container and wait
+6. load CA, ensure image, note its ID,
+   after a build remove old images and
+   stale mise volumes
+7. with a mise config: lock the mise
+   volume, check use and stamp, wipe if
+   needed, run the install step
+8. AWS files, empty with no profile
+9. Claude dir
+10. start the GitHub proxy
+11. SSH dir, start the SSH agent filter, also with no SSH host
+12. start the control channel
+13. merge the contributions, check nested mounts on NFS
+14. run the container by image ID, release
+    the mise lock once it runs, and wait
 ```
 
-Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists.
+Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists. Stop step 2 also removes a leftover install step container. The mise volume stays.
 
 ### A command on a running session
 
@@ -234,11 +241,12 @@ GitHub proxy and its rules              stillsuit CA cert (public)
 SSH agent filter and its allowlist
 control channel, session.json
 session log                             shared Claude config (ro mounts)
-                                        transcripts of this project (rw)
+mise stamps and locks (state dir)       transcripts of this project (rw)
+                                        mise volume of this project (overlay, writes end with the container)
 ```
 
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
-- Writes: the project dir, the transcripts of this project and its own `HOME` volume. Shared Claude config and the AWS dir are read-only.
+- Writes: the project dir, the transcripts of this project and its own `HOME` volume. Shared Claude config and the AWS dir are read-only. Writes to `/opt/mise` go to an overlay layer and end with the container.
 - Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
 - Read by the host: host git reads the remotes from the `.git/config` of the current dir, which the agent can write. git runs no hook or filter there. The pins file on the host catches a changed remote. Remote names and URLs are escaped before they are printed. For the SSH remote check, host git runs the two `get-url` calls a second time, like git in the container, with `safe.directory=*`. This is safe: it runs only after the calls with the full host config accepted the repo, `get-url` starts no hook, filter or `core.fsmonitor`, and its output is escaped before it is printed. Its failure only skips the check. See [current-repo.md](spec/current-repo.md).
 - Stays on the host: the GitHub token, the GitLab host token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login and the session log.
@@ -260,6 +268,15 @@ The dir mount helper crosses into the container:
 - It detaches only a mount whose mount id the session recorded, checked on that fd.
 - On macOS it runs in the podman machine. The agent has no access to the machine, and no mount of the container reaches the copy of the helper. The session checks the SHA-256 of the copy before each run.
 
+The mise install step is a second container, before the session container:
+
+- It runs `mise install` from the project config, which the agent can write. So it is as untrusted as the session.
+- It gets no session secret: no Claude token, no GitHub proxy, no GitLab token, no SSH agent filter, no git config. None of them is passed to it. The GitHub proxy and the SSH agent filter do not run yet.
+- It mounts the project dir read-only and only the mise volume of this project dir read-write. A planted binary reaches only later sessions of the same project dir. So the volume content is untrusted, even though it lives in a podman storage dir on the host.
+- The session sees the volume only through an overlay, so the session, which has the secrets, never writes it.
+- The stamp that says the volume is current lives on the host, outside every mount. The install step cannot forge it.
+- The podman storage dirs, graphroot and the volume path, hold every volume. They are refused dirs, so no session can mount one and write a volume directly.
+
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 
 ## Code structure
@@ -268,8 +285,8 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 
 | Package | Component |
 | --- | --- |
-| `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove` and `exec`. A `kindCmd` per kind holds the values and the output of that kind |
-| `internal/app` | start and stop order, preflight, the pin check and the default grants of the current repo (read once, converted to the types of `ghproxy/rules` and `gitlab`), project and added dir guard, finding the known_hosts files with `ssh -G` |
+| `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove`, `exec` and `prune`. A `kindCmd` per kind holds the values and the output of that kind |
+| `internal/app` | start and stop order, preflight, the mise volume step of the start (lock, in-use and stamp check, wipe, install step, lock release once the container runs) and the volume prune after a build, the pin check and the default grants of the current repo (read once, converted to the types of `ghproxy/rules` and `gitlab`), project and added dir guard, finding the known_hosts files with `ssh -G` |
 | `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) and the `current_repo` levels |
 | `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the default level per repo, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
 | `internal/session` | session dir, lock, log, sweep, shared types |
@@ -288,6 +305,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint with the default grants, revoke, the `gitlab/` dir and the git config, the `gitlab` kind that swaps the token on `add` and `remove` |
 | `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
 | `internal/container` | container run |
+| `internal/misevol` | mise volume store: the volume name from the project dir, label, create, wipe, the in-use check, the stamp files, the volume lock and prune with the stale rule. Runs no container. The podman calls are behind the `misevol.Podman` interface |
 | `internal/dirmount` | dir mount helper: the request and result types, the helper mode with the Linux mount calls, the runner that starts the helper under `podman unshare` on Linux, and the runner that copies it into the podman machine and starts it there on macOS. `cmd/dirhelper` is the helper alone. The mise task `build-helper` cross-compiles it for Linux amd64 and arm64 into `internal/dirmount/helpers/`, which git ignores. The macOS build embeds both |
 | `internal/proxyenv` | proxy helpers shared by `container`, `image`, `ghproxy` and `gitlab`: the loopback rewrite and the safe upstream proxy lookup |
 | `internal/logscrub` | session log writer that scrubs every known token |
@@ -302,12 +320,13 @@ Import rules:
 - The default grants reach `internal/ghproxy/rules` in its own `rules.Config`, as a plain list of repo, level and escaped remote name. `internal/ghproxy` passes them through and keeps them when the rules change during the session. Neither imports `internal/currentrepo`.
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation, or a query with node ids (`node`, `nodes`, `isRequired`), it returns "needs lookup" with the node ids and types. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
+- `internal/misevol` imports only `internal/session`, for the state dir and `EnsurePrivateDir`. The name prefix, the label key, the image repo of the stale rule and the dir of the lock and stamp files come in its `Config`. Tests use `misevol.TestConfig`, with the `stillsuit-test` names and their own dir. Under the `integration` build tag its tests import `internal/image` for the shared test image.
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the package imports `internal/config` for the test helper `HostProxyCA` and `internal/ca` for the test image helpers `TestCA`, `TestProxyCA` and `TestImage`.
 - `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy` or `internal/currentrepo`. It takes the default grants as its own `DefaultGrant` list. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
 - `internal/dirmount` imports no other stillsuit package. The mount calls are Linux only, behind a build tag. Other builds compile, and their helper mode fails. Under the `integration` build tag its tests import `internal/image` for the shared test image. `cmd/stillsuit` imports it to switch into helper mode on `STILLSUIT_DIR_HELPER`, before any argument parsing.
 - `internal/app` owns the `dir` kind and the start record. It runs the helper through `dirmount.Runner`. On Linux that is `dirmount.Unshare`. On macOS it is `dirmount.NewMachine`, made at the record step when a helper is embedded. Other builds have no runner, so their dir changes fail. The test binary of `internal/app` also switches into helper mode, because the integration sessions run the start record with it.
-- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `gitlab` command side imports `internal/config` for the rule checks and `internal/gitlab` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types.
+- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `gitlab` command side imports `internal/config` for the rule checks and `internal/gitlab` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types. `prune` imports `internal/misevol`.
 - `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
 - `internal/currentrepo` imports `internal/config` for the `current_repo` levels and the `gitlab` host, `internal/session` for the `insteadOf` rewrites of the container (`GitHubRewrites`, `GitLabRewrites`), which `internal/container` and `internal/gitlab` use too, and `internal/ghproxy/rules` for the GitHub owner and repo name rules (`ValidOwner`, `ValidRepo`), so the URL parser and the proxy apply the same rules. `rules` stays pure and imports no other stillsuit package. `internal/ghproxy/rules`, `internal/gitlab` and `internal/gitlab/rules` do not import `currentrepo`. They take default grants in their own types, and `internal/app` converts. `internal/app` reads the remotes once and builds both lists from that read. That read runs the `get-url` calls a second time for the container view of the URLs, which only the SSH remote check uses. The grants never come from that second view.

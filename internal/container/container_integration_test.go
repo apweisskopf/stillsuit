@@ -3,7 +3,11 @@
 package container
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"os"
@@ -11,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -268,5 +273,196 @@ func TestRunPodmanFailure(t *testing.T) {
 	})
 	if err == nil || (code != 125 && code != 126 && code != 127) {
 		t.Errorf("code=%d err=%v", code, err)
+	}
+}
+
+// toolTarGz returns a tar.gz with bin/<name>, a script that prints out,
+// and a README. Two top entries keep mise from stripping a top dir.
+func toolTarGz(t *testing.T, name, out string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, f := range []struct {
+		name, body string
+		mode       int64
+	}{
+		{"bin/" + name, "#!/bin/sh\necho " + out + "\n", 0o755},
+		{"README", "test tool\n", 0o644},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: f.mode, Size: int64(len(f.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(f.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// testMiseVolume creates a test volume for proj and removes it after the
+// test. It never touches a real mise volume.
+func testMiseVolume(t *testing.T, proj string) string {
+	t.Helper()
+	name := "stillsuit-test-mise-" + strings.TrimPrefix(NewName(), "stillsuit-")
+	t.Cleanup(func() { exec.Command("podman", "volume", "rm", "-f", name).Run() })
+	podmanOut(t, "volume", "create", "--label", "stillsuit-test.mise.project="+proj, name)
+	return name
+}
+
+// The mise install step fills a test volume without network beyond a host
+// listener. It installs from a complete mise.lock in the read-only project
+// dir and fails without one. The session sees the volume through the
+// overlay and its writes do not reach the volume.
+func TestMiseInstallStep(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// podman machine shares the home dir, not /tmp.
+	top, err := os.MkdirTemp(home, ".stillsuit-test-mise-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(top) })
+	if top, err = filepath.EvalSymlinks(top); err != nil {
+		t.Fatal(err)
+	}
+
+	tag, _, err := image.TestImage(t.Context())
+	if err != nil {
+		t.Fatalf("image: %v", err)
+	}
+	id := strings.TrimSpace(podmanOut(t, "image", "inspect", "--format", "{{.Id}}", tag))
+
+	// The tool comes from a host listener, reached as in a session.
+	tool := toolTarGz(t, "stillsuit-hello", "hello-from-tool")
+	var requests atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Write(tool)
+	}), ReadHeaderTimeout: time.Second}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	url := "http://" + hostName + ":" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port) + "/stillsuit-hello.tar.gz"
+	config := "[settings]\nexperimental = true\n\n[tools]\n" +
+		`"http:stillsuit-hello" = { version = "1.0.0", url = "` + url + `", bin_path = "bin" }` + "\n"
+	// The lockfile covers both container platforms, as `mise lock` writes
+	// it.
+	sum := sha256.Sum256(tool)
+	lockfile := "[[tools.\"http:stillsuit-hello\"]]\nversion = \"1.0.0\"\nbackend = \"http:stillsuit-hello\"\n"
+	for _, p := range []string{"linux-arm64", "linux-x64"} {
+		lockfile += "\n[tools.\"http:stillsuit-hello\".\"platforms." + p + "\"]\n" +
+			"checksum = \"sha256:" + hex.EncodeToString(sum[:]) + "\"\nurl = \"" + url + "\"\n"
+	}
+	newProj := func(name string, lock bool) string {
+		t.Helper()
+		p := filepath.Join(top, name)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "mise.toml"), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if lock {
+			if err := os.WriteFile(filepath.Join(p, "mise.lock"), []byte(lockfile), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return p
+	}
+	install := func(proj, vol string) (int, string, error) {
+		t.Helper()
+		name := NewName()
+		t.Cleanup(func() { exec.Command("podman", "rm", "-f", "-v", "--ignore", name).Run() })
+		var out bytes.Buffer
+		code, err := RunInstall(t.Context(), InstallSpec{
+			Image: id, Workdir: proj, HomeDir: home, Volume: vol, Name: name, Output: &out,
+		})
+		return code, out.String(), err
+	}
+	// inspect runs cmd with the volume read-only at /opt/mise.
+	inspect := func(vol, cmd string) string {
+		t.Helper()
+		return podmanOut(t, "run", "--rm", "-v", vol+":"+MiseDir+":ro", id, "sh", "-c", cmd)
+	}
+
+	// Without a mise.lock the install step fails before any download and
+	// writes the lockfile hint after the mise output.
+	noLock := newProj("nolock", false)
+	code, out, err := install(noLock, testMiseVolume(t, noLock))
+	if code != ExitMise || err == nil || !strings.Contains(err.Error(), "mise install step failed") ||
+		!strings.Contains(out, "not in the lockfile") || !strings.HasSuffix(out, "\n"+MiseLockHint+"\n") {
+		t.Errorf("no lockfile: code %d err %v\n%s", code, err, out)
+	}
+	if _, err := os.Stat(filepath.Join(noLock, "mise.lock")); err == nil {
+		t.Error("mise.lock written in the read-only project dir")
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("no lockfile: %d downloads", n)
+	}
+
+	proj := newProj("proj", true)
+	vol := testMiseVolume(t, proj)
+
+	// Cold install. Without U=true the run user can write the volume
+	// root, which got the mode of the image dir.
+	code, out, err = install(proj, vol)
+	if code != 0 || err != nil {
+		t.Fatalf("cold install: code %d err %v\n%s", code, err, out)
+	}
+	if requests.Load() == 0 {
+		t.Errorf("cold install fetched nothing:\n%s", out)
+	}
+	if got := inspect(vol, `stat -c %a /opt/mise; ls /opt/mise/shims`); !strings.Contains(got, "777\n") || !strings.Contains(got, "stillsuit-hello") {
+		t.Errorf("volume after the cold install:\n%s", got)
+	}
+
+	// Warm install: nothing to fetch.
+	before := requests.Load()
+	code, out, err = install(proj, vol)
+	if code != 0 || err != nil {
+		t.Fatalf("warm install: code %d err %v\n%s", code, err, out)
+	}
+	if n := requests.Load(); n != before {
+		t.Errorf("warm install fetched %d more times:\n%s", n-before, out)
+	}
+	// mise left the lockfile as it was.
+	if got, err := os.ReadFile(filepath.Join(proj, "mise.lock")); err != nil || string(got) != lockfile {
+		t.Errorf("mise.lock after the installs: %v\n%s", err, got)
+	}
+
+	// The session reads the tool from the volume. Its writes and
+	// deletes there end with the container.
+	name := NewName()
+	t.Cleanup(func() { exec.Command("podman", "rm", "-f", "-v", "--ignore", name).Run() })
+	var stdout, stderr bytes.Buffer
+	code, err = Run(t.Context(), Spec{
+		Image: id, Workdir: proj, HomeDir: home, Name: name, MiseVolume: vol,
+		Command: []string{"sh", "-c"},
+		ClaudeArgs: []string{`stillsuit-hello; touch /opt/mise/session-file && echo wrote; ` +
+			`rm -rf /opt/mise/installs && echo removed; mise install >/dev/null 2>&1 && echo reinstalled; exit 7`},
+		Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr,
+	})
+	if err != nil || code != 7 {
+		t.Fatalf("session: code %d err %v\n%s%s", code, err, stdout.String(), stderr.String())
+	}
+	for _, want := range []string{"hello-from-tool\n", "wrote\n", "removed\n", "reinstalled\n"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("session output lacks %q:\n%s%s", want, stdout.String(), stderr.String())
+		}
+	}
+	if got := inspect(vol, `ls -A /opt/mise`); strings.Contains(got, "session-file") || !strings.Contains(got, "installs") {
+		t.Errorf("session writes reached the volume:\n%s", got)
 	}
 }

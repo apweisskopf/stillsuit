@@ -18,10 +18,12 @@ type Args struct {
 	SSHHosts []config.SSHHost
 	// Config is the --config value as given. Empty means the default path.
 	Config string
-	// Rebuild and RebuildAll force an image rebuild. RebuildAll wins.
-	Rebuild    bool
-	RebuildAll bool
-	Help       bool
+	// RebuildImage and RebuildAll force an image rebuild. RebuildAll wins.
+	RebuildImage bool
+	RebuildAll   bool
+	// RebuildMise wipes and refills the mise volume of the project dir.
+	RebuildMise bool
+	Help        bool
 	// ClaudeArgs go to claude unchanged and in order.
 	ClaudeArgs []string
 }
@@ -49,10 +51,18 @@ func parseArgs(args []string) (Args, error) {
 			// --bare ignores CLAUDE_CODE_OAUTH_TOKEN, so claude would
 			// start without a login.
 			return a, errors.New("--bare is not supported, it ignores the Claude token")
-		case arg == "--rebuild":
-			a.Rebuild = true
+		case arg == "--rebuild" || strings.HasPrefix(arg, "--rebuild="):
+			return a, errors.New("--rebuild is removed, use --rebuild-image, --rebuild-all or --rebuild-mise")
+		case arg == "--rebuild-image":
+			a.RebuildImage = true
 		case arg == "--rebuild-all":
 			a.RebuildAll = true
+		case arg == "--rebuild-mise":
+			a.RebuildMise = true
+		case strings.HasPrefix(arg, "--rebuild-image="),
+			strings.HasPrefix(arg, "--rebuild-all="),
+			strings.HasPrefix(arg, "--rebuild-mise="):
+			return a, fmt.Errorf("%s takes no value", arg[:strings.Index(arg, "=")])
 		case arg == "--add-dir":
 			if i+1 >= len(args) {
 				return a, errors.New("--add-dir needs a value")
@@ -218,6 +228,7 @@ Run stillsuit COMMAND -h for the usage of one.
   add     Give a session more of a kind (aws, github or ssh).
   remove  Take something away from a session.
   exec    Run a shell or a command in the container of a session.
+  prune   Remove the mise volumes that are no longer needed.
   init    Not available yet.
 A bare word as the first argument that is not a command is refused. Put "--"
 in front to send a prompt to claude, for example: stillsuit -- "fix it"
@@ -233,15 +244,16 @@ Stillsuit flags:
                       Replaces ssh_hosts from the config.
   --config PATH       Read the config from this file instead of
                       ~/.config/stillsuit/config.json. The file must exist.
-  --rebuild           Rebuild the image to get the newest gh, glab, Claude
+  --rebuild-image     Rebuild the image to get the newest gh, glab, Claude
                       Code and mise. Other layers come from the cache.
   --rebuild-all       Rebuild every layer of the image, also the Debian
                       packages and the AWS CLI.
+  --rebuild-mise      Wipe and refill the mise tools of this project dir.
   -h, --help          Show this text.
 
 Everything else goes to claude unchanged. Stillsuit flags can be mixed with
 claude args. Put "--" in front of a claude arg that looks like a stillsuit
-flag, for example: stillsuit -p -- --rebuild
+flag, for example: stillsuit -p -- --rebuild-image
 
 --bare is refused, it ignores the Claude token.
 `
