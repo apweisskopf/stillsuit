@@ -62,6 +62,11 @@ type Spec struct {
 	// MiseDir with the overlay option :O, so writes go to a layer that ends
 	// with the container. Empty mounts nothing there.
 	MiseVolume string
+	// MiseGlobalDir is the host dir with the generated global mise config,
+	// session mise/. It is mounted read-only at MiseConfigDir, and
+	// MISE_CONFIG_DIR points to it. Empty without global tools, then
+	// neither is set.
+	MiseGlobalDir string
 	// SessionID goes into the LabelSession label. The orphan sweep uses it
 	// to find containers left behind by a dead session. Empty means no label.
 	SessionID string

@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"stillsuit/internal/container"
+	"stillsuit/internal/miseglobal"
 	"stillsuit/internal/misevol"
 	"stillsuit/internal/session"
 )
@@ -17,8 +20,13 @@ import (
 // miseVolume is what start step 10 hands to the later steps.
 type miseVolume struct {
 	// name is the volume the session mounts at container.MiseDir. Empty
-	// without a mise config.
+	// without a mise config and without global tools.
 	name string
+	// globalDir is the session dir mise/ that the session mounts at
+	// container.MiseConfigDir. Empty without global tools.
+	globalDir string
+	// project says that the project dir has a mise config.
+	project bool
 	// release releases the volume lock. It runs once and is nil without a
 	// lock.
 	release func()
@@ -31,22 +39,50 @@ func (m miseVolume) releaseLock() {
 	}
 }
 
-// prepareMise is start step 10. With a mise config in the project dir it
-// takes the volume lock, creates the volume if it is missing, checks if a
-// container uses it, checks the stamp, wipes the volume if needed, runs
-// the install step and writes the stamp. The lock stays held. The cleanup
-// releases it after a failed start, and step 18 releases it once the
-// container runs.
+// prepareMise is start step 10. It reads the host global mise tools first,
+// prints and logs the warning for a host file it cannot use, and writes the
+// generated files into the session dir. With a mise config in the project
+// dir or with global tools it takes the volume lock, creates the volume if
+// it is missing, checks if a container uses it, checks the stamp, wipes the
+// volume if needed, runs the install step and writes the stamp. The lock
+// stays held. The cleanup releases it after a failed start, and step 18
+// releases it once the container runs.
 //
 // On an error it returns the exit code of the start, never 0. A cancelled
 // ctx is for the caller to check.
-func prepareMise(ctx context.Context, st steps, o Options, s *session.Session, store *misevol.Store, imageID string, cl *cleanup) (miseVolume, int, error) {
-	if !container.HasMiseConfig(s.ProjectPath) {
+func prepareMise(ctx context.Context, st steps, o Options, s *session.Session, store *misevol.Store, imageID string, files miseglobal.Files, cl *cleanup) (miseVolume, int, error) {
+	// A host file with a warning counts as no global tools.
+	global, warning, err := miseglobal.Read(files)
+	if err != nil {
+		return miseVolume{}, 1, err
+	}
+	if warning != "" {
+		fmt.Fprintf(o.Stderr, "stillsuit: warning: %s\n", warning)
+		s.Logf("warning: %s", warning)
+	}
+	hasGlobal := len(global.Tools) > 0
+	project := container.HasMiseConfig(s.ProjectPath)
+	if !project && !hasGlobal {
 		if o.RebuildMise {
 			fmt.Fprintln(o.Stderr, "stillsuit: --rebuild-mise: the project dir has no mise config, there is nothing to refill")
 			s.Logf("mise: --rebuild-mise without a mise config")
 		}
 		return miseVolume{}, 0, nil
+	}
+	var globalDir, installDir string
+	if hasGlobal {
+		if err := miseglobal.Write(s.Dir, global); err != nil {
+			return miseVolume{}, 1, err
+		}
+		globalDir = filepath.Join(s.Dir, miseglobal.SessionDir)
+		installDir = filepath.Join(s.Dir, miseglobal.InstallDir)
+		// Names only, never values.
+		names := make([]string, 0, len(global.Tools))
+		for n := range global.Tools {
+			names = append(names, strconv.Quote(n))
+		}
+		sort.Strings(names)
+		s.Logf("mise global tools: file=%s tools=%s", strconv.Quote(global.File), strings.Join(names, ","))
 	}
 	name := store.VolumeName(s.ProjectPath)
 	lock, err := store.Lock(ctx, name, o.Stderr)
@@ -64,7 +100,7 @@ func prepareMise(ctx context.Context, st steps, o Options, s *session.Session, s
 		})
 	}
 	cl.add("release mise volume lock", func() error { release(); return nil })
-	mv := miseVolume{name: name, release: release}
+	mv := miseVolume{name: name, globalDir: globalDir, project: project, release: release}
 	s.Logf("mise volume %s: lock taken", name)
 
 	created, err := store.EnsureVolume(ctx, name, s.ProjectPath)
@@ -138,6 +174,9 @@ func prepareMise(ctx context.Context, st steps, o Options, s *session.Session, s
 		Name:      installName,
 		SessionID: filepath.Base(s.Dir),
 		Output:    o.Stderr,
+
+		GlobalDir:       installDir,
+		NoProjectConfig: !project,
 	})
 	s.Logf("mise install step exit code=%d err=%v", code, err)
 	if err == nil && code != 0 {

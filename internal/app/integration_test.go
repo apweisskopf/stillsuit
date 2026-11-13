@@ -664,6 +664,15 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	// developer's known_hosts.
 	st.preflight = func(context.Context, Options, []string) (sshSetup, string, error) { return h.ssh, "", nil }
 	st.sweepContainers = func(string) ([]string, error) { return nil, nil }
+	// The host global mise files come from an empty dir of the test, not
+	// from the real host env and ~/.config/mise.
+	miseDir := t.TempDir()
+	st.getenv = func(k string) string {
+		if k == "MISE_CONFIG_DIR" {
+			return miseDir
+		}
+		return ""
+	}
 	var logPath, sessionDir, name, proxyURL, filterAddr, filterPassword string
 	openLogReal := st.openLog
 	st.openLog = func(h string) (io.WriteCloser, string, error) {

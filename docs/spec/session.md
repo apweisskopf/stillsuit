@@ -7,7 +7,7 @@ A session is one container run. Its scope comes from the config and the flags at
 Steps run in this order. The cheap checks come first, so a missing login fails before the slow image build.
 
 1. Refuse to run as root.
-2. Check the project dir and the added dirs, see [cli.md](cli.md).
+2. Find the host mise dir, the host global mise file and its lockfile, with symlinks resolved, see [container.md](container.md#host-global-tools). A symlink loop, or a target that cannot be resolved for another reason, ends the start with exit 1. Check the project dir and the added dirs, see [cli.md](cli.md#refused-dirs). The host mise dir and the symlink target dirs of the global files are refused dirs.
 3. Open the session log.
 4. Preflight, see [cli.md](cli.md). Read the remotes of the current repo and compare them with `pins.json`, see [current-repo.md](current-repo.md#pins). This check runs first, and a pin error ends the start alone, before the other preflight checks. Check that the project dir and the added dirs are not a podman storage dir, do not contain one and do not lie inside one, see [cli.md](cli.md#refused-dirs). Check `proxy_ca_file`. With a `gitlab` section, read the GitLab host token from `glab`. With SSH hosts, check the host agent and look up the host keys, see [ssh.md](ssh.md).
 5. On the first start in the dir, write its entry to `pins.json` and print the pinned remotes. Print the GitHub default grants and, without a `gitlab` section, the GitLab hint. See [current-repo.md](current-repo.md#output).
@@ -15,7 +15,7 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 7. Create the session dir and write the session record `session.json`, see [control.md](control.md#session-record). Check that the project, added dir and home paths can be mounted.
 8. Get the GitHub token. With a `gitlab` section, using the host token from the preflight: revoke the tokens of dead sessions, mint the session token and write it to `gitlab/token` in the session dir, see [gitlab.md](gitlab.md). The `gitlab/` dir is created also when nothing is minted. The GitLab default grants are printed after the project list. Then get the Claude token. The first run creates the Claude token, see [credentials.md](credentials.md).
 9. Load or create the CA, then make sure the image exists and note its full image ID, see [image.md](image.md). After a build, remove the old images that no container uses, then the mise volumes with a stale stamp, see [image.md](image.md#old-images).
-10. With a mise config in the project dir: take the mise volume lock, create the volume if it is missing, check if a container uses it, check the stamp, wipe the volume if needed, run the install step and write the stamp, see [container.md](container.md#mise-tool-cache). The lock stays held.
+10. Read the host global mise file and its lockfile, see [container.md](container.md#host-global-tools). A file that cannot be used gives a warning on stderr and in the log, and counts as no global tools. With global tools, write the generated `mise/` and `mise-install/` dirs into the session dir. Then, with a mise config in the project dir or with global tools: take the mise volume lock, create the volume if it is missing, check if a container uses it, check the stamp, wipe the volume if needed, run the install step and write the stamp, see [container.md](container.md#mise-tool-cache). The lock stays held.
 11. Write the AWS files, empty with no profile, and the credentials for each profile.
 12. Prepare the Claude dir, see [container.md](container.md).
 13. Start the GitHub proxy, see [github-proxy.md](github-proxy.md).
@@ -61,7 +61,7 @@ One exception on NFS: another stillsuit process can have `.lock` open in the sho
 
 - `~/.local/state/stillsuit/sessions/<random>`, mode 0700. The `<random>` part is the session id. It names the container label and the GitLab token. The state dir is mode 0700 too. The `claude/` dir inside is mode 0711, see [container.md](container.md#nfs).
 - It is under the home dir, not the system temp dir, because podman machine on macOS does not share the temp dir.
-- It holds the generated files: the `aws/` dir, the GitLab `gitlab/` dir, the `ssh/` dir, `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
+- It holds the generated files: the `aws/` dir, the GitLab `gitlab/` dir, the `ssh/` dir, the `mise/` and `mise-install/` dirs (only with global tools, see [container.md](container.md#host-global-tools)), `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
 - It also holds `session.json` and the control socket `control.sock`, see [control.md](control.md). Neither is mounted. The session dir itself is never mounted, only the entries listed in [container.md](container.md#mounts).
 - Deleted at exit.
 - A lock (`flock` on `.lock` in the dir) is held for the whole session. A dead process frees it, which marks the session as dead.
@@ -92,6 +92,6 @@ If a run crashes (for example `kill -9`), the next run removes the leftover dir 
 - `~/.local/state/stillsuit/logs/<time>-<random>.log`, mode 0600, in a dir with mode 0700. One file per run.
 - It is outside the session dir, so it survives the cleanup.
 - On an error stillsuit prints the log path.
-- It holds the session steps, the default grants and ignored remotes of the current repo (see [current-repo.md](current-repo.md#output)), the GitLab token id, name and projects (see [gitlab.md](gitlab.md#logging)), the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the changes made through the control channel (see [control.md](control.md#logging)), the Claude dir notes, the mise volume steps (see [container.md](container.md#refill)), and the container start and exit.
+- It holds the session steps, the default grants and ignored remotes of the current repo (see [current-repo.md](current-repo.md#output)), the GitLab token id, name and projects (see [gitlab.md](gitlab.md#logging)), the GitHub proxy decisions (see [github-proxy.md](github-proxy.md)), the SSH agent filter decisions (see [ssh.md](ssh.md#logging)), the AWS profile names with expiry times, the changes made through the control channel (see [control.md](control.md#logging)), the Claude dir notes, the mise volume steps (see [container.md](container.md#refill)), the global tools line and the warning for a host global mise file that cannot be used (see [container.md](container.md#host-global-tools)), and the container start and exit.
 - It never holds a token, the proxy password, the agent filter password, SSH sign data or AWS secrets.
 - Logs are not rotated.

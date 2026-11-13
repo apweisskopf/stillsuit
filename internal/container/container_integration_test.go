@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"stillsuit/internal/image"
+	"stillsuit/internal/miseglobal"
 	"stillsuit/internal/session"
 )
 
@@ -464,5 +465,155 @@ func TestMiseInstallStep(t *testing.T) {
 	}
 	if got := inspect(vol, `ls -A /opt/mise`); strings.Contains(got, "session-file") || !strings.Contains(got, "installs") {
 		t.Errorf("session writes reached the volume:\n%s", got)
+	}
+}
+
+// The global mise tools reach the install step and the session through the
+// generated dir. The tool comes from a host listener, with a lockfile
+// entry. Without the entry, and without a lockfile, the install step
+// fails with the `mise lock -g` hint. The project dir has no mise config.
+func TestMiseGlobalTools(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// podman machine shares the home dir, not /tmp.
+	top, err := os.MkdirTemp(home, ".stillsuit-test-mise-global-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(top) })
+	if top, err = filepath.EvalSymlinks(top); err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(top, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tag, _, err := image.TestImage(t.Context())
+	if err != nil {
+		t.Fatalf("image: %v", err)
+	}
+	id := strings.TrimSpace(podmanOut(t, "image", "inspect", "--format", "{{.Id}}", tag))
+
+	tool := toolTarGz(t, "stillsuit-hello", "hello-from-global")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(tool)
+	}), ReadHeaderTimeout: time.Second}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	url := "http://" + hostName + ":" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port) + "/stillsuit-hello.tar.gz"
+	// A quoted key and a table entry with options. The settings table
+	// stays on the host.
+	config := "[settings]\nexperimental = true\n\n[tools]\n" +
+		`"http:stillsuit-hello" = { version = "1.0.0", url = "` + url + `", bin_path = "bin" }` + "\n"
+	sum := sha256.Sum256(tool)
+	lockfile := "[[tools.\"http:stillsuit-hello\"]]\nversion = \"1.0.0\"\nbackend = \"http:stillsuit-hello\"\n"
+	for _, p := range []string{"linux-arm64", "linux-x64"} {
+		lockfile += "\n[tools.\"http:stillsuit-hello\".\"platforms." + p + "\"]\n" +
+			"checksum = \"sha256:" + hex.EncodeToString(sum[:]) + "\"\nurl = \"" + url + "\"\n"
+	}
+	otherLock := "[[tools.\"http:other\"]]\nversion = \"1.0.0\"\nbackend = \"http:other\"\n"
+
+	// generate runs the real host file lookup and the writer, as the start
+	// does, and returns the session dir.
+	generate := func(name, lock string) string {
+		t.Helper()
+		hostDir := filepath.Join(top, name+"-host")
+		sess := filepath.Join(top, name+"-sess")
+		for _, d := range []string{hostDir, sess} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(hostDir, "config.toml"), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if lock != "" {
+			if err := os.WriteFile(filepath.Join(hostDir, "mise.lock"), []byte(lock), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		files, err := miseglobal.Find(func(k string) string {
+			if k == "MISE_CONFIG_DIR" {
+				return hostDir
+			}
+			return ""
+		}, top)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, warning, err := miseglobal.Read(files)
+		if err != nil || warning != "" {
+			t.Fatalf("read: %v %q", err, warning)
+		}
+		if err := miseglobal.Write(sess, g); err != nil {
+			t.Fatal(err)
+		}
+		return sess
+	}
+	install := func(sess, vol string) (int, string, error) {
+		t.Helper()
+		name := NewName()
+		t.Cleanup(func() { exec.Command("podman", "rm", "-f", "-v", "--ignore", name).Run() })
+		var out bytes.Buffer
+		code, err := RunInstall(t.Context(), InstallSpec{
+			Image: id, Workdir: proj, HomeDir: home, Volume: vol, Name: name, Output: &out,
+			GlobalDir: filepath.Join(sess, "mise-install"), NoProjectConfig: true,
+		})
+		return code, out.String(), err
+	}
+
+	// Without a lockfile, and without an entry for the tool, the install
+	// step fails with the hint for global tools.
+	for name, lock := range map[string]string{"nolock": "", "noentry": otherLock} {
+		code, out, err := install(generate(name, lock), testMiseVolume(t, proj))
+		if code != ExitMise || err == nil || !strings.Contains(out, "not in the lockfile") ||
+			!strings.HasSuffix(out, "\n"+LockHint(false, true)+"\n") {
+			t.Errorf("%s: code %d err %v\n%s", name, code, err, out)
+		}
+	}
+
+	sess := generate("ok", lockfile)
+	vol := testMiseVolume(t, proj)
+	code, out, err := install(sess, vol)
+	if code != 0 || err != nil {
+		t.Fatalf("install: code %d err %v\n%s", code, err, out)
+	}
+	if got := podmanOut(t, "run", "--rm", "-v", vol+":"+MiseDir+":ro", id, "ls", MiseDir+"/shims"); !strings.Contains(got, "stillsuit-hello") {
+		t.Errorf("volume after the install:\n%s", got)
+	}
+
+	// The session sees the tool, but not the settings. The global config
+	// is read-only, and ~/.config belongs to the developer.
+	name := NewName()
+	t.Cleanup(func() { exec.Command("podman", "rm", "-f", "-v", "--ignore", name).Run() })
+	var stdout, stderr bytes.Buffer
+	code, err = Run(t.Context(), Spec{
+		Image: id, Workdir: proj, HomeDir: home, Name: name, MiseVolume: vol,
+		MiseGlobalDir: filepath.Join(sess, "mise"),
+		Command:       []string{"sh", "-c"},
+		ClaudeArgs: []string{`mise ls | grep -c stillsuit-hello; stillsuit-hello; ` +
+			`mise use -g stillsuit-hello@1.0.0 >/dev/null 2>&1 || echo use-g-failed; ` +
+			`grep -q experimental /etc/stillsuit/mise/config.toml || echo no-settings; ` +
+			`ls /etc/stillsuit/mise; mkdir -p "$HOME/.config/probe" && [ "$(stat -c %u "$HOME/.config")" = "$(id -u)" ] && echo config-owned; exit 7`},
+		Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr,
+	})
+	if err != nil || code != 7 {
+		t.Fatalf("session: code %d err %v\n%s%s", code, err, stdout.String(), stderr.String())
+	}
+	for _, want := range []string{"1\nhello-from-global\n", "use-g-failed\n", "no-settings\n", "config.toml\n", "config-owned\n"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("session output lacks %q:\n%s%s", want, stdout.String(), stderr.String())
+		}
+	}
+	// The session dir has no lockfile.
+	if strings.Contains(stdout.String(), "mise.lock") {
+		t.Errorf("the session sees a lockfile:\n%s", stdout.String())
 	}
 }

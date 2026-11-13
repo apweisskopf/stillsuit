@@ -46,7 +46,7 @@ The container runs the start script `/usr/local/bin/stillsuit-ssh-start` in fron
 
 1. sets `HOME` to mode 0700, see [Home dir](#home-dir)
 2. starts the SSH relay, see [control.md](control.md#setup-at-start)
-3. runs `mise install` when the project dir has a mise config, see [mise install](#mise-install)
+3. runs `mise install` when the project dir has a mise config or there are global tools, see [mise install](#mise-install)
 4. runs `claude` and the args in its place. `claude` gets the claude args, see [cli.md](cli.md)
 
 With no SSH host the relay still starts, so a later `add ssh` works. stillsuit passes `required` as the first argument when the session has SSH hosts at start, and `optional` when it has none. When the relay does not start, the script exits 122 with `required`, before claude runs. With `optional` it prints a warning and goes on.
@@ -55,14 +55,15 @@ If the mode of `HOME` cannot be set, the script prints a warning and goes on.
 
 ## mise install
 
-The start script runs `mise install` before claude when the project dir has a mise config. So tools pinned in the project are there from the first prompt. For example the Claude Code LSP plugin needs gopls.
+The start script runs `mise install` before claude when the project dir has a mise config or the session has global tools. So tools pinned in the project, and the global tools of the host, are there from the first prompt. For example the Claude Code LSP plugin needs gopls.
 
 Before the session starts, a separate install step fills a mise volume for the project dir, see [mise tool cache](#mise-tool-cache). With a current volume the start install has nothing to do. It still runs, with the same rules as below.
 
 - The project dir has a mise config when it holds one of these files: `mise.toml`, `mise.local.toml`, `.mise.toml`, `.mise.local.toml`, `mise/config.toml`, `.mise/config.toml`, `.config/mise.toml`, `.config/mise/config.toml`, `.config/mise/mise.toml` or `.tool-versions`.
 - Only the project dir is checked, not its parents and not the added dirs. A project with only other mise files, such as `conf.d` fragments, gets no install.
-- Without a mise config nothing runs and nothing is printed.
-- It runs in the project dir, in the foreground, as `mise install >&2`. Its output goes to the terminal on stderr. stdout stays for claude.
+- Global tools are there when `/etc/stillsuit/mise/config.toml` exists, see [Host global tools](#host-global-tools). Then it runs also without a project mise config.
+- Without a mise config and without global tools nothing runs and nothing is printed.
+- It runs in the project dir in both cases, in the foreground, as `mise install >&2`. Its output goes to the terminal on stderr. stdout stays for claude.
 - It runs after the SSH relay started and before claude.
 - It runs with `MISE_CEILING_PATHS` set to the parent of the project dir. So mise reads no config above the project dir. The variable is set for this command only, not in the session env.
 - If it fails, the script exits 123 and claude does not run. stillsuit prints that `mise install` failed, see [cli.md](cli.md#exit-codes).
@@ -88,14 +89,14 @@ Costs, accepted for now:
 
 ## mise tool cache
 
-Each project dir with a mise config gets its own named volume for `/opt/mise`. A separate install step fills it before the session starts, without any session secret. The session sees the volume through a podman overlay, so nothing it writes there survives. A warm start then finds every tool in place.
+Each project dir with a mise config or host global tools gets its own named volume for `/opt/mise`. A separate install step fills it before the session starts, without any session secret. The session sees the volume through a podman overlay, so nothing it writes there survives. A warm start then finds every tool in place.
 
 ### mise volume
 
 - Name: `stillsuit-mise-<12 hex>`. The hex is the start of a sha256 over the resolved project dir, the same path that `MISE_TRUSTED_CONFIG_PATHS` gets.
 - One volume per project dir. Volumes are never shared across project dirs. Two worktrees of one repo are two project dirs and get two volumes.
 - Label `stillsuit.mise.project=<resolved project dir>`. It is set at creation. Prune uses it to find the volumes and their project dirs.
-- stillsuit creates the volume at start, with `podman volume create`, when the project dir has a mise config and the volume does not exist.
+- stillsuit creates the volume at start, with `podman volume create`, when the project dir has a mise config or there are global tools, and the volume does not exist. The stamp does not change.
 - The stop step and the sweep remove containers with `podman rm -f -v`. `-v` removes anonymous volumes only, so the mise volume stays.
 - The image dir `/opt/mise` is empty, root-owned and mode 0777. On the first mount of a new, empty named volume, podman copies the image dir into the volume. It also gives the volume root the owner and mode of the image dir, so the run user can write it in the install step. The install step does not pass `nocopy`. A wipe creates a new volume, so this holds after a wipe too.
 
@@ -107,7 +108,7 @@ The stamp:
 - A stamp is stale when no existing image with a `stillsuit:` tag has its ID. A missing stamp counts as stale. This needs no config, so the prune command can use it too.
 - Drift between stamp and volume is harmless. A volume removed by hand comes back empty with no stamp and is filled again.
 
-Without a mise config in the project dir, by the file list and the rule of [mise install](#mise-install):
+Without a mise config in the project dir, by the file list and the rule of [mise install](#mise-install), and without global tools:
 
 - no volume is created, no lock is taken and no install step runs
 - nothing is mounted at `/opt/mise`. The session gets the empty image dir
@@ -120,7 +121,7 @@ Tests never touch real volumes or real lock and stamp files:
 
 ### Install step
 
-At every start with a mise config, a separate container runs `mise install` into the volume. Then it exits. With a current volume and no config change it has nothing to do and takes a fraction of a second.
+At every start with a mise config or global tools, a separate container runs `mise install` into the volume. Then it exits. With a current volume and no config change it has nothing to do and takes a fraction of a second.
 
 It runs after the image check and the cleanup of old images and volumes. The AWS files, the GitHub proxy and the SSH agent filter do not exist yet. See [session.md](session.md#start) step 10.
 
@@ -142,13 +143,15 @@ Mounts:
 | empty anonymous volume, `U=true`, removed with the container | `HOME`, the host home path | rw |
 | the project dir, symlinks resolved | same path | ro |
 | the mise volume | `/opt/mise` | rw |
+| session `mise-install/`, only with global tools, see [Host global tools](#host-global-tools) | `/etc/stillsuit/mise` | ro |
 
-Nothing else is mounted. No added dirs, no `~/.claude`, no session dir files, no AWS, GitLab or SSH files.
+Nothing else is mounted. The host mise dir and the host files are never mounted, only the generated copy. No added dirs, no `~/.claude`, no session dir files, no AWS, GitLab or SSH files.
 
 The project dir stays ro. So the install step runs mise in locked mode, `MISE_LOCKED=1`:
 
 - mise installs the versions and URLs from `mise.lock` and never writes the lockfile. By default mise writes it after every install, which fails in the ro dir.
 - A project with a mise config needs a complete `mise.lock` that covers the container platform, `linux-x64` or `linux-arm64`. mise reads `mise.lock` next to the config, also next to `.mise.toml`. `mise lock` on the host writes it, by default for a set of common platforms that includes both Linux ones.
+- Global tools need entries in the host lockfile for the container platform, see [Host global tools](#host-global-tools). `mise lock -g` on the host writes it. Global tools get the same checksum check as project tools.
 - Without a lockfile, or with a tool or the platform missing from it, mise fails. The start ends with exit 123 and starts no session, as for any failed install step. A config without tools needs no lockfile.
 - stillsuit has no host check for the lockfile. mise finds the lockfile by its own rules, and only mise can tell if it is complete.
 
@@ -160,6 +163,7 @@ Env:
 - `MISE_TRUSTED_CONFIG_PATHS`, the resolved project dir
 - `MISE_CEILING_PATHS`, the parent of the project dir
 - `MISE_LOCKED=1`, see above
+- `MISE_CONFIG_DIR`, `/etc/stillsuit/mise`, only with global tools
 - the upstream proxy variables, by the same rules as the session, see [Upstream proxy env](#upstream-proxy-env)
 - the image env, such as `MISE_DATA_DIR` and `PATH`
 
@@ -199,7 +203,7 @@ Failures:
 
 | Case | Exit | Message |
 | --- | --- | --- |
-| `mise install` in the install step exits with 1 to 128, except 125 to 127 | 123 | says that the mise install step failed, with the mise exit code. One hint line after the mise output says that the project needs a complete `mise.lock` for the container platform and to run `mise lock` on the host. No session starts |
+| `mise install` in the install step exits with 1 to 128, except 125 to 127 | 123 | says that the mise install step failed, with the mise exit code. One hint line after the mise output says that a complete `mise.lock` is needed for the container platform and names the lock command that fits, see [Host global tools](#host-global-tools). No session starts. This includes a global tool without a lockfile entry |
 | mise in the install step exits above 128 | that code | as above. Such a code means a signal, for example Ctrl-C |
 | `podman run` of the install step exits 125, 126 or 127 | that code | a podman error, see [cli.md](cli.md#exit-codes) |
 | the lock cannot be taken, or the volume cannot be created or removed for the wipe | 1 | names the lock file or the volume, with the podman stderr |
@@ -207,9 +211,9 @@ Failures:
 | Ctrl-C while waiting for the lock or during the install step | 130 | as any Ctrl-C during the start |
 
 - A failure from Refill step 3 on leaves the stamp missing. The next start wipes and refills. An earlier failure leaves the stamp as it was.
-- The message of a failed install step is distinct from the message of a failed start install in the session. Both use 123.
+- The message of a failed install step is distinct from the message of a failed start install in the session. Both use 123. The message of the start install shows also when the project has no mise config but global tools.
 - On every error the session log path is printed, as for every start error.
-- The session log gets one line each for: the in-use check result, the stamp check result, a wipe, the install step exit code and the stamp write.
+- The session log gets one line each for: the in-use check result, the stamp check result, a wipe, the install step exit code and the stamp write. It also gets the global tools line, see [Host global tools](#host-global-tools).
 
 ### Session mount
 
@@ -219,6 +223,98 @@ The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
 - `mise install`, `mise use` and new tools work in the session. Nothing of it survives. The next session sees the volume as the install step left it.
 - A plain read-only mount does not work. Every writing mise command fails, also `mise install` with nothing to do, because it always reshims.
 - If podman rejects `:O`, the start fails with the podman error. There is no fallback to a rw mount or to no volume.
+- With global tools, the session also mounts session `mise/` at `/etc/stillsuit/mise`, ro, and gets `MISE_CONFIG_DIR`, see [Host global tools](#host-global-tools).
+
+### Host global tools
+
+stillsuit takes only the `[tools]` table of the host global mise config file. No settings, env, hooks, tasks or any other table of it is passed on. The options of each tool entry pass as written.
+
+stillsuit reads the host file itself, with a TOML library. It runs no mise on the host, so the host needs no mise for the global tools.
+
+The host file:
+
+- With `MISE_GLOBAL_CONFIG_FILE` set on the host, that file.
+- Otherwise the first of `config.toml`, `mise.toml` and `config.local.toml` that exists in the host mise dir. This is the file `mise config get -g` reads.
+- The host mise dir is the dir of `MISE_GLOBAL_CONFIG_FILE` if set. Else `MISE_CONFIG_DIR` if set, else `$XDG_CONFIG_HOME/mise` if `XDG_CONFIG_HOME` is set, else `~/.config/mise`. An empty or relative value counts as unset.
+- macOS uses the same rules. mise uses `~/.config/mise` there too, not `~/Library`.
+- Symlinks are followed, see the symlink rules below.
+- `conf.d/*.toml` is not read, and no second file is merged in.
+
+stillsuit finds the host mise dir, the host file and its lockfile at step 2 of the start, for the refused dir check, see [session.md](session.md#start). `add dir` in a running session finds them again for its check.
+
+The host lockfile:
+
+- It is `mise.local.lock` when the name of the host file ends in `.local.toml`, else `mise.lock`. `mise lock -g` writes these names.
+- It lies in the dir of the host file as named, not in the dir of a symlink target. mise writes it next to the symlink.
+
+Symlinks of the host file and the host lockfile:
+
+- A chain of symlinks is followed to the end.
+- A broken symlink counts as missing. For the host file, the lookup goes on to the next name.
+- A symlink loop, or a target that cannot be resolved for another reason, ends the start with exit 1. The message names the path. `add dir` exits 1 the same way.
+
+Reading the host file:
+
+- No host file: no global tools. Nothing is printed.
+- A file without a `[tools]` table, or with an empty one: no global tools. Nothing is printed.
+- A file that cannot be read or parsed, or whose `tools` key is not a table: stillsuit prints one warning on stderr and in the log. The start goes on without global tools.
+- The warning names the file and, for a parse error, the line number. stillsuit builds the text from these two only. It never shows the error text of the TOML library, because that can quote the file content.
+- Otherwise the entries of the `[tools]` table are the global tools.
+
+The generated files, in the session dir:
+
+- `mise/config.toml` holds one `[tools]` table with every entry of the host table. There is no filter. Values and options keep their values. Comments and formatting of the host file are not kept.
+- Tool names are written as TOML keys, quoted where TOML needs it, for example `"npm:@scope/pkg"`.
+- Tool entries and option keys may come out in another order than in the host file. Lists keep their order, because the first version of a list is the default.
+- `mise-install/` holds the same `config.toml` and a copy of the host lockfile, if there is one. The copy is named `mise.lock`, whatever the host name, and has the same bytes.
+- The dirs are mode 0700 and the files mode 0600, as the other session dir files. The containers run as the developer's UID, so they can read them.
+- Without global tools, no file is written and no lockfile is copied. Then nothing below is mounted or set.
+- If a file cannot be written, the start ends with exit 1. The message names the file.
+- If the host lockfile exists but cannot be read, the start ends with exit 1. The message names the file.
+
+When stillsuit reads the host file:
+
+- It reads the host file and the lockfile at step 10 of the start, before the volume lock, see [session.md](session.md#start).
+- A host file with a warning counts as no global tools everywhere below. That includes the `--rebuild-mise` line for a project without a mise config.
+
+Mounts and env:
+
+- The install step mounts `mise-install/` at `/etc/stillsuit/mise`, ro.
+- The session mounts `mise/` at `/etc/stillsuit/mise`, ro. It has no `mise.lock`. An unlocked `mise install` in the session that installs anything fails when a `mise.lock` sits in the ro dir, because mise rewrites it.
+- Both containers get `MISE_CONFIG_DIR=/etc/stillsuit/mise`. mise then loads `config.toml` as its global config. It trusts it without `MISE_TRUSTED_CONFIG_PATHS`, and `MISE_CEILING_PATHS` does not block it.
+- The mount is outside `HOME`. So `~/.config` in the container stays an ordinary dir of the developer.
+- The agent cannot change the files. The session dir is not mounted, and this mount is ro.
+- In the session, `mise use -g` fails, because the global config is ro. A plain `mise use` writes the project config as before.
+- A change of the host file during a session reaches the next start.
+
+Lockfile:
+
+- The install step runs with `MISE_LOCKED=1`, so every global tool needs an entry in the host lockfile for the container platform. `mise lock -g` on the host writes it.
+- Global tools without a host lockfile, or with an entry or the platform missing from it, fail the install step like any unlocked project tool. The start ends with exit 123 and starts no session.
+- stillsuit has no host check for the lockfile, as for project tools. Only mise can tell if it is complete.
+- The session does not see the global lockfile.
+
+The exit 123 hint line names the lock command that fits:
+
+- with a project config only: `mise lock`
+- with global tools only: `mise lock -g`
+- with both: `mise lock` and `mise lock -g`
+
+The hints for global tools also say that a tool for the host only needs the `os` option in its entry. A global tool that does not install in the container fails the install step in every project.
+
+The stamp:
+
+- It stays one line, the image ID. The global tools are not part of it.
+- A change of the global tools does not wipe the volume. The install step at the next start of each project installs new or changed global tools, as it does for project tools.
+- A removed global tool, or the old version of a changed one, stays in the volume until the next image rebuild, `--rebuild-mise` or prune.
+
+A project dir without a mise config, with global tools, gets a volume, the lock, the install step and the session mount, as with a project config. Otherwise the global tools would install on every start without a cache.
+
+`--rebuild-mise` prints the line that the project dir has no mise config only without a mise config and without global tools. With global tools only, it wipes and refills the volume like with a project config.
+
+The session log gets one line with the host file and the global tool names. Values are not logged. The warning for a host file that cannot be read or parsed goes to the log too.
+
+The host mise dir and the symlink target dirs of the host file and the host lockfile are refused dirs, see [cli.md](cli.md#host-global-mise-dirs).
 
 ### Accepted risks
 
@@ -233,6 +329,16 @@ The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
 - The image removal race gets wider, see [image.md](image.md#old-images).
 - A project with a mise config and tools needs a complete `mise.lock` for the container platform. Without one no session starts. The hint names the fix. A lockfile made only for the host platform fails too.
 - The hint follows every failed install step, also when the lockfile is not the cause.
+- A global tool that does not install in the container, for example a macOS-only tool, fails the install step in every project with exit 123. The `os` option of the entry keeps such a tool to the host.
+- `postinstall` and `install_env` of a global tool reach the install step and run there. They are host-written, and the install step has no session secret.
+- A tool with a `path:` version names a host path that the containers do not have. It fails the install step with exit 123.
+- Only one host file is used. `conf.d/*.toml` is not read, and neither is a lower file such as `config.local.toml` when `config.toml` exists.
+- An empty or relative `MISE_GLOBAL_CONFIG_FILE`, `MISE_CONFIG_DIR` or `XDG_CONFIG_HOME` counts as unset. mise may read another file in that case.
+- In the session, `mise use -g` fails, because the global config is ro.
+- A global tool reaches every project's volume. The host file is host content, and the refused dir rule keeps it out of the session mounts.
+- With global tools, every dir that a session starts in gets a mise volume, also a dir without a mise config. Each one holds a copy of the global tools until prune removes it.
+- A removed global tool, or the old version of a changed one, stays in each volume until the next image rebuild, `--rebuild-mise` or prune. It uses disk, and a removed tool stays callable in the session.
+- The host file and its lockfile are found at step 2 and read at step 10. A change in between is read at step 10 but not checked against the refused dirs. stillsuit trusts the host, as for the swap before mount.
 
 ### Rejected ideas
 
@@ -259,6 +365,12 @@ The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
 | Mount the project dir with `:O` in the install step | It hides a missing or incomplete `mise.lock`. mise would resolve and download tools that no lockfile pins, without a checksum. |
 | Turn the lockfile off with `MISE_LOCKFILE=0` | mise then neither reads nor writes `mise.lock`. The volume could get other versions than the project pins, without a checksum. |
 | A host check for `mise.lock` before the install step | It would copy the lockfile rules of mise, and it cannot tell a complete lockfile. mise fails anyway, and the hint names the fix. |
+| Bind-mount the host mise dir at `~/.config/mise` | podman creates `~/.config` root-owned as an implicit parent, which breaks tools that write there. It also passes settings, env, hooks and tasks. |
+| Pass the global settings, env, hooks or tasks | Settings can break the install, for example `lockfile` with the ro project dir. Env, hooks and tasks run host-written code in both containers, in the session with the session env. |
+| A full copy of the host files outside `HOME` | Carries everything that is left out on purpose. |
+| Read the global tools with mise commands that load the config, such as `mise ls`, `mise config ls` or `mise tool` | They run `exec()` templates and `_.source` scripts on the host. |
+| Write the output of `mise config get -g tools` as is | It drops the `[tools]` header and prints table entries as `[node]`, not `[tools.node]`. mise then sees no tools. |
+| Wipe every volume when the global tools change, with a hash of them in the stamp | A cold install in every project for each change. The normal install at start adds new and changed tools. |
 
 ## Mounts
 
@@ -277,14 +389,15 @@ The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
 | status line and hook files under `~/.claude`, see [Settings copy](#settings-copy) | same path | ro |
 | `~/.claude/projects/<this project>/` | same path | rw |
 | session `claude-memory/` (empty) | `~/.claude/projects/<this project>/memory/` | rw |
-| the mise volume of the project dir, only with a mise config, see [Session mount](#session-mount) | `/opt/mise` | overlay (`:O`), writes end with the container |
+| the mise volume of the project dir, only with a mise config or global tools, see [Session mount](#session-mount) | `/opt/mise` | overlay (`:O`), writes end with the container |
+| session `mise/`, only with global tools, see [Host global tools](#host-global-tools) | `/etc/stillsuit/mise` | ro |
 
 Rules:
 
 - The session dir itself is never mounted. Its `session.json` and `control.sock` stay out of the container, see [control.md](control.md#control-channel).
-- Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, `~/.config/glab-cli`, the host `~/.ssh` or anything at `~/.ssh`.
+- Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, `~/.config/glab-cli`, the host mise dir, the host `~/.ssh` or anything at `~/.ssh`.
 - Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
-- The `/opt/mise` mount is not under `HOME`, so it has no ordering rule with the other mounts.
+- The `/opt/mise` and `/etc/stillsuit/mise` mounts are not under `HOME`, so they have no ordering rule with the other mounts.
 - The project dir and the added dirs come right after the `HOME` volume. The project dir comes first, then the added dirs in the order given.
 - An added dir that contains the project dir replaces the project mount. Both would be read-write at the same path, so the project dir has no mount of its own. podman binds the added dir recursively, so the project dir is visible through it. claude still starts in the project dir.
 - An added dir under `HOME` sits on top of the `HOME` volume like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
@@ -506,6 +619,7 @@ Not handled:
 | --- | --- |
 | `HOME` | the host home path |
 | `MISE_TRUSTED_CONFIG_PATHS` | the resolved project dir, see [mise install](#mise-install) |
+| `MISE_CONFIG_DIR` | `/etc/stillsuit/mise`, only with global tools, see [Host global tools](#host-global-tools) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | the Claude token, see [credentials.md](credentials.md) |
 | `DISABLE_AUTOUPDATER` | `1` |
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | `1` |
