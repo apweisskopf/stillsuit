@@ -47,7 +47,7 @@ stillsuit add aws [PROFILE...]
 stillsuit add github [--last] [MATCH PERMISSIONS]
 stillsuit add gitlab [--last] [MATCH PERMISSIONS]
 stillsuit add ssh [USER@HOST[:PORT]...]
-stillsuit add dir [PATH...]
+stillsuit add dir [PATH[:ro|:rw]...]
 stillsuit remove aws [PROFILE...]
 stillsuit remove github [MATCH...]
 stillsuit remove gitlab [MATCH...]
@@ -104,13 +104,13 @@ A missing value is asked for in a terminal:
 | `add github` | the match, then a menu of the permission sets |
 | `add gitlab` | the match, then a menu of the permission sets |
 | `add ssh` | one entry as a line |
-| `add dir` | one path as a line |
+| `add dir` | one path as a line. It takes the mode suffix, as in `PATH:rw` |
 | `remove` | a menu of everything the session has, numbered across kinds |
 | `remove aws` | a menu of the session profiles |
 | `remove github` | a menu of the session rules |
 | `remove gitlab` | a menu of the session rules |
 | `remove ssh` | a menu of the session entries |
-| `remove dir` | a menu of the added dirs |
+| `remove dir` | a menu of the added dirs, each with its mode |
 
 The kind menu shows `aws`, `github`, `gitlab`, `ssh` and `dir`, with one exception below. The `remove` menu shows the kind in front of each item:
 
@@ -119,7 +119,7 @@ The kind menu shows `aws`, `github`, `gitlab`, `ssh` and `dir`, with one excepti
 2  github  myorg/app  write
 3  gitlab  team/**    write
 4  ssh     deploy@build.example.com
-5  dir     ~/src/shared
+5  dir     ~/src/shared  ro
 ```
 
 - Default grants are not in the `remove` menu. They cannot be removed, see [remove github](#remove-github).
@@ -204,7 +204,7 @@ ssh
   deploy@build.example.com  config  keys=2 cas=0
 dir
   ~/src/app     rw  project
-  ~/src/shared  rw  added
+  ~/src/shared  ro  added
 ```
 
 - The kinds come in this order: `aws`, `github`, `gitlab`, `ssh`, `dir`.
@@ -522,7 +522,7 @@ In `ps` the GITLAB column counts the rule lines as `N` and the default lines as 
 
 ## Directories
 
-`add dir PATH...` mounts more host dirs into the running container. `remove dir PATH...` takes added dirs away. `list dir` shows the project dir and the added dirs.
+`add dir PATH...` mounts more host dirs into the running container, read-only by default. `remove dir PATH...` takes added dirs away. `list dir` shows the project dir and the added dirs.
 
 The container keeps running. Processes that already run, claude too, see a new dir at once. stillsuit attaches the dir in the mount namespace of the container, see [container.md](container.md#dirs-in-a-running-session).
 
@@ -537,7 +537,8 @@ Text from the dir mount helper in messages and log lines has its control charact
 ### add dir
 
 - The command resolves PATH with the path rules of `--add-dir`: `~` expansion, a relative path is relative to the current dir of the command, symlinks are resolved on the host. See [cli.md](cli.md#added-dirs).
-- The command checks that the dir exists and is a dir. Otherwise the add fails with exit code 2 and nothing is sent. The command sends the resolved paths.
+- PATH takes the mode suffix of `--add-dir`: `PATH:ro`, `PATH:rw`, or a plain `PATH`, which is read-only. A bad suffix fails with exit code 2 and nothing is sent. See [cli.md](cli.md#added-dirs).
+- The command checks that the dir exists and is a dir. Otherwise the add fails with exit code 2 and nothing is sent. The command sends the resolved paths with their modes.
 - The session runs all other checks below. The container must run. Before it runs the add fails with exit code 1, as for `exec`.
 - The session must have recorded the mount namespace of the container at start, see [container.md](container.md#record-at-start). While the record still runs, the add fails with exit code 1 and says that the session is starting. After a failed record it fails with exit code 1 and says to start a new session to change dirs. Four cases give another message: a kernel older than Linux 6.8 names the missing call, a failed read of the machine shares gives the error of the read, a missing helper says that it is not built in, and a share that covers the dir of the helper copy says so. See [container.md](container.md#record-at-start).
 - On a macOS build without the embedded helper, the add fails with exit code 1 and says that the helper is not built in, see [container.md](container.md#where-the-helper-runs).
@@ -546,26 +547,37 @@ Text from the dir mount helper in messages and log lines has its control charact
 - On macOS the dir must be under a dir that the podman machine shares at the same path, by default the home dir. Otherwise the add fails with exit code 1 and says that the podman machine does not share the dir. A new share needs a restart of the machine.
 - The session reads the shares once, at the record step at start, see [container.md](container.md#record-at-start). A change of the shares needs a restart of the machine, which ends the container too. When the read failed, the record fails before the helper runs, because the helper needs the shares to check its copy in the machine. Then every add and remove fails as below.
 - The session reads the shares from the config file of the machine of the active podman connection, not of the default machine. `podman machine inspect` does not show them. `podman machine inspect --format '{{.ConfigDir.Path}}'` names the dir of the file, and the file is `<name>.json` in it. A share counts when its `Source` equals its `Target` in the `Mounts` list. Tests use a stub `podman` and a fake config file.
-- The config file is internal to podman and can change. If it cannot be read, is not valid JSON, or has no `Mounts` list with `Source` and `Target`, add and remove fail closed with exit code 1. The message says that stillsuit cannot read the shares of the podman machine and names the file.
-- The dir is mounted read-write at its resolved path, like at start.
+- The config file is internal to podman and can change. If it cannot be read, is not valid JSON, has no `Mounts` list with `Source` and `Target`, or has a mount with a relative `Target`, add and remove fail closed with exit code 1. The message says that stillsuit cannot read the shares of the podman machine and names the file.
+- The dir is mounted at its resolved path with its mode, like at start. A `ro` dir is read-only, also the mounts below it. Unlike at start, a `ro` dir with a host mount or a machine share below it is not refused, see [container.md](container.md#host-mounts-below-a-ro-dir).
 - All paths of one command pass the checks, or nothing changes. If the mount of one dir fails, the dirs that this command already mounted are detached again.
 - If such an undo detach fails too, that dir stays mounted. The command exits 1 and names the dir. The log gets an `add dir` line for each dir that stays, then the `fail` line. `list dir` shows the dirs that stay.
 
-Overlaps, compared on resolved paths, with the dirs the session has at that moment:
+Overlaps, compared on resolved paths, with the dirs the session has at that moment. The nearest dir wins, as at start, see [cli.md](cli.md#added-dirs). The project dir counts as a `rw` dir.
 
 | Case | Result |
 | --- | --- |
-| equal to the project dir or to an added dir | no change. The command says that the session already has the dir |
-| inside the project dir or inside a dir with a mount of its own | no change. The command says that the dir is already covered and names the outer dir |
-| contains the project dir or added dirs | allowed. It is mounted on top of them, see [Nested dirs](#nested-dirs) |
+| equal to the project dir, in any mode | no change. The command says that the dir is the project dir and always read-write |
+| equal to an added dir with the same mode | no change. The command says that the session already has the dir |
+| equal to an added dir with another mode | refused, exit 2. The message names the mode the dir has and says to remove it first |
+| inside the project dir or inside a dir with a mount of its own, same mode as the nearest of them | no change. The command says that the dir is already covered and names the outer dir |
+| inside the project dir or inside a dir with a mount of its own, other mode than the nearest of them | mounted on top of the outer mount, see [Nested dirs](#nested-dirs) |
+| contains the project dir or added dirs, all with the same mode as the new dir | allowed. It is mounted on top of them, see [Nested dirs](#nested-dirs) |
+| contains the project dir with another mode, so the new dir is `ro`, and no added dir with another mode outside the project dir | allowed. It is mounted on top, and a clone of the project mount on top of it. The project dir stays `rw`. See [Nested dirs](#nested-dirs) |
+| contains an added dir with another mode, not counting the dirs inside the project dir when the project gets a clone | refused, exit 1. The message names the inner dir and its mode. It says to remove the inner dir, add the outer dir, then add the inner dir again |
 | none of the above | mounted |
 
-None of the no-change cases is an error. They exit 0 and get no line in `list dir`. Within one command, a path inside an earlier path of the same command counts as covered.
+None of the no-change cases is an error. They exit 0 and get no line in `list dir`. Within one command, an earlier path of the same command counts as a dir of the session, with its mode.
+
+The refusal of a containing dir keeps nearest-wins simple. A new outer mount hides the mounts below it, so a dir below with another mode would lose its mode. The project dir is the exception, it gets the clone. With the order of the hint each dir keeps its mode, because the inner dir then lies on top of the outer one.
+
+The project clone needs a mount of the project dir with a mount id the session knows. There is none when a `rw` added dir contains the project dir, or when the record at start read no id for it. Then an add that needs the clone fails with exit code 1, and the message says to start a new session with `--add-dir`. See [container.md](container.md#dirs-in-a-running-session).
+
+One command can add only one dir that needs the clone. With two the add fails with exit code 1 and says to add them in separate commands.
 
 After each mounted dir the command prints a hint for claude on stderr:
 
 ```
-stillsuit: added ~/src/shared
+stillsuit: added ~/src/shared (ro)
 stillsuit: claude does not know the dir yet. In claude run: /add-dir /home/me/src/shared
 ```
 
@@ -574,13 +586,20 @@ stillsuit cannot tell a running claude about a new dir. The hint holds the resol
 A no-change add prints one of these lines in place of the `added` line, then the hint:
 
 ```
-stillsuit: ~/src/shared is already in the session
-stillsuit: ~/src/shared/lib is already covered by ~/src/shared
+stillsuit: ~/src/shared (ro) is already in the session
+stillsuit: ~/src/shared/lib (ro) is already covered by ~/src/shared
+```
+
+The `added` line and these lines name the mode. For the project dir the line is the notice of the start, with no hint:
+
+```
+stillsuit: ~/src/app is the project dir, always read-write
 ```
 
 ### remove dir
 
 - The command resolves PATH with the same path rules. A path that no longer exists on the host is taken as written, with `~` expanded and made absolute.
+- PATH takes no mode. A value with `:ro` or `:rw` fails with exit code 2 and nothing is sent.
 - The session runs all other checks. The container must run and the session must have its mount namespace, as for `add dir`.
 - PATH must equal an added dir of the session, a dir from `--add-dir` or one added during the session. Otherwise the remove fails with exit code 2. Nothing changes.
 - The project dir cannot be removed. Exit code 1.
@@ -593,8 +612,9 @@ stillsuit: ~/src/shared/lib is already covered by ~/src/shared
 
 The session refuses, with exit code 1, to remove:
 
-- a dir that a later added dir covers. The message names that dir and says to remove it first, see [Nested dirs](#nested-dirs).
-- a dir from `--add-dir` that contains the project dir. At start it replaced the project mount, see [container.md](container.md#mounts). A remove would take the project dir away from claude.
+- a dir that a later added dir covers. The message names that dir and says to remove it first, see [Nested dirs](#nested-dirs). This holds also for an added dir inside the project dir after a `ro` dir was added over the project dir.
+- a dir when another added dir with a mount of its own lies strictly inside it and was mounted on top of it. The detach would take the inner mount along. The message names the inner dir and says to remove it first. The project clone of an `add dir` is not such a mount. It goes along, and the project mount below shows again, see [Nested dirs](#nested-dirs).
+- a dir from `--add-dir` that contains the project dir. A `rw` one replaced the project mount at start. A `ro` one has the project mount on top of it, and the detach would take it along. See [container.md](container.md#mounts). A remove would take the project dir away from claude. The message says that the dir stays for the whole session.
 - a dir from `--add-dir` with no mount of its own, because it is inside the project dir or inside another added dir. It stays visible through the outer dir. The message names the outer dir.
 - a dir from `--add-dir` whose mount id the session could not read at start, see [container.md](container.md#record-at-start). The message says to start a new session without it.
 
@@ -609,11 +629,26 @@ What remove does not take back, an accepted risk:
 
 ### Nested dirs
 
-An added dir can contain the project dir or other added dirs. Each has its own mount, and the outer one lies on top.
+An added dir can contain the project dir or other added dirs. Each has its own mount.
 
-- The outer dir shows the host dir. The inner dirs are part of it on the host, so the files are the same.
+A dir added during the session that contains dirs with the same mode lies on top of them:
+
+- The outer dir shows the host dir. The inner dirs are part of it on the host, so the files are the same. The mode is the same too.
 - The inner mounts stay, hidden under the outer one. Their lines stay in `list dir`.
 - A hidden dir cannot be removed. Remove the outer dir first. That brings the inner mounts back, intact.
+
+A dir with another mode than the nearest dir around it lies on top of the outer one:
+
+- It keeps its own mode. A `rw` project dir inside a `ro` added dir from `--add-dir` stays writable.
+- An added dir can be removed. The path then has the mode of the outer dir again. The project dir stays.
+- The outer dir cannot be removed while it is there.
+
+A `ro` dir added during the session that contains the `rw` project dir gets a clone of the project mount on top, see [container.md](container.md#dirs-in-a-running-session):
+
+- The project dir stays writable. The dirs inside it keep their mounts and modes.
+- An added dir inside the project dir with a mount of its own lies under the outer dir. It cannot be removed while the outer dir is there.
+- `remove dir` of the outer dir takes the clone along. The project mount below shows again, unchanged.
+- A dir added later inside the outer dir, for example a `rw` sibling of the project dir, lies on top of the outer dir. The outer dir cannot be removed while it is there.
 - The session tracks each mount by its mount id, not by its path. So it always detaches its own mount, never one that the agent or another add put at the same path.
 
 ### list dir
@@ -623,12 +658,12 @@ One line per dir: the path with the home dir written as `~`, the mode and `proje
 ```
 dir
   ~/src/app     rw  project
-  ~/src/shared  rw  added
+  ~/src/shared  ro  added
 ```
 
-- The mode is `rw`. Every dir is mounted read-write.
+- The mode is `rw` or `ro`. The project dir is always `rw`. A dir with no mount of its own shows its own mode. It is the mode of the nearest dir around it.
 - A dir from `--add-dir` that equals the project dir has no line. A dir given twice has one line.
-- A dir from `--add-dir` inside the project dir or inside another dir from `--add-dir` has a line. It has no mount of its own, but claude gets it as `--add-dir`.
+- A dir from `--add-dir` inside the project dir or inside another dir from `--add-dir` has a line. With the same mode as the nearest outer dir it has no mount of its own, but claude gets it as `--add-dir`.
 - The project dir has its line also when an added dir contains it and it has no mount of its own.
 - A dir added during the session has a line only when it got a mount.
 
@@ -648,7 +683,7 @@ control: gitlab rules 1=team/app:write 2=team/**:read
 control: remove gitlab team/app
 control: add ssh deploy@build.example.com keys=2 cas=0
 control: remove ssh deploy@build.example.com
-control: add dir /home/me/src/shared mount=412
+control: add dir /home/me/src/shared mode=ro mount=412
 control: remove dir /home/me/src/shared mount=412
 control: remove dir /home/me/src/old mount=398 gone
 control: fail add dir /home/me/src/shared reason=rootful
@@ -662,7 +697,7 @@ control: fail add gitlab team/new reason=no-project
 
 - After each GitHub change, a `github rules` line shows the whole list. The rule numbers in later `cfg=<n>` lines and deny messages refer to it.
 - After each GitLab change, a `gitlab rules` line shows the whole list. The mint and revoke lines follow, see [gitlab.md](gitlab.md#logging).
-- A dir line holds the resolved absolute path, escaped like in `list dir`, and the mount id. A no-change add gets an `add dir` line with `covered-by=<dir>` in place of the mount id. For a dir that is covered, `<dir>` is the outer dir. For an equal dir, it is that same dir.
+- A dir line holds the resolved absolute path, escaped like in `list dir`, and the mount id. An `add dir` line also holds the mode. A no-change add gets an `add dir` line with `covered-by=<dir>` in place of the mount id. For a dir that is covered, `<dir>` is the outer dir. For an equal dir, it is that same dir.
 - A failed change gets a `fail` line with a short reason.
 - The reason is `not-found` for a value the session lacks and `bad-request` for a payload it cannot use, the same for all kinds. Other words, like `bad-rule` or `write`, name one case.
 - The GitLab reasons:
@@ -689,8 +724,8 @@ control: fail add gitlab team/new reason=no-project
 | Code | Case |
 | --- | --- |
 | 0 | the command did what it was asked, `ps` with no session, `prune` with nothing to remove, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
-| 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
+| 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |
 
@@ -709,4 +744,5 @@ The cleanup guarantee in [session.md](session.md#stop) also covers the control c
 | A control channel on a TCP port | The container reaches the host loopback. |
 | Writing changes back to the config file | Changes are for the running session. Saved setups come as per-project profiles, see [../roadmap.md](../roadmap.md). |
 | A profile or a config file in the project dir | The agent can write there. |
+| Changing the mode of a dir in place | Remove the dir and add it again with the new mode. |
 | A full-screen terminal interface or a TUI library | Plain prompts and numbered menus are enough. |

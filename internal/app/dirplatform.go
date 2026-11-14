@@ -161,35 +161,46 @@ func containerPid(ctx context.Context, name string) (int, error) {
 	return pid, nil
 }
 
-// activeMachine returns the name of the podman machine of the active
-// connection and its shares, read from its config file. podman machine
+// podmanMachine is what stillsuit reads about the podman machine of the
+// active connection.
+type podmanMachine struct {
+	name string
+	// shares are the dirs the machine shares at the same path.
+	shares []string
+	// targets are the mount points of all mounts in the machine, also of
+	// one whose source differs from its target.
+	targets []string
+}
+
+// activeMachine returns the podman machine of the active connection, with
+// its shares and mount targets read from its config file. podman machine
 // inspect does not show them. The machine has the name of the connection.
 // CONTAINER_CONNECTION picks the connection as it does for podman.
-func activeMachine(ctx context.Context) (string, []string, error) {
+func activeMachine(ctx context.Context) (podmanMachine, error) {
 	name := os.Getenv("CONTAINER_CONNECTION")
 	if name == "" {
 		out, err := podmanOutput(ctx, "system", "connection", "list", "--format", "{{.Name}} {{.Default}}")
 		if err != nil {
-			return "", nil, fmt.Errorf("stillsuit cannot find the active podman connection: %w", err)
+			return podmanMachine{}, fmt.Errorf("stillsuit cannot find the active podman connection: %w", err)
 		}
 		name = defaultConnection(out)
 		if name == "" {
-			return "", nil, fmt.Errorf("stillsuit cannot find the active podman connection, podman lists no default")
+			return podmanMachine{}, fmt.Errorf("stillsuit cannot find the active podman connection, podman lists no default")
 		}
 	}
 	out, err := podmanOutput(ctx, "machine", "inspect", "--format", "{{.ConfigDir.Path}}", name)
 	if err != nil {
-		return "", nil, fmt.Errorf("stillsuit cannot find the podman machine of the connection %s: %w", name, err)
+		return podmanMachine{}, fmt.Errorf("stillsuit cannot find the podman machine of the connection %s: %w", name, err)
 	}
 	dir := strings.TrimSpace(out)
 	if dir == "" || !filepath.IsAbs(dir) {
-		return "", nil, fmt.Errorf("stillsuit cannot find the podman machine of the connection %s: config dir %q", name, dir)
+		return podmanMachine{}, fmt.Errorf("stillsuit cannot find the podman machine of the connection %s: config dir %q", name, dir)
 	}
-	shares, err := readShares(filepath.Join(dir, name+".json"))
+	shares, targets, err := readShares(filepath.Join(dir, name+".json"))
 	if err != nil {
-		return "", nil, err
+		return podmanMachine{}, err
 	}
-	return name, shares, nil
+	return podmanMachine{name: name, shares: shares, targets: targets}, nil
 }
 
 // defaultConnection returns the name of the default connection from the
@@ -214,33 +225,37 @@ type machineConfig struct {
 }
 
 // readShares returns the sources of the mounts whose source equals their
-// target. It fails closed on anything it does not expect, and names the
-// file.
-func readShares(file string) ([]string, error) {
+// target, and the targets of all mounts. It fails closed on anything it
+// does not expect, and names the file. A target that is not absolute is
+// unexpected, as the ro dir check could not compare it.
+func readShares(file string) (shares, targets []string, err error) {
 	fail := func(why string) error {
 		return fmt.Errorf("stillsuit cannot read the shares of the podman machine from %s: %s", file, why)
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return nil, fail(err.Error())
+		return nil, nil, fail(err.Error())
 	}
 	var c machineConfig
 	if err := json.Unmarshal(data, &c); err != nil {
-		return nil, fail("not valid JSON")
+		return nil, nil, fail("not valid JSON")
 	}
 	if c.Mounts == nil {
-		return nil, fail("no Mounts list")
+		return nil, nil, fail("no Mounts list")
 	}
-	var out []string
 	for i, m := range *c.Mounts {
 		if m.Source == nil || m.Target == nil || *m.Source == "" || *m.Target == "" {
-			return nil, fail(fmt.Sprintf("mount %d has no Source or Target", i+1))
+			return nil, nil, fail(fmt.Sprintf("mount %d has no Source or Target", i+1))
 		}
+		if !filepath.IsAbs(*m.Target) {
+			return nil, nil, fail(fmt.Sprintf("mount %d has a relative Target", i+1))
+		}
+		targets = append(targets, filepath.Clean(*m.Target))
 		if *m.Source == *m.Target && filepath.IsAbs(*m.Source) {
-			out = append(out, filepath.Clean(*m.Source))
+			shares = append(shares, filepath.Clean(*m.Source))
 		}
 	}
-	return out, nil
+	return shares, targets, nil
 }
 
 // shared reports whether dir is a share or inside one, compared as

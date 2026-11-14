@@ -103,7 +103,7 @@ func TestSystemDirsAddDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	useSystemDirs(t, run)
-	_, err := resolveAddDirs([]string{run}, proj, home, cfg, nil)
+	_, err := resolveAddDirs(ad(run), proj, home, cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "system dir") {
 		t.Errorf("resolveAddDirs(%s) = %v, want a system dir refusal", run, err)
 	}
@@ -288,7 +288,7 @@ func TestPreflightStorageDir(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			o := Options{ProjectDir: tc.project, Home: home, AddDirs: tc.added}
-			_, _, err := preflight(t.Context(), storageEnv(tc.storage, nil, &calls), o, nil)
+			_, _, err := preflight(t.Context(), storageEnv(tc.storage, nil, &calls), o, nil, nil)
 			wantExit2(t, err, tc.want)
 		})
 	}
@@ -305,7 +305,7 @@ func TestPreflightStorageDir(t *testing.T) {
 			return "", nil
 		}
 		o := Options{ProjectDir: proj, Home: home, AddDirs: []string{"~/work"}}
-		if _, _, err := preflight(t.Context(), e, o, nil); err != nil || calls != 1 {
+		if _, _, err := preflight(t.Context(), e, o, nil, nil); err != nil || calls != 1 {
 			t.Errorf("err %v, %d reads", err, calls)
 		}
 	})
@@ -314,7 +314,7 @@ func TestPreflightStorageDir(t *testing.T) {
 	t.Run("read fails", func(t *testing.T) {
 		calls := 0
 		e := storageEnv(nil, errors.New("podman info: exit status 125: boom"), &calls)
-		_, _, err := preflight(t.Context(), e, Options{ProjectDir: proj, Home: home}, nil)
+		_, _, err := preflight(t.Context(), e, Options{ProjectDir: proj, Home: home}, nil, nil)
 		var ce interface{ ExitCode() int }
 		if err == nil || errors.As(err, &ce) || !strings.Contains(err.Error(), "podman is not usable") || !strings.Contains(err.Error(), "boom") {
 			t.Errorf("err %v", err)
@@ -329,7 +329,7 @@ func TestPreflightStorageDir(t *testing.T) {
 		e := storageEnv(both, nil, &calls)
 		e.storageDirs = storageDirsOn("darwin", e.storageDirs)
 		o := Options{ProjectDir: storage, Home: home, AddDirs: []string{inside, volInside}}
-		if _, _, err := preflight(t.Context(), e, o, nil); err != nil || calls != 0 {
+		if _, _, err := preflight(t.Context(), e, o, nil, nil); err != nil || calls != 0 {
 			t.Errorf("err %v, %d reads", err, calls)
 		}
 		e.run = func(_ context.Context, name string, _ ...string) (string, error) {
@@ -338,7 +338,7 @@ func TestPreflightStorageDir(t *testing.T) {
 			}
 			return "", nil
 		}
-		if _, _, err := preflight(t.Context(), e, o, nil); err == nil || !strings.Contains(err.Error(), "podman is not usable") || !strings.Contains(err.Error(), "down") {
+		if _, _, err := preflight(t.Context(), e, o, nil, nil); err == nil || !strings.Contains(err.Error(), "podman is not usable") || !strings.Contains(err.Error(), "down") {
 			t.Errorf("err %v", err)
 		}
 	})

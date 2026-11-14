@@ -60,11 +60,12 @@ func TestRunIntegration(t *testing.T) {
 	t.Cleanup(func() { exec.Command("podman", "rm", "-f", name).Run() })
 	var stdout, stderr bytes.Buffer
 	code, err := Run(t.Context(), Spec{
-		Image:   tag,
-		Workdir: proj,
-		HomeDir: home,
-		Name:    name,
-		Command: []string{"sh", "-c"},
+		Image:     tag,
+		Workdir:   proj,
+		DirMounts: []session.Mount{{Host: proj, Container: proj}},
+		HomeDir:   home,
+		Name:      name,
+		Command:   []string{"sh", "-c"},
 		ClaudeArgs: []string{
 			`echo "uid=$(id -u)"; touch "$HOME/in-home" && echo home-writable; curl -fsS --noproxy '*' http://host.containers.internal:` + port + `/; echo; ` +
 				`touch "$PWD/created"; echo "home=$HOME"; echo "gh=$STILLSUIT_GITHUB_PROXY"; ` +
@@ -152,10 +153,20 @@ func TestHomeVolumeAndMise(t *testing.T) {
 	// The start script needs the filter env. The relay dials it only for
 	// a client, so a dead address is fine.
 	spec := func(addDirs []string, cmd string) Spec {
+		// A dir that contains the project dir replaces its mount.
+		mounts := []session.Mount{{Host: proj, Container: proj}}
+		for _, d := range addDirs {
+			if strings.HasPrefix(proj, d+"/") {
+				mounts = nil
+			}
+		}
+		for _, d := range addDirs {
+			mounts = append(mounts, session.Mount{Host: d, Container: d})
+		}
 		return Spec{
 			Image:      tag,
 			Workdir:    proj,
-			AddDirs:    addDirs,
+			DirMounts:  mounts,
 			HomeDir:    home,
 			Name:       NewName(),
 			SSH:        SSHOptional,
@@ -270,7 +281,8 @@ func TestRunPodmanFailure(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	code, err := Run(t.Context(), Spec{
 		Image: "stillsuit:does-not-exist", Workdir: home, HomeDir: home,
-		Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
+		DirMounts: []session.Mount{{Host: home, Container: home}},
+		Stdin:     strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
 	})
 	if err == nil || (code != 125 && code != 126 && code != 127) {
 		t.Errorf("code=%d err=%v", code, err)
@@ -449,7 +461,7 @@ func TestMiseInstallStep(t *testing.T) {
 	t.Cleanup(func() { exec.Command("podman", "rm", "-f", "-v", "--ignore", name).Run() })
 	var stdout, stderr bytes.Buffer
 	code, err = Run(t.Context(), Spec{
-		Image: id, Workdir: proj, HomeDir: home, Name: name, MiseVolume: vol,
+		Image: id, Workdir: proj, DirMounts: []session.Mount{{Host: proj, Container: proj}}, HomeDir: home, Name: name, MiseVolume: vol,
 		Command: []string{"sh", "-c"},
 		ClaudeArgs: []string{`stillsuit-hello; touch /opt/mise/session-file && echo wrote; ` +
 			`rm -rf /opt/mise/installs && echo removed; mise install >/dev/null 2>&1 && echo reinstalled; exit 7`},
@@ -595,7 +607,7 @@ func TestMiseGlobalTools(t *testing.T) {
 	t.Cleanup(func() { exec.Command("podman", "rm", "-f", "-v", "--ignore", name).Run() })
 	var stdout, stderr bytes.Buffer
 	code, err = Run(t.Context(), Spec{
-		Image: id, Workdir: proj, HomeDir: home, Name: name, MiseVolume: vol,
+		Image: id, Workdir: proj, DirMounts: []session.Mount{{Host: proj, Container: proj}}, HomeDir: home, Name: name, MiseVolume: vol,
 		MiseGlobalDir: filepath.Join(sess, "mise"),
 		Command:       []string{"sh", "-c"},
 		ClaudeArgs: []string{`mise ls | grep -c stillsuit-hello; stillsuit-hello; ` +

@@ -19,9 +19,9 @@ func setDirRunner(p *dirPlatform) {
 // machineRunner reads the machine of the active connection and returns its
 // shares and the runner for it.
 func machineRunner(ctx context.Context) ([]string, dirmount.Runner, error) {
-	name, shares, err := activeMachine(ctx)
+	m, err := activeMachine(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	return shares, dirmount.NewMachine(name, shares), nil
+	return m.shares, dirmount.NewMachine(m.name, m.shares), nil
 }

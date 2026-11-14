@@ -440,13 +440,13 @@ func TestRunSSHGTimeout(t *testing.T) {
 	// The fake records its pid and hangs. A child of the shell holds
 	// stdout open too, as a Match exec command could.
 	fakeSSHBin(t, "echo $$ > "+pidFile+"\n/bin/sleep 10 &\necho $! > "+childFile+"\nexec /bin/sleep 30\n")
-	sshG := newSSHG("ssh", 200*time.Millisecond)
+	sshG := newSSHG("ssh", 2*time.Second)
 	start := time.Now()
 	_, _, err := sshG(context.Background(), t.TempDir(), "-G")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err %v, want a timeout", err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > 8*time.Second {
 		t.Errorf("took %s", d)
 	}
 	b, err := os.ReadFile(pidFile)

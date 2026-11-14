@@ -125,14 +125,33 @@ func TestDirAddResolvesPaths(t *testing.T) {
 	if err := os.Mkdir(other, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	e.k.addRes = app.DirAddResult{Dirs: []app.DirAddItem{{Path: "~/shared", Abs: e.shared, Outcome: app.DirOutcomeMounted, Hint: true}}}
-	// Relative to the current dir, with .., ~ and through a symlink.
-	if code := e.run("", "add", "dir", "../shared", "~/other", e.link); code != 0 {
+	e.k.addRes = app.DirAddResult{Dirs: []app.DirAddItem{{Path: "~/shared", Abs: e.shared, Mode: "ro", Outcome: app.DirOutcomeMounted, Hint: true}}}
+	// Relative to the current dir, with .., ~ and through a symlink. A
+	// plain path is ro, the suffix of --add-dir sets the mode.
+	if code := e.run("", "add", "dir", "../shared", "~/other:rw", e.link+":ro"); code != 0 {
 		t.Fatalf("code %d, %s", code, e.errb.String())
 	}
-	want := []app.DirAddArgs{{Paths: []string{e.shared, other, e.shared}}}
+	want := []app.DirAddArgs{{Dirs: []app.DirArg{{Path: e.shared, Mode: "ro"}, {Path: other, Mode: "rw"}, {Path: e.shared, Mode: "ro"}}}}
 	if !reflect.DeepEqual(e.k.adds, want) {
 		t.Errorf("sent %+v, want %+v", e.k.adds, want)
+	}
+}
+
+// A bad mode is a bad argument, nothing is sent. remove dir takes no mode.
+func TestDirModeSuffix(t *testing.T) {
+	e := newDirEnv(t)
+	for _, v := range []string{e.shared + ":RO", e.shared + ":", e.shared + ":x", ":ro"} {
+		if code := e.run("", "add", "dir", e.shared, v); code != 2 || !strings.Contains(e.errb.String(), "add dir ") {
+			t.Errorf("%s: code %d, %q", v, code, e.errb.String())
+		}
+	}
+	for _, v := range []string{e.shared + ":ro", e.shared + ":rw"} {
+		if code := e.run("", "remove", "dir", v); code != 2 || !strings.Contains(e.errb.String(), "remove dir takes no mode") {
+			t.Errorf("%s: code %d, %q", v, code, e.errb.String())
+		}
+	}
+	if len(e.k.adds) != 0 || len(e.k.removes) != 0 {
+		t.Errorf("sent %+v %+v", e.k.adds, e.k.removes)
 	}
 }
 
@@ -145,7 +164,7 @@ func TestDirRelativeToProcessCwd(t *testing.T) {
 	if code := e.run("", "add", "dir", "../shared"); code != 0 {
 		t.Fatalf("add: code %d, %s", code, e.errb.String())
 	}
-	if want := []app.DirAddArgs{{Paths: []string{e.shared}}}; !reflect.DeepEqual(e.k.adds, want) {
+	if want := []app.DirAddArgs{{Dirs: []app.DirArg{{Path: e.shared, Mode: "ro"}}}}; !reflect.DeepEqual(e.k.adds, want) {
 		t.Errorf("add sent %+v, want %+v", e.k.adds, want)
 	}
 	e.k.removeRes = app.DirRemoveResult{Dirs: []app.DirRemoveItem{{Path: "../shared"}}}
@@ -178,10 +197,10 @@ func TestDirAddPrompt(t *testing.T) {
 	e := newDirEnv(t)
 	e.env.Interactive = true
 	e.k.addRes = app.DirAddResult{Dirs: []app.DirAddItem{{Path: "~/shared", Abs: e.shared, Outcome: app.DirOutcomeMounted, Hint: true}}}
-	if code := e.run("../shared\n", "add", "dir"); code != 0 {
+	if code := e.run("../shared:rw\n", "add", "dir"); code != 0 {
 		t.Fatalf("code %d, %s", code, e.errb.String())
 	}
-	if !strings.Contains(e.errb.String(), "Dir to add (path): ") || !reflect.DeepEqual(e.k.adds, []app.DirAddArgs{{Paths: []string{e.shared}}}) {
+	if !strings.Contains(e.errb.String(), "Dir to add (path, :rw for read-write): ") || !reflect.DeepEqual(e.k.adds, []app.DirAddArgs{{Dirs: []app.DirArg{{Path: e.shared, Mode: "rw"}}}}) {
 		t.Errorf("stderr %q, sent %+v", e.errb.String(), e.k.adds)
 	}
 	// dir is the last kind in the menu. This session has no gitlab section.
@@ -207,10 +226,10 @@ func TestDirAddPrompt(t *testing.T) {
 func TestDirAddLines(t *testing.T) {
 	e := newDirEnv(t)
 	e.k.addRes = app.DirAddResult{Dirs: []app.DirAddItem{
-		{Path: "~/src/shared", Abs: "/home/me/src/shared", Outcome: app.DirOutcomeMounted, Hint: true},
-		{Path: "~/src/other", Abs: "/home/me/src/other", Outcome: app.DirOutcomeSame, Hint: true},
-		{Path: "~/src/shared/lib", Abs: "/home/me/src/shared/lib", Outcome: app.DirOutcomeCovered, By: "~/src/shared", Hint: true},
-		{Path: "~/src/app", Abs: "/home/me/src/app", Outcome: app.DirOutcomeSame},
+		{Path: "~/src/shared", Abs: "/home/me/src/shared", Mode: "ro", Outcome: app.DirOutcomeMounted, Hint: true},
+		{Path: "~/src/other", Abs: "/home/me/src/other", Mode: "rw", Outcome: app.DirOutcomeSame, Hint: true},
+		{Path: "~/src/shared/lib", Abs: "/home/me/src/shared/lib", Mode: "ro", Outcome: app.DirOutcomeCovered, By: "~/src/shared", Hint: true},
+		{Path: "~/src/app", Abs: "/home/me/src/app", Mode: "rw", Outcome: app.DirOutcomeProject},
 	}}
 	if code := e.run("", "add", "dir", e.shared); code != 0 {
 		t.Fatal(e.errb.String())
@@ -218,10 +237,10 @@ func TestDirAddLines(t *testing.T) {
 	hint := func(p string) string {
 		return "stillsuit: claude does not know the dir yet. In claude run: /add-dir " + p + "\n"
 	}
-	want := "stillsuit: added ~/src/shared\n" + hint("/home/me/src/shared") +
-		"stillsuit: ~/src/other is already in the session\n" + hint("/home/me/src/other") +
-		"stillsuit: ~/src/shared/lib is already covered by ~/src/shared\n" + hint("/home/me/src/shared/lib") +
-		"stillsuit: ~/src/app is already in the session\n"
+	want := "stillsuit: added ~/src/shared (ro)\n" + hint("/home/me/src/shared") +
+		"stillsuit: ~/src/other (rw) is already in the session\n" + hint("/home/me/src/other") +
+		"stillsuit: ~/src/shared/lib (ro) is already covered by ~/src/shared\n" + hint("/home/me/src/shared/lib") +
+		"stillsuit: ~/src/app is the project dir, always read-write\n"
 	if got := stripNote(e.errb.String()); got != want || e.out.String() != "" {
 		t.Errorf("stderr %q, stdout %q", got, e.out.String())
 	}
@@ -256,15 +275,15 @@ func TestDirRemoveMenu(t *testing.T) {
 	e.k.items = []app.DirItem{
 		{Path: "~/proj", Mode: "rw", Role: app.DirProject, Abs: e.proj},
 		{Path: `~/a\x20b`, Mode: "rw", Role: app.DirAdded, Abs: "/h/a b"},
-		{Path: "~/shared", Mode: "rw", Role: app.DirAdded, Abs: e.shared},
+		{Path: "~/shared", Mode: "ro", Role: app.DirAdded, Abs: e.shared},
 	}
 	e.k.removeRes = app.DirRemoveResult{Dirs: []app.DirRemoveItem{{Path: "~/a\\x20b"}}}
 	if code := e.run("1\n", "remove", "dir"); code != 0 {
 		t.Fatalf("code %d, %s", code, e.errb.String())
 	}
-	// No project dir in the menu. The raw path goes to the session, not the
-	// escaped one.
-	if m := e.errb.String(); !strings.Contains(m, "1  ~/a\\x20b\n2  ~/shared\n") || strings.Contains(m, "~/proj") {
+	// No project dir in the menu, the mode of each dir. The raw path goes
+	// to the session, not the escaped one.
+	if m := e.errb.String(); !strings.Contains(m, "1  ~/a\\x20b  rw\n2  ~/shared  ro\n") || strings.Contains(m, "~/proj") {
 		t.Errorf("menu %q", m)
 	}
 	if !reflect.DeepEqual(e.k.removes, []app.DirRemoveArgs{{Paths: []string{"/h/a b"}}}) {
@@ -272,7 +291,7 @@ func TestDirRemoveMenu(t *testing.T) {
 	}
 	// Across kinds, with the kind in front. Without added dirs the project
 	// dir is no choice, so there is nothing to choose.
-	if code := e.run("\n", "remove"); code != 1 || !strings.Contains(e.errb.String(), "dir     ~/shared") {
+	if code := e.run("\n", "remove"); code != 1 || !strings.Contains(e.errb.String(), "dir     ~/shared  ro") {
 		t.Errorf("remove menu: code %d, %q", code, e.errb.String())
 	}
 	e.k.items = e.k.items[:1]

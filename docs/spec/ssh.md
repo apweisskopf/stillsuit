@@ -109,7 +109,7 @@ Paths:
 - `ssh -G` prints the user files with `~` and the `%` tokens expanded. It prints the global files as written in the config. stillsuit expands a leading `~/` in a global file to the home dir. It takes `%` and `$` literally.
 - A user file or a global file whose path is still not absolute is a startup error that names the entry and the path. A relative path would resolve against the dir stillsuit runs in.
 - With host OpenSSH before 8.4, `%` tokens in `UserKnownHostsFile` stay unexpanded, so such a path hits the not-absolute error.
-- A path that lies inside a dir the container can write, with symlinks resolved, is a startup error that names the entry and the path. These dirs are the project dir, every added dir and `~/.claude/projects/<this project>/` on the host, see [container.md](container.md#mounts).
+- A path that lies inside a dir the container can write, with symlinks resolved, is a startup error that names the entry and the path. These dirs are the project dir, every added dir and `~/.claude/projects/<this project>/` on the host, see [container.md](container.md#mounts). A `ro` added dir counts too, because a `rw` dir can lie inside it.
 - stillsuit follows each symlink on the way, also one whose target does not exist yet, and checks every place it passes. A target that does not exist could be created later from a writable dir.
 
 How the files combine:
@@ -131,7 +131,7 @@ Startup errors, all in the preflight with exit code 1, see [cli.md](cli.md#prefl
 - `ssh -G` does not finish within 10 seconds. One line per entry.
 - `ssh -G` exits, but a child such as a `Match exec` command keeps its output open. One line per entry.
 - A path is not absolute. One line per entry and path.
-- A path lies inside the project dir, an added dir or `~/.claude/projects/<this project>/` on the host. One line per entry and path.
+- A path lies inside the project dir, an added dir of any mode or `~/.claude/projects/<this project>/` on the host. One line per entry and path.
 - A path cannot be checked, for example a symlink loop, a part that is not a dir, or a dir that cannot be read. One line per entry and path.
 - A path exists but is not a regular file, other than `/dev/null`. One line per file.
 - A file exists but cannot be read. One line per file.

@@ -14,6 +14,7 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - An option to override refused dirs, for example to work on a dotfiles repo that holds the host global mise config, see [spec/cli.md](spec/cli.md#host-global-mise-dirs).
 - Give the implicit parent dirs of a project dir or added dir under `HOME` their own anonymous volumes, owned by the developer with `U=true` and removed with `rm -v` like `HOME`. Today podman creates them as root, so a project under `~/.local` or `~/.cache` fails the start in `mise install`, see [spec/container.md](spec/container.md#home-dir).
 - Keep the mise shims on PATH in a login shell. Debian's `/etc/profile` resets PATH, so `bash -l`, `bash -lc` and `sh -l` in the session drop `/opt/mise/shims`, and tools resolve to the image binaries. No stillsuit entry point starts a login shell, only one run by hand is affected. Idea: an `/etc/profile.d` script that puts the shims back.
+- Reorder a runtime `add dir` of a dir that contains an added dir with the other mode, instead of refusing it: remove the inner dir, add the outer dir and add the inner dir again, as one step. Cost: an undo when the add again fails, and a short moment where the inner dir is gone in the container. See [spec/control.md](spec/control.md#add-dir).
 - CLI tests that run the built binary: flags, exit codes and messages. Build it once in `TestMain`, then run it with a temp `HOME` and a fake `podman` on PATH. Today the session tests go through `internal/app`, and the CLI checks were manual.
 - A fake `aws` with one profile in `TestSessionIntegration`. Today a real profile is tested only by the manual `TestRealProfile`.
 - A test-only upstream proxy on the host, so the git and gh script in `TestSessionIntegration` also runs through an upstream proxy.
@@ -23,7 +24,13 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - Integration tests for signals and the terminal: Ctrl-C during a turn, SIGTERM, SIGHUP, `kill -9` and the sweep at the next start, the `exec` terminal and the `list` menu.
 - An integration test with the home dir on NFS, on Linux.
 - Turn off what looks like gh telemetry. Some runs of `TestSessionIntegration/read` fail with `ghproxy: tunnel cafe.github.com:443` in the proxy log. gh comes unpinned from its apt repo, so a newer release may have added the call. Idea: set the opt-out in `gh-wrapper.sh`, as `glab-wrapper.sh` does with `GLAB_SEND_TELEMETRY=false`.
-- Integration tests on macOS. The integration job runs on Linux only. Not covered: `add dir` through the podman machine, also rootful and outside the machine shares, a project dir outside `$HOME`, a stopped podman machine in the preflight, and `NO_PROXY` kept by the podman machine.
+- Integration tests on macOS. The integration job runs on Linux only. Not covered: `add dir` through the podman machine, also rootful and outside the machine shares, a `ro` dir at start and through `add dir` with a machine share below it, a project dir outside `$HOME`, a stopped podman machine in the preflight, and `NO_PROXY` kept by the podman machine.
+- A contributor rule on complexity, to discuss and place, for example in `AGENTS.md`. Agents tend to build code for every case instead of steering the feature. Draft:
+  - Complexity is a cost. Weigh it like any other part of a feature.
+  - Steer the feature, not only the code. Narrowing scope, refusing a case or changing the behavior is often better than handling everything.
+  - Judge cost against value. Cost is code, tests, new states and new failure modes. Value is who needs it and what they lose without it.
+  - Not supporting a case is a real design choice, not a shortcut. So is a simpler behavior that serves the common case well.
+  - When a feature starts to grow complex, stop and step back before building. If the call is not clear, prepare it for the maintainer: the options, the cost of each, what users gain or lose, and a recommendation.
 
 ## Planned
 
@@ -76,7 +83,6 @@ Containment:
 Other:
 
 - per-project profiles: a saved set of AWS profiles, GitHub rules, SSH hosts and dirs for a project, picked at start. A profile never lives in the project dir, because the agent can write there.
-- read-only added dirs, for example `--add-dir PATH:ro`, for reference material the agent must not change. A read-only added dir that contains the project dir needs the nested project mount, and so the `go+x` rule on NFS, see [spec/container.md](spec/container.md#nfs).
 - issue trackers and wikis, through a proxy or an MCP server
 - GitHub roadmap check: anything announced for downscoped tokens, a fine-grained PAT API or agent tokens
 - check whether a GitHub-specific proxy already exists that filters git, REST and GraphQL by repo

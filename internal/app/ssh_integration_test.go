@@ -193,7 +193,7 @@ func testSSHSession(t *testing.T, h *sessionHarness) {
 		},
 		loadHostKeys: sshagent.LoadKnownHosts,
 	}
-	setup, _, err := preflight(t.Context(), e, Options{Home: khHome, SSHHosts: hosts}, []string{t.TempDir()})
+	setup, _, err := preflight(t.Context(), e, Options{Home: khHome, SSHHosts: hosts}, nil, []string{t.TempDir()})
 	if err != nil {
 		t.Fatalf("preflight: %v", err)
 	}

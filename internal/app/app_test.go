@@ -55,8 +55,10 @@ type recorder struct {
 	cleanups   []image.CleanupOptions
 	// ssh is returned by preflight.
 	ssh sshSetup
-	// writable are the dirs preflight got.
-	writable []string
+	// writable are the dirs preflight got. preflightDirs are the --add-dir
+	// values it got.
+	writable      []string
+	preflightDirs []string
 	// sshDirHosts and filterConfig are what the SSH steps got.
 	sshDirHosts   []sshagent.HostKeys
 	sshDirRevoked []ssh.PublicKey
@@ -245,8 +247,9 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			}
 			return r.repo, r.repoErr
 		},
-		preflight: func(_ context.Context, o Options, writable []string) (sshSetup, string, error) {
+		preflight: func(_ context.Context, o Options, _ []AddedDir, writable []string) (sshSetup, string, error) {
 			r.writable = writable
+			r.preflightDirs = o.AddDirs
 			tok := ""
 			if o.GitLab != nil {
 				tok = fakeHostToken
@@ -560,9 +563,9 @@ func TestRunStorageDirRefusedExit2(t *testing.T) {
 	r.home = t.TempDir()
 	st := r.steps(t, newCA(t))
 	reads := 0
-	st.preflight = func(ctx context.Context, o Options, writable []string) (sshSetup, string, error) {
+	st.preflight = func(ctx context.Context, o Options, added []AddedDir, writable []string) (sshSetup, string, error) {
 		r.events = append(r.events, "preflight")
-		return preflight(ctx, storageEnv([]string{o.ProjectDir}, nil, &reads), o, writable)
+		return preflight(ctx, storageEnv([]string{o.ProjectDir}, nil, &reads), o, added, writable)
 	}
 	var stderr bytes.Buffer
 	code, err := run(t.Context(), t.Context(), st, Options{

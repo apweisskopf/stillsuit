@@ -1,7 +1,7 @@
 # CLI
 
 ```
-stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [claude args...]
+stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [claude args...]
 stillsuit COMMAND ...
 ```
 
@@ -13,7 +13,7 @@ The second form runs a command, mostly on a running session. COMMAND is one of t
 
 | Flag | Meaning |
 | --- | --- |
-| `--add-dir PATH` | Mount this host dir into the container and give it to claude. Takes exactly one value. Repeatable. `--add-dir=PATH` works too. Startup only, there is no config key. See [Added dirs](#added-dirs). |
+| `--add-dir PATH` | Mount this host dir into the container and give it to claude. Read-only by default, `PATH:rw` mounts it read-write. Takes exactly one value. Repeatable. `--add-dir=PATH` works too. Startup only, there is no config key. See [Added dirs](#added-dirs). |
 | `--aws-profile NAME` | Give the session credentials for this AWS profile. Repeatable. `--aws-profile=NAME` works too. Flags replace `aws_profiles` from the config file. |
 | `--ssh-host USER@HOST` | Allow SSH logins as this user on this host, through the host ssh-agent. Takes `USER@HOST` or `USER@HOST:PORT`. Repeatable. The `=` form works too. Flags replace `ssh_hosts` from the config file. See [ssh.md](ssh.md). |
 | `--config PATH` | Read the config from this file instead of `~/.config/stillsuit/config.json`. `--config=PATH` works too. See [Config file](#config-file). |
@@ -38,7 +38,7 @@ Rules:
 - An empty `--config` value is an error too.
 - An empty `--aws-profile` value, or one that starts with `-`, is an error. A duplicate counts once.
 - An empty `--ssh-host` value, one that starts with `-`, or one that breaks the [SSH host rules](#ssh-hosts), is an error. A duplicate counts once.
-- An empty `--add-dir` value, or one that starts with `-`, is an error. Write `./-dir` for a dir whose name starts with `-`.
+- An empty `--add-dir` value, or one that starts with `-`, is an error. Write `./-dir` for a dir whose name starts with `-`. An empty path before a mode, for example `:ro`, is an error too.
 - `--add-dir` takes one value, unlike claude's own `--add-dir`. In `--add-dir a b`, `b` is a claude argument. If it is the first argument that is not a stillsuit flag or value, it is refused like any bare word. The message then also says that `--add-dir` takes one value and to repeat the flag.
 - `--add-dir` after a bare `--` goes to claude unchanged. stillsuit mounts nothing for it.
 - `--bare` before `--` is refused. It ignores `CLAUDE_CODE_OAUTH_TOKEN`, so claude would start without a login.
@@ -48,6 +48,13 @@ Rules:
 
 `--add-dir PATH` makes another host dir available in the container, typically a sibling or parent git repo. claude still starts in the project dir.
 
+Mode:
+
+- `PATH:ro` mounts the dir read-only, `PATH:rw` read-write. A plain `PATH` is read-only.
+- The mode is the text after the last `:` of the value. Only lowercase `ro` and `rw` count. Any other text after a `:` is a bad mode, an error with exit code 2. The message names the two modes. An empty mode, as in `/a:`, is a bad mode too.
+- The rest of the value is the path. The rules below apply to it. A `:` left in the path, as in `/a:b:ro`, is refused with exit code 1, see [Refused dirs](#refused-dirs).
+- The project dir is always read-write.
+
 Path handling:
 
 - A bare `~` and a leading `~/` are expanded to the home dir. A path that starts with `~` followed by anything else, for example `~user/x`, is an error with exit code 2.
@@ -56,22 +63,30 @@ Path handling:
 - The path must exist and be a dir. Otherwise stillsuit exits with code 2, and the message names the path as given.
 - Each added dir goes through the same checks as the project dir, see [Refused dirs](#refused-dirs).
 
-Overlaps, compared on resolved paths:
+Overlaps, compared on resolved paths. Each dir keeps its own mode. The nearest mount wins: a path has the mode of the nearest dir that contains it or equals it. The project dir counts as a `rw` dir.
 
 | Case | Own mount | `--add-dir` for claude |
 | --- | --- | --- |
-| equal to the project dir | no | no |
-| given twice | once | once |
-| inside the project dir | no, visible through the project mount | yes |
-| inside another added dir | no, visible through the outer mount | yes |
-| contains the project dir | yes. The project dir gets no mount of its own, it is visible through this one, see [container.md](container.md#mounts) | yes |
+| equal to the project dir, in any mode | no. stillsuit prints a notice, see below | no |
+| given twice with the same mode | once | once |
+| given twice with different modes | error, exit 2. The message names both values | |
+| inside the project dir or inside another added dir, same mode as the nearest of them | no, visible through the outer mount | yes |
+| inside the project dir or inside another added dir, other mode than the nearest of them | yes, on top of the outer mount | yes |
+| contains the project dir | yes. When this dir is `rw`, the project dir gets no mount of its own, it is visible through this one. When it is `ro`, the project dir gets its own `rw` mount on top. See [container.md](container.md#mounts) | yes |
 | none of the above | yes | yes |
 
-None of these cases is an error.
+Only a dir given twice with different modes is an error.
+
+An added dir equal to the project dir is no error, whatever its mode. The project dir stays read-write. stillsuit prints a notice on stderr, and the start goes on:
+
+```
+stillsuit: ~/src/app is the project dir, always read-write
+```
 
 What claude gets:
 
-- Each added dir is mounted read-write at its resolved path, so `../other` resolves the same inside the container as on the host.
+- Each added dir is mounted at its resolved path, so `../other` resolves the same inside the container as on the host. A `ro` dir is read-only in the container. A write there fails with a read-only file system error. A `ro` dir with a mount below it fails the start: a host mount on Linux, a share of the podman machine on macOS, see [container.md](container.md#host-mounts-below-a-ro-dir).
+- claude is not told the mode.
 - stillsuit passes each dir to claude as one argument `--add-dir=<resolved path>`, in the order given, as the table above says. claude's own `--add-dir` takes several values, so the `=` form keeps a following argument from being read as another dir. These come after the `--model` flag that stillsuit may add and before the developer's claude args.
 - Only the project dir is trusted in `~/.claude.json`. Transcripts and history stay keyed on the project dir alone. See [container.md](container.md#claudejson).
 - The git identity is read from the project dir and applies in added dirs too, see [container.md](container.md#git).
@@ -208,8 +223,8 @@ These are the codes of a session start. Commands have their own, see [control.md
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. |
-| 2 | bad arguments, `--bare`, `--rebuild`, a refused project dir or added dir (list below), the host mise dir and the symlink target dirs of the global mise files included, or an added dir that does not exist or is not a dir |
+| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. Also `:` or `,` in the project path, an added dir path or the home path, see [Refused dirs](#refused-dirs), a `ro` added dir with a host mount or a machine share below it, and machine shares that cannot be read for that check, see [container.md](container.md#host-mounts-below-a-ro-dir). |
+| 2 | bad arguments, `--bare`, `--rebuild`, a bad `--add-dir` mode, the same dir given with different modes, a refused project dir or added dir (list below), the host mise dir and the symlink target dirs of the global mise files included, or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
 | 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only when the session has SSH hosts at start. With an empty allowlist a relay failure is a warning, see [control.md](control.md#setup-at-start). A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |
@@ -261,6 +276,7 @@ The host global mise config feeds the global tools of every project, see [contai
 Before any side effect or slow step, stillsuit checks the host. It prints one line per problem and exits 1. The pin check runs first. A pin error ends the start alone, before the other checks:
 
 - podman is missing or not usable (for example the podman machine is stopped). On Linux the same `podman info` call reads the podman storage dirs, and the preflight checks the project dir and the added dirs against them. A hit exits 2, see [Refused dirs](#refused-dirs)
+- a `ro` added dir has a mount below it: a host mount on Linux, a share of the podman machine on macOS. On macOS the shares are read only when there is a `ro` added dir, and a failed read is a problem too. See [container.md](container.md#host-mounts-below-a-ro-dir)
 - `gh` is missing or not logged in to github.com
 - with a `gitlab` section: `glab` is missing, has no token for the host, cannot read it from the keyring or takes longer than 10 seconds. This is the only `glab` call at start. Later `glab` runs only after a 401: at most once at exit and at most once per GitLab change during the session, see [gitlab.md](gitlab.md#host-token)
 - `aws` is missing while AWS profiles are set

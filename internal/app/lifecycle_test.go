@@ -304,7 +304,7 @@ func TestPreflight(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := ok
 			tc.mod(&e)
-			_, _, err := preflight(t.Context(), e, tc.o, nil)
+			_, _, err := preflight(t.Context(), e, tc.o, nil, nil)
 			if tc.want == nil {
 				if err != nil {
 					t.Fatalf("err = %v", err)
@@ -441,7 +441,7 @@ func TestPreflightGitLab(t *testing.T) {
 			calls = append(calls, g.Loaded()+" "+dir)
 			return fakeHostToken, nil
 		}
-		_, tok, err := preflight(t.Context(), e, o, nil)
+		_, tok, err := preflight(t.Context(), e, o, nil, nil)
 		if err != nil || tok != fakeHostToken {
 			t.Fatalf("tok=%q err=%v", tok, err)
 		}
@@ -496,7 +496,7 @@ func TestPreflightGitLab(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, tok, err := preflight(t.Context(), tc.e(t), o, nil)
+			_, tok, err := preflight(t.Context(), tc.e(t), o, nil, nil)
 			if err == nil || tok != "" {
 				t.Fatalf("tok=%q err=%v", tok, err)
 			}
@@ -514,7 +514,7 @@ func TestPreflightGitLab(t *testing.T) {
 		e := fakeGlab(t, `echo "$*" > "`+home+`/args"`+"\n")
 		ro := o
 		ro.GitLab = &config.GitLab{Host: "gitlab.example.test", Root: "git"}
-		_, _, err := preflight(t.Context(), e, ro, nil)
+		_, _, err := preflight(t.Context(), e, ro, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "glab has no token for gitlab.example.test, run glab auth login --hostname gitlab.example.test/git") {
 			t.Errorf("got %v", err)
 		}

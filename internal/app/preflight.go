@@ -49,10 +49,15 @@ type env struct {
 	// podman call is also the check that podman is usable. Nil skips the
 	// storage dir check, for tests that do not need it.
 	storageDirs func(ctx context.Context) ([]string, error)
+	// mounts returns the host mount points, on Linux. machineMounts
+	// returns the mount points of all mounts in the podman machine, on
+	// macOS. Only one is set. See checkROSubmounts.
+	mounts        func() ([]string, error)
+	machineMounts func(ctx context.Context) ([]string, error)
 }
 
 func hostEnv() env {
-	return env{
+	e := env{
 		lookPath: exec.LookPath,
 		run: func(ctx context.Context, name string, args ...string) (string, error) {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -71,6 +76,18 @@ func hostEnv() env {
 			return podmanStorageDirsWithin(ctx, 15*time.Second)
 		}),
 	}
+	switch runtime.GOOS {
+	case "linux":
+		e.mounts = func() ([]string, error) { return readMountinfo(mountinfoFile) }
+	case "darwin":
+		// The same read as the record step of add dir. Every machine
+		// mount counts, also one whose source differs from its target.
+		e.machineMounts = func(ctx context.Context) ([]string, error) {
+			m, err := activeMachine(ctx)
+			return m.targets, err
+		}
+	}
+	return e
 }
 
 // sshSetup is what the preflight found for the SSH steps. Without SSH
@@ -87,8 +104,8 @@ type sshSetup struct {
 	warnings []string
 }
 
-func realPreflight(ctx context.Context, o Options, writable []string) (sshSetup, string, error) {
-	return preflight(ctx, hostEnv(), o, writable)
+func realPreflight(ctx context.Context, o Options, added []AddedDir, writable []string) (sshSetup, string, error) {
+	return preflight(ctx, hostEnv(), o, added, writable)
 }
 
 // preflight checks the host before any side effect or slow step. It
@@ -96,9 +113,10 @@ func realPreflight(ctx context.Context, o Options, writable []string) (sshSetup,
 // once. With SSH hosts it checks the agent and returns the host keys
 // for the SSH steps. With a gitlab section it also returns the GitLab
 // host token, read from glab. This is the only glab call at start.
-// writable are the dirs the container can write, resolved. No
-// known_hosts file may lie inside them.
-func preflight(ctx context.Context, e env, o Options, writable []string) (sshSetup, string, error) {
+// added are the added dirs after the overlap planner. A ro dir with a
+// mount below it is a problem. writable are the dirs the container can
+// write, resolved. No known_hosts file may lie inside them.
+func preflight(ctx context.Context, e env, o Options, added []AddedDir, writable []string) (sshSetup, string, error) {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
@@ -129,6 +147,7 @@ func preflight(ctx context.Context, e env, o Options, writable []string) (sshSet
 			return sshSetup{}, "", err
 		}
 	}
+	errs = append(errs, checkROSubmounts(ctx, e, added)...)
 	if _, err := e.lookPath("gh"); err != nil {
 		add("gh not found in PATH, install the GitHub CLI")
 	} else if out, err := e.run(ctx, "gh", "auth", "status", "--hostname", "github.com"); err != nil {
