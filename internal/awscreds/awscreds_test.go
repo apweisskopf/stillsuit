@@ -33,10 +33,6 @@ case "$1 $2" in
   if [ "$profile" = "bad" ]; then echo "The config profile (bad) could not be found" >&2; exit 255; fi
   echo '{"Version":1,"AccessKeyId":"AKIA'$profile'","SecretAccessKey":"secret'$profile'","SessionToken":"tok'$profile'","Expiration":"2030-01-01T00:00:00Z"}'
   ;;
-"configure get")
-  if [ "$5" = "noregion" ]; then exit 1; fi
-  echo "eu-west-1"
-  ;;
 "sso login")
   echo x >> "$FAKE_DIR/logins"
   if [ -z "$FAKE_LOGIN_USELESS" ]; then mkdir -p "$state"; touch "$state/logged-in"; fi
@@ -52,6 +48,9 @@ func setup(t *testing.T) *session.Session {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_DIR", dir)
+	// The host config of the tests. noregion has no region at all.
+	t.Setenv("AWS_CONFIG_FILE", writeConfig(t, "[default]\nregion = eu-west-1\n\n"+
+		"[profile dev]\nregion = eu-west-1\n\n[profile prod]\nregion = eu-west-1\n\n[profile noregion]\noutput = json\n"))
 	old := awsCmd
 	awsCmd = script
 	t.Cleanup(func() { awsCmd = old })
@@ -63,6 +62,15 @@ func setup(t *testing.T) *session.Session {
 		t.Fatal(err)
 	}
 	return s
+}
+
+func writeConfig(t *testing.T, text string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func read(t *testing.T, p string) string {
@@ -111,6 +119,137 @@ func TestWrite(t *testing.T) {
 	di, _ := os.Stat(m.Host)
 	if di.Mode().Perm() != 0o700 {
 		t.Errorf("dir mode %v", di.Mode())
+	}
+}
+
+// The region comes from the host config file. The first valid value wins:
+// region, the region its source_profile resolves to by the same steps, then
+// the sso-session, sso_region and granted_sso_region. The env never counts
+// and [default] is no fallback for another profile.
+func TestRegionResolution(t *testing.T) {
+	cases := map[string]struct{ conf, prof, want string }{
+		"region key": {"[profile p]\nregion = us-east-1\n", "", "us-east-1"},
+		"region key wins over the sso keys": {"[profile p]\nregion = us-east-1\nsso_session = s\n" +
+			"sso_region = eu-west-2\ngranted_sso_region = eu-west-3\n\n[sso-session s]\nsso_region = eu-west-1\n", "", "us-east-1"},
+		"source_profile chain": {"[profile p]\nsource_profile = q\n\n[profile q]\nsource_profile = r\n\n[profile r]\nregion = ap-south-1\n", "", "ap-south-1"},
+		"nearest source_profile wins": {"[profile p]\nsource_profile = q\n\n[profile q]\nregion = us-west-1\nsource_profile = r\n\n" +
+			"[profile r]\nregion = ap-south-1\n", "", "us-west-1"},
+		"chain wins over the sso keys": {"[profile p]\nsource_profile = q\nsso_region = eu-west-2\n\n[profile q]\nregion = us-west-1\n", "", "us-west-1"},
+		"source_profile cycle":         {"[profile p]\nsource_profile = q\n\n[profile q]\nsource_profile = p\n", "", ""},
+		"source_profile self":          {"[profile p]\nsource_profile = p\ngranted_sso_region = eu-central-2\n", "", "eu-central-2"},
+		"cycle then sso":               {"[profile p]\nsource_profile = q\nsso_region = eu-west-2\n\n[profile q]\nsource_profile = p\n", "", "eu-west-2"},
+		"missing source_profile":       {"[profile p]\nsource_profile = nope\ngranted_sso_region = eu-central-2\n", "", "eu-central-2"},
+		"sso-session": {"[profile p]\nsso_session = s\nsso_region = eu-west-2\ngranted_sso_region = eu-west-3\n\n" +
+			"[sso-session s]\nsso_region = eu-west-1\n", "", "eu-west-1"},
+		"sso-session section with spaces": {"[profile p]\nsso_session = s\n\n[ sso-session   s ]\nsso_region = eu-west-1\n", "", "eu-west-1"},
+		"sso-session without region":      {"[profile p]\nsso_session = s\nsso_region = eu-west-2\n\n[sso-session s]\nsso_start_url = https://x.example/start\n", "", "eu-west-2"},
+		"sso_region over granted":         {"[profile p]\nsso_region = eu-west-2\ngranted_sso_region = eu-west-3\n", "", "eu-west-2"},
+		"granted_sso_region": {"[profile acme-dev/ReadOnlyAccess]\ngranted_sso_start_url = https://example.awsapps.com/start\n" +
+			"granted_sso_region = eu-central-2\ngranted_sso_account_id = 111111111111\n" +
+			"credential_process = some-tool credential-process --profile acme-dev/ReadOnlyAccess\n", "acme-dev/ReadOnlyAccess", "eu-central-2"},
+		"parent with granted_sso_region": {"[profile p]\nrole_arn = arn:aws:iam::111111111111:role/x\nsource_profile = q\n\n" +
+			"[profile q]\ngranted_sso_region = eu-central-2\n", "", "eu-central-2"},
+		"parent with sso-session":  {"[profile p]\nsource_profile = q\n\n[profile q]\nsso_session = s\n\n[sso-session s]\nsso_region = eu-west-1\n", "", "eu-west-1"},
+		"parent sso beats own sso": {"[profile p]\nsso_region = eu-west-2\nsource_profile = q\n\n[profile q]\nsso_region = eu-west-1\n", "", "eu-west-1"},
+		"grandparent region beats parent sso": {"[profile p]\nsource_profile = q\n\n[profile q]\nsso_region = eu-west-1\nsource_profile = r\n\n" +
+			"[profile r]\nregion = ap-south-1\n", "", "ap-south-1"},
+		"cycle with sso on the parent":                     {"[profile p]\nsource_profile = q\n\n[profile q]\nsso_region = eu-west-1\nsource_profile = p\n", "", "eu-west-1"},
+		"comments":                                         {"[profile p]\n# region = us-east-1\n; region = us-west-1\nsso_region = eu-west-2\n", "", "eu-west-2"},
+		"profile default header":                           {"[profile default]\nregion = us-east-1\n", "default", "us-east-1"},
+		"header without bracket drops its keys":            {"[profile q]\nregion = us-west-1\n[profile p\nregion = us-east-1\n", "", ""},
+		"header without bracket keeps the earlier section": {"[profile q]\nregion = us-west-1\n[profile p\nregion = us-east-1\n", "q", "us-west-1"},
+		"duplicate key, last wins":                         {"[profile p]\nregion = us-east-1\nregion = eu-west-1\n", "", "eu-west-1"},
+		"colon delimiter":                                  {"[profile p]\nregion: us-east-1\n", "", "us-east-1"},
+		"colon delimiter in sso-session":                   {"[profile p]\nsso_session = s\n\n[sso-session s]\nsso_start_url = https://x.example/start\nsso_region: eu-west-1\n", "", "eu-west-1"},
+		"gov region":                                       {"[profile p]\nregion = us-gov-west-1\n", "", "us-gov-west-1"},
+		"keys are lower case":                              {"[profile p]\nRegion = us-east-1\n", "", "us-east-1"},
+		"CRLF":                                             {"[profile p]\r\nregion = us-east-1\r\n", "", "us-east-1"},
+		"invalid region falls through":                     {"[profile p]\nregion = EU-WEST-1\nsso_region = eu-west-2\n", "", "eu-west-2"},
+		"invalid sso_region falls through":                 {"[profile p]\nsso_region = bad value\ngranted_sso_region = eu-west-3\n", "", "eu-west-3"},
+		"invalid in the chain falls through":               {"[profile p]\nsource_profile = q\nsso_region = eu-west-2\n\n[profile q]\nregion = x\n", "", "eu-west-2"},
+		"only invalid values":                              {"[profile p]\nregion = eu-west-1 [x]\nsso_region = ..\ngranted_sso_region = \n", "", ""},
+		"default is no fallback":                           {"[default]\nregion = us-east-1\n\n[profile p]\noutput = json\n", "", ""},
+		"nothing":                                          {"[profile p]\noutput = json\n", "", ""},
+		"unknown profile":                                  {"[profile other]\nregion = us-east-1\n", "", ""},
+		"indented lines skipped":                           {"[profile p]\ns3 =\n  region = us-east-1\n", "", ""},
+		"other profile ignored":                            {"[profile q]\nregion = us-east-1\n\n[profile p]\noutput = json\n", "", ""},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			setup(t)
+			t.Setenv("AWS_CONFIG_FILE", writeConfig(t, c.conf))
+			// The host env must not count.
+			t.Setenv("AWS_REGION", "us-west-2")
+			t.Setenv("AWS_DEFAULT_REGION", "us-west-2")
+			prof := c.prof
+			if prof == "" {
+				prof = "p"
+			}
+			if got := region(prof); got != c.want {
+				t.Errorf("region %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A leading ~/ in AWS_CONFIG_FILE is the home dir.
+func TestRegionConfigFileTilde(t *testing.T) {
+	setup(t)
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	if err := os.WriteFile(filepath.Join(dir, "cfg"), []byte("[profile p]\nregion = us-east-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", "~/cfg")
+	if got := region("p"); got != "us-east-1" {
+		t.Errorf("region %q", got)
+	}
+}
+
+// The default profile reads its own [default] section.
+func TestRegionDefaultProfile(t *testing.T) {
+	setup(t)
+	t.Setenv("AWS_CONFIG_FILE", writeConfig(t, "[default]\nregion = us-east-1\n"))
+	if got := region("default"); got != "us-east-1" {
+		t.Errorf("region %q", got)
+	}
+}
+
+// No config file gives no region.
+func TestRegionNoFile(t *testing.T) {
+	setup(t)
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "missing"))
+	if got := region("dev"); got != "" {
+		t.Errorf("region %q", got)
+	}
+}
+
+func TestValidRegion(t *testing.T) {
+	for _, r := range []string{"eu-central-2", "us-gov-west-1", "us-east-1", "ap-southeast-4", "il-central-1"} {
+		if !validRegion(r) {
+			t.Errorf("%q refused", r)
+		}
+	}
+	for _, r := range []string{"", " ", "eu-west-1\n", "eu-west-1\n[x]", "eu-west-1\nregion = x", "EU-west-1", "eu-west", "eu_west_1", "eu-west-1 ", "-west-1", "x", "eu-west-1;", "eu-west-１"} {
+		if validRegion(r) {
+			t.Errorf("%q accepted", r)
+		}
+	}
+}
+
+// A profile that resolves a region carries it into Export. An invalid
+// host value gives no region and no line in the config.
+func TestExportRegion(t *testing.T) {
+	setup(t)
+	t.Setenv("AWS_CONFIG_FILE", writeConfig(t, "[profile ok]\ngranted_sso_region = eu-central-2\n\n[profile badreg]\nregion = eu-west-1 [x]\n"))
+	x := Exporter{Aws: awsCmd, Stderr: io.Discard}
+	p, err := x.Export(context.Background(), "ok")
+	if err != nil || p.Region != "eu-central-2" {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	p, err = x.Export(context.Background(), "badreg")
+	if err != nil || p.Region != "" {
+		t.Fatalf("%+v, %v", p, err)
 	}
 }
 

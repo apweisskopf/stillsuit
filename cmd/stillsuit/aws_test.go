@@ -33,10 +33,6 @@ case "$1 $2" in
   esac
   echo '{"Version":1,"AccessKeyId":"AKIA'$p$FAKE_GEN'","SecretAccessKey":"SECRET'$p$FAKE_GEN'","SessionToken":"TOKEN'$p$FAKE_GEN'","Expiration":"2030-01-01T00:00:00Z"}'
   ;;
-"configure get")
-  if [ "$5" = "prod" ]; then exit 1; fi
-  echo eu-west-1
-  ;;
 "sso login")
   echo x >> "$FAKE_DIR/logins"
   touch "$FAKE_DIR/logged-in"
@@ -61,6 +57,13 @@ func startAWSSession(h *harness, initial ...awscreds.Profile) *awsSession {
 		h.t.Fatal(err)
 	}
 	h.t.Setenv("FAKE_DIR", fake)
+	// The host config. prod has no region.
+	conf := filepath.Join(fake, "host-config")
+	if err := os.WriteFile(conf, []byte("[profile dev]\nregion = eu-west-1\n\n[profile stage]\nregion = eu-west-1\n\n"+
+		"[profile default]\nregion = eu-west-1\n\n[profile prod]\noutput = json\n"), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Setenv("AWS_CONFIG_FILE", conf)
 	h.env.Getenv = func(k string) string {
 		if k == "PATH" {
 			return fake

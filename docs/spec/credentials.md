@@ -52,7 +52,12 @@ Files:
 - `<session>/aws/credentials` and `<session>/aws/config`, mode 0600 in a dir with mode 0700
 - profile names match the host
 - `credentials` holds the access key id, the secret key and the session token
-- `config` holds only `region`, read from the host profile with `aws configure get region`. A profile without a host region gets an empty section.
+- `config` holds only `region`. stillsuit reads it from the host config file, `AWS_CONFIG_FILE` or `~/.aws/config`. A leading `~/` in `AWS_CONFIG_FILE` is the home dir. The first valid value wins:
+  1. the `region` of the profile
+  2. the region its `source_profile` resolves to, by these same steps. A cycle ends the chain.
+  3. the `sso_region` of its `sso-session` section, then its own `sso_region`, then its `granted_sso_region`
+- The region must look like `eu-central-2` or `us-gov-west-1`: lowercase letters, digits and hyphens. A value that does not is treated as absent, so a host value never adds a key or a line to the session config.
+- The host `AWS_REGION` and `AWS_DEFAULT_REGION` never give a region. The `[default]` section is never a fallback for another profile. The env holds the region of whatever profile the shell used last. With no region the profile section is empty.
 - No SSO settings, no `~/.aws/sso/cache`, no config of other credential tools. The container never sees the SSO session, so it cannot get credentials for other accounts or permission sets.
 - The files are written at session start and again on every `add aws` and `remove aws`, always in place (never by atomic rename).
 - The dir is mounted read-only as `~/.aws` in every session. With no profile, both files are empty. This lets a later `add aws` reach the container. An empty read-only dir gives the agent nothing.
