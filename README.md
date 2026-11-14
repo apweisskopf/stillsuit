@@ -14,7 +14,7 @@ Runs Claude Code in a container. The agent works with GitHub, GitLab, AWS and SS
 - The GitHub token, SSH keys, SSO session and `gh` and `glab` logins stay on the host.
 - Anything the container holds can be copied: AWS role credentials, the GitLab session token and the Claude token.
 - Network access is open. This includes services on the host loopback and, on cloud VMs, the metadata service. Anything the container can read can leave.
-- The project dir and every `--add-dir` are writable. The agent can plant code that runs on the host later, for example in `.git/config`, `.git/hooks`, `.claude/settings.json`, `.mcp.json` or a `Makefile`. Review the diff before you run git, claude or make on the host.
+- The project dir and every `--add-dir PATH:rw` are writable. The agent can plant code that runs on the host later, for example in `.git/config`, `.git/hooks`, `.claude/settings.json`, `.mcp.json` or a `Makefile`. Review the diff before you run git, claude or make on the host.
 - An allowed SSH login can change things on the remote host for good.
 - Claude Code runs in auto mode. That is a second layer, not a security control.
 
@@ -52,7 +52,7 @@ On macOS, start `podman machine` first. The machine must share your home dir, wh
 ## Start a session
 
 ```
-stillsuit [--add-dir PATH]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [claude args...]
+stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [claude args...]
 ```
 
 Examples:
@@ -61,7 +61,8 @@ Examples:
 stillsuit                              # like claude, in the current dir
 stillsuit -p "explain this repo"       # arguments go to claude
 stillsuit --resume
-stillsuit --add-dir ../shared-lib      # repeatable, mounted read-write
+stillsuit --add-dir ../shared-lib      # repeatable, mounted read-only
+stillsuit --add-dir ../other:rw        # mounted read-write
 stillsuit --aws-profile dev-readonly   # repeatable
 stillsuit --ssh-host git@example.com   # repeatable, uses your ssh-agent
 stillsuit --rebuild-image              # rebuild the image, for a newer Claude Code
@@ -101,7 +102,7 @@ stillsuit add github --last myorg/app read
 stillsuit add gitlab team/app write
 stillsuit add aws dev                  # adds a profile, or refreshes one the session has
 stillsuit add ssh deploy@build.example.com
-stillsuit add dir ../shared-lib        # mounted read-write, without a restart
+stillsuit add dir ../shared-lib        # mounted read-only, without a restart, :rw for read-write
 stillsuit remove aws dev
 stillsuit remove dir ../shared-lib
 stillsuit exec                         # a shell in the container, in the project dir

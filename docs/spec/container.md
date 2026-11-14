@@ -376,8 +376,8 @@ The host mise dir and the symlink target dirs of the host file and the host lock
 
 | Host | Container | Mode |
 | --- | --- | --- |
-| project dir, symlinks resolved. Not mounted when an added dir contains it | same path | rw |
-| each added dir, symlinks resolved, see [cli.md](cli.md#added-dirs) | same path | rw |
+| project dir, symlinks resolved. Not mounted when a `rw` added dir contains it | same path | rw |
+| each added dir with a mount of its own, symlinks resolved, see [cli.md](cli.md#added-dirs) | same path | its mode, `ro` by default |
 | session `aws/`, empty files with no AWS profile | `~/.aws` | ro |
 | session `gitlab/` (only with a `gitlab` section, empty with no GitLab token), see [gitlab.md](gitlab.md#in-the-container) | `/etc/stillsuit/gitlab` | ro |
 | session `ssh/`, also with no SSH host, see [ssh.md](ssh.md#in-the-container) | `/etc/stillsuit/ssh` | ro |
@@ -398,13 +398,40 @@ Rules:
 - Nothing else is mounted, also not as a hook or status line file. Not `.credentials.json`, `history.jsonl`, `todos/`, `shell-snapshots/`, other projects, `~/.config/stillsuit`, `~/.config/gh`, `~/.config/glab-cli`, the host mise dir, the host `~/.ssh` or anything at `~/.ssh`.
 - Parent mounts come before the mounts nested in them. Hook and status line files come after all other mounts.
 - The `/opt/mise` and `/etc/stillsuit/mise` mounts are not under `HOME`, so they have no ordering rule with the other mounts.
-- The project dir and the added dirs come right after the `HOME` volume. The project dir comes first, then the added dirs in the order given.
-- An added dir that contains the project dir replaces the project mount. Both would be read-write at the same path, so the project dir has no mount of its own. podman binds the added dir recursively, so the project dir is visible through it. claude still starts in the project dir.
+- The project dir and the added dirs come right after the `HOME` volume. They are sorted by depth, parents before children. The sort is stable: at the same depth the project dir comes first, then the added dirs in the order given. So the project dir comes after an added dir that contains it.
+- A `rw` added dir that contains the project dir replaces the project mount. Both would be read-write at the same path, so the project dir has no mount of its own. podman binds the added dir recursively, so the project dir is visible through it. claude still starts in the project dir.
+- A `ro` added dir that contains the project dir does not replace it. The project dir gets its own `rw` mount on top. The same holds for any added dir inside another one with another mode, see [cli.md](cli.md#added-dirs).
+- A `ro` added dir gets a plain podman `ro` bind. podman binds recursively, but the read-only flag does not reach mounts below the dir. These would stay writable, so stillsuit refuses such a dir, see [Host mounts below a ro dir](#host-mounts-below-a-ro-dir).
+- The agent cannot remount a `ro` dir writable. The container runs with `--cap-drop=ALL` and `--security-opt=no-new-privileges`. In a user namespace that the agent creates, the kernel locks the read-only flag of the mounts it inherits.
+- This needs tests on macOS with podman machine and on Linux.
 - An added dir under `HOME` sits on top of the `HOME` volume like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
 - Symlinks of the top-level entries are resolved on the host. A symlink inside `skills/` and similar dirs that points outside `~/.claude` is dead in the container.
 - Mount targets inside the session `claude/` dir are created on the host by stillsuit, as the developer. If podman created them, they would belong to the subuid of container root and the session dir could not be deleted on Linux.
 - The `~/.claude/projects/<this project>/memory/` dir is created on the host if missing, so podman does not create the mount point.
 - Nested mounts on NFS have extra rules, see [NFS](#nfs).
+
+### Host mounts below a ro dir
+
+A `ro` dir with a mount strictly below it is refused at start. podman has no recursive read-only bind, so the mount below would stay writable in the container.
+
+- On Linux the mounts are the host mounts. stillsuit reads `/proc/self/mountinfo` of the stillsuit process.
+- On macOS the mounts are the shares of the podman machine. Each share is a mount in the machine, so a share below a `ro` dir would stay writable. Host mounts below a dir do not reach the machine as mounts of their own, so they need no check.
+- A mount point strictly below the resolved dir counts. A mount exactly at the dir does not count, it is the dir itself.
+- At start the check runs in the preflight, see [session.md](session.md#start) step 4. It fails with exit code 1. The message names the dir and the first mount below it. It says that a `ro` dir cannot have a host mount, or on macOS a share of the podman machine, below it. It says to use `:rw` or a dir with no mount below it.
+- `add dir` has no such check. The dir mount helper sets the whole clone read-only, recursively, so a mount below the dir is read-only too, see [Dirs in a running session](#dirs-in-a-running-session).
+- A `rw` dir and the project dir are not checked.
+
+The share list on macOS:
+
+- At start the preflight reads the shares the same way as the record step, from the config file of the machine of the active podman connection, see [control.md](control.md#add-dir). It reads them only when there is a `ro` added dir. A failed read ends the start with exit code 1. The message is the error of the read and names the config file.
+- A mount that appears below the dir after the start check is an accepted risk, see [overview.md](overview.md#accepted-risks).
+
+Rejected ideas:
+
+| Idea | Why not |
+| --- | --- |
+| Mount `ro` dirs at start with the dir mount helper, which sets the clone read-only recursively | It reworks the start for a rare case. |
+| A non-recursive bind that hides the mounts below the dir | The dir would look different than on the host, without a message. |
 
 ### NFS
 
@@ -430,7 +457,7 @@ Rules:
 - On Linux, at start, stillsuit checks the dirs it did not create, see [session.md](session.md#start) step 16. For each nested mount whose outer mount source is on NFS, every dir from the root of the outer mount down to the parent of the target must allow `go+x`. stillsuit finds NFS with `statfs`. Dirs on a local file system are never checked. On macOS podman machine reaches the home dir through the VM share, not as a subuid, so there is no check.
 - If a dir fails the check, stillsuit exits with code 1 before the container starts. The message says the dirs are on NFS and need `go+x`, and names each one. It prints the command to fix it: `chmod go+x` followed by all failing dirs as absolute paths, quoted for the shell where needed.
 
-With the mounts above, the only dir of the developer that the check can fail on is an existing `~/.claude/projects/<this project>/`. At start the project dir and the added dirs never nest, because a dir inside another one gets no mount of its own, see [cli.md](cli.md#added-dirs). A dir added during the session needs no check. The dir mount helper creates and opens its mount targets as the developer, not as a subuid, so no `go+x` check applies, see [Dirs in a running session](#dirs-in-a-running-session).
+With the mounts above, the check can fail on an existing `~/.claude/projects/<this project>/`, and on the dirs on the way from an added dir down to a dir nested in it. At start the project dir and the added dirs nest only when their modes differ, for example a `rw` project dir inside a `ro` added dir. A dir inside another one with the same mode gets no mount of its own, see [cli.md](cli.md#added-dirs). A dir added during the session needs no check. The dir mount helper creates and opens its mount targets as the developer, not as a subuid, so no `go+x` check applies, see [Dirs in a running session](#dirs-in-a-running-session).
 
 ### Dirs in a running session
 
@@ -453,6 +480,16 @@ How a dir is attached:
 3. It reads the mount id of the clone. The clone keeps this id when it is attached. It reads the id before the attach, so a failed read leaves nothing attached.
 4. It walks the path in the container without following symlinks and creates missing dirs on the way. The walk ends with an fd of the target dir.
 5. It attaches the clone onto that fd with `move_mount`. The path is not resolved again. It reports the mount id to the session.
+
+A `ro` dir that contains the project dir gets a clone of the project mount on top, so the project dir stays `rw`:
+
+1. Before it attaches the new dir, the helper clones the current mount of the project dir in the container, as a detached recursive mount. It finds that mount by the mount id the session keeps for the project dir, with the walk and the checks of a remove. The clone keeps the mounts inside the project dir and their modes.
+2. It attaches the new dir as above.
+3. It attaches the project clone on top, at the project path, the same way. It reports both mount ids.
+
+- While the new dir is there, the session keeps the mount id of the project clone as the mount id of the project dir. A later add of another such dir clones that clone.
+- The project clone goes along with the new dir. A detach of the new dir takes the clone along, and the project mount below shows again. The session then uses its mount id again. The same holds for the undo of a failed add.
+- The add needs a mount of the project dir with a mount id the session knows. There is none when a `rw` added dir contains the project dir, or when the record at start read no id for it. The add then fails with exit code 1, see [control.md](control.md#add-dir).
 
 How a dir is removed:
 
@@ -488,7 +525,7 @@ After the container starts, the session runs the helper once, on rootless podman
 
 - The session records the pid of the container init and the id of its mount namespace.
 - Every later run gets both. After it entered the namespace, the helper compares its own mount namespace with the recorded id. On a mismatch it stops before any change and the add or remove fails with exit code 1. So a pid that the kernel gave to another process cannot point the helper at another namespace.
-- In the same run the helper reads the mount id of each dir that got a mount of its own at start: the project dir when no added dir contains it, and each dir from `--add-dir` with a mount of its own. It uses the same walk, without creating anything. The fd at the end of the walk must be the root of a mount (`STATX_ATTR_MOUNT_ROOT`). Otherwise the agent could point the record at another mount, and no id is recorded for that dir.
+- In the same run the helper reads the mount id of each dir that got a mount of its own at start: the project dir when no `rw` added dir contains it, and each dir from `--add-dir` with a mount of its own. It uses the same walk, without creating anything. The fd at the end of the walk must be the root of a mount (`STATX_ATTR_MOUNT_ROOT`). Otherwise the agent could point the record at another mount, and no id is recorded for that dir.
 - A failure does not end the start. The session writes it to the session log. It prints nothing, because claude already has the terminal.
 - While the record still runs, `add dir` and `remove dir` fail with exit code 1 and say that the session is starting.
 - After a failed record there is no namespace id, and every `add dir` and `remove dir` of the session fails with exit code 1. The message says to start a new session to change dirs. Four cases give another message:
@@ -509,12 +546,13 @@ After the container starts, the session runs the helper once, on rootless podman
 - The container keeps `--cap-drop=ALL` and `--security-opt=no-new-privileges`. The helper is not a process of the container. Only the session starts it, never a process in the container.
 - The path in the container is the resolved host path, as at start. Missing dirs on the way are created in the container, with mode 0755.
 - The path in the container is walked without following symlinks, also not `/proc` magic links. A symlink on the way fails the add with exit code 1. The agent controls the file system of the container and could otherwise point the mount, or a detach, at another place.
-- The mount is recursive and read-write, like the `-v` mount of an added dir at start. Files written in the container belong to the developer on the host.
+- The mount is recursive, with the mode of the dir, like the `-v` mount of an added dir at start. For a `ro` dir the helper makes the clone read-only, recursively, before it attaches it. So no process sees the dir writable, not even for a moment. Files written in a `rw` dir belong to the developer on the host.
 - Processes that already run see the new dir at once, also claude.
 - The session keeps the mount id of every dir mount it made or recorded at start. A detach finds the mount by that id and checks the id on the fd of the walk. It never detaches a mount by path alone. The ids are the unique mount ids of the kernel, which it never gives out twice until a reboot.
 - A mount point is never deleted, also not an empty one that stillsuit created. In the container it can be a real host dir under another mount. Empty mount points stay behind. This is harmless.
 - A mount on top of an existing path in the container hides what was there, for example files the agent wrote at that path in the `HOME` volume. The detach brings them back.
-- An added dir lies on top of the mounts below its path, also the project dir. The inner mounts stay and come back intact when the outer one is detached.
+- An added dir lies on top of the mounts below its path, also the project dir. The inner mounts stay and come back intact when the outer one is detached. This only happens when all added dirs below have the same mode as the new one, see [control.md](control.md#add-dir). Over the project dir with another mode, the project clone above lies on top of the new dir.
+- An added dir inside a dir with another mode is attached on top of the outer mount. A detach of the outer mount would take it along, so the outer dir cannot be removed while it is there, see [control.md](control.md#remove-dir).
 - All mounts end with the container. The stop step needs no extra work.
 
 The calls need Linux 6.8 or later, on macOS in the podman machine. Linux 6.8 brought the unique mount ids. Without the calls the add or remove fails with exit code 1 and names the missing call. It does not say to start a new session. There is no fallback.
@@ -715,4 +753,4 @@ Rules:
 - Accepted risk: the container can reach every service on the host loopback, not only the stillsuit proxy. This is the same as on macOS. The proxy tunnel still refuses loopback targets.
 - Pasta is required. Podman fails with its own error if it is missing.
 - The first container start after an image rebuild is slow. Podman chowns the image for `keep-id` (`storage-chown-by-maps`). Later starts are fast. The delay is not measured yet.
-- Files created in the project dir and in added dirs belong to the developer, and `HOME` is writable. The container integration tests check both on Ubuntu.
+- Files created in the project dir and in `rw` added dirs belong to the developer, and `HOME` is writable. The container integration tests check both on Ubuntu.
