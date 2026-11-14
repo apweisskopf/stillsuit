@@ -4,30 +4,88 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+
+	"stillsuit/internal/session"
 )
+
+// The modes of an added dir.
+const (
+	// DirRO is the default mode of an added dir.
+	DirRO = "ro"
+	// DirRW is the mode of the project dir and of PATH:rw.
+	DirRW = "rw"
+)
+
+// ParseDirMode splits the value of --add-dir, or the dir of the add dir
+// command, into path and mode. The mode is the text after the last ':'.
+// Only "ro" and "rw" count. Without a ':' the mode is DirRO. The path is
+// not checked. A ':' left in it is refused later with the other refused
+// dirs. The errors are bad arguments (exit code 2). It is pure.
+func ParseDirMode(value string) (path, mode string, err error) {
+	path, mode = value, DirRO
+	if i := strings.LastIndex(value, ":"); i >= 0 {
+		path, mode = value[:i], value[i+1:]
+		if mode != DirRO && mode != DirRW {
+			return "", "", fmt.Errorf("%s: bad mode %q, the modes are ro and rw", value, mode)
+		}
+	}
+	if path == "" {
+		return "", "", fmt.Errorf("%s: the path is empty", value)
+	}
+	return path, mode, nil
+}
+
+// parseAddDirs parses the --add-dir values with ParseDirMode. The dirs
+// have Value, Given and Mode set, and no Path yet.
+func parseAddDirs(values []string) ([]AddedDir, error) {
+	var out []AddedDir
+	for _, v := range values {
+		p, m, err := ParseDirMode(v)
+		if err != nil {
+			return nil, fmt.Errorf("--add-dir %w", err)
+		}
+		out = append(out, AddedDir{Value: v, Given: p, Mode: m})
+	}
+	return out, nil
+}
+
+// addDirPaths returns the paths of parsed dirs as given, without the mode.
+func addDirPaths(dirs []AddedDir) []string {
+	var out []string
+	for _, d := range dirs {
+		out = append(out, d.Given)
+	}
+	return out
+}
 
 // AddedDir is one dir from --add-dir after resolution and the overlap rules.
 type AddedDir struct {
-	// Given is the path as the developer wrote it. Messages use it.
+	// Value is the whole value as the developer wrote it, with the mode.
+	Value string
+	// Given is the path part of Value. Messages use it.
 	Given string
+	// Mode is DirRO or DirRW.
+	Mode string
 	// Path is the absolute path with symlinks resolved. It is the mount
 	// source and target, and the value of claude's --add-dir.
 	Path string
 	// Mount says whether the dir gets its own mount. It is false when the
-	// dir is the project dir or is visible through the project mount or
-	// the mount of another added dir.
+	// dir is the project dir or has the mode of the nearest dir around it
+	// and is visible through that mount.
 	Mount bool
 	// ClaudeArg says whether claude gets --add-dir=Path for it. It is false
 	// only for the project dir itself.
 	ClaudeArg bool
 }
 
-// resolveAddDirs resolves the --add-dir values, checks each one against the
-// refused dirs and applies the overlap rules. A relative path is relative to
-// project, the current dir. mise are the mise global dirs, see
-// miseglobal.Files.Refused. All errors are bad arguments (exit code 2).
-func resolveAddDirs(given []string, project, home, configDir string, mise []string) ([]AddedDir, error) {
+// resolveAddDirs resolves the parsed --add-dir values, see parseAddDirs,
+// checks each one against the refused dirs and applies the overlap rules. A
+// relative path is relative to project, the current dir. mise are the mise
+// global dirs, see miseglobal.Files.Refused. All errors are bad arguments
+// (exit code 2).
+func resolveAddDirs(given []AddedDir, project, home, configDir string, mise []string) ([]AddedDir, error) {
 	if len(given) == 0 {
 		return nil, nil
 	}
@@ -39,16 +97,17 @@ func resolveAddDirs(given []string, project, home, configDir string, mise []stri
 	}
 	dirs := make([]AddedDir, 0, len(given))
 	for _, g := range given {
-		p, err := resolveAddDir(g, proj, home)
+		p, err := resolveAddDir(g.Given, proj, home)
 		if err != nil {
 			return nil, err
 		}
 		if reason := refusedReason(p, home, configDir, mise); reason != "" {
-			return nil, fmt.Errorf("refusing --add-dir %s (resolved %s), %s", g, p, reason)
+			return nil, fmt.Errorf("refusing --add-dir %s (resolved %s), %s", g.Given, p, reason)
 		}
-		dirs = append(dirs, AddedDir{Given: g, Path: p})
+		g.Path = p
+		dirs = append(dirs, g)
 	}
-	return planAddedDirs(proj, dirs), nil
+	return planAddedDirs(proj, dirs)
 }
 
 // resolveAddDir expands ~, makes the path absolute against cwd, resolves
@@ -145,46 +204,109 @@ func ResolveRemoveDirArg(given, cwd, home string) (string, error) {
 
 // planAddedDirs applies the overlap rules to resolved dirs. project and
 // every Path must be resolved. Paths are compared with relate, so it reads
-// the filesystem only for paths that differ as strings. The result keeps
-// the given order and holds each dir once, the first time it was given:
-//   - equal to the project dir: no mount, no claude arg
-//   - inside the project dir or inside another added dir: no mount, claude arg
-//   - anything else, also a dir that contains the project dir: mount and
-//     claude arg. The project dir then has no mount, see container.Mounts
-func planAddedDirs(project string, dirs []AddedDir) []AddedDir {
+// the filesystem only for paths that differ as strings. The project dir
+// counts as a rw dir. A dir gets its own mount when its mode differs from
+// the mode of the nearest dir that contains it, or when no dir contains it.
+// The result keeps the given order and holds each dir once, the first time
+// it was given:
+//   - equal to the project dir, in any mode: no mount, no claude arg
+//   - given twice with the same mode: once
+//   - given twice with different modes: an error
+//   - anything else: claude arg, and a mount unless the mode is the one of
+//     the nearest dir around it
+func planAddedDirs(project string, dirs []AddedDir) ([]AddedDir, error) {
 	var out []AddedDir
-	for i, d := range dirs {
-		if seenBefore(d.Path, dirs[:i]) {
-			continue
-		}
+	for _, d := range dirs {
 		d.Mount, d.ClaudeArg = false, false
-		same, inProject := relate(d.Path, project)
-		if same {
-			out = append(out, d)
+		if same, _ := relate(d.Path, project); same {
+			// Any number of these count once, whatever their modes.
+			if !hasProjectDir(out) {
+				out = append(out, d)
+			}
 			continue
 		}
-		d.ClaudeArg = true
-		d.Mount = !inProject
-		for _, o := range dirs {
-			if _, inside := relate(d.Path, o.Path); inside {
-				d.Mount = false
+		dup := false
+		for _, e := range out {
+			if same, _ := relate(d.Path, e.Path); same && e.ClaudeArg {
+				if e.Mode != d.Mode {
+					return nil, fmt.Errorf("--add-dir %s and --add-dir %s are the same dir with different modes", e.Value, d.Value)
+				}
+				dup = true
 				break
 			}
 		}
-		out = append(out, d)
-	}
-	return out
-}
-
-// addDirMounts returns the paths of the added dirs that get their own mount,
-// in the given order. It is pure.
-func addDirMounts(dirs []AddedDir) []string {
-	var out []string
-	for _, d := range dirs {
-		if d.Mount {
-			out = append(out, d.Path)
+		if !dup {
+			d.ClaudeArg = true
+			out = append(out, d)
 		}
 	}
+	for i := range out {
+		if !out[i].ClaudeArg {
+			continue
+		}
+		mode, found := nearestMode(out[i].Path, project, out)
+		out[i].Mount = !found || mode != out[i].Mode
+	}
+	return out, nil
+}
+
+// hasProjectDir reports whether dirs holds the entry for the project dir.
+func hasProjectDir(dirs []AddedDir) bool {
+	for _, d := range dirs {
+		if !d.ClaudeArg {
+			return true
+		}
+	}
+	return false
+}
+
+// nearestMode returns the mode of the nearest dir that strictly contains p,
+// the project dir (rw) or one of dirs. found is false if none does. An
+// empty project is left out.
+func nearestMode(p, project string, dirs []AddedDir) (mode string, found bool) {
+	best := ""
+	if project != "" {
+		if _, inside := relate(p, project); inside {
+			mode, found, best = DirRW, true, project
+		}
+	}
+	for _, o := range dirs {
+		if !o.ClaudeArg {
+			continue
+		}
+		if _, inside := relate(p, o.Path); inside && (!found || len(o.Path) > len(best)) {
+			mode, found, best = o.Mode, true, o.Path
+		}
+	}
+	return mode, found
+}
+
+// projectNeedsMount reports whether the project dir gets its own mount. It
+// does not if the nearest dir that contains it is a rw added dir. With no
+// dir around it, or a ro one, it does.
+func projectNeedsMount(project string, dirs []AddedDir) bool {
+	mode, found := nearestMode(project, "", dirs)
+	return !found || mode != DirRW
+}
+
+// dirMounts returns the mounts of the project dir and the added dirs that
+// get their own mount, each at its host path and ro for a ro dir. The
+// order is stable by depth, parents before children. At the same depth the
+// project dir comes first, then the added dirs in the given order. It is
+// pure.
+func dirMounts(project string, dirs []AddedDir) []session.Mount {
+	var out []session.Mount
+	if projectNeedsMount(project, dirs) {
+		out = append(out, session.Mount{Host: project, Container: project})
+	}
+	for _, d := range dirs {
+		if d.Mount {
+			out = append(out, session.Mount{Host: d.Path, Container: d.Path, ReadOnly: d.Mode == DirRO})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return strings.Count(out[i].Container, "/") < strings.Count(out[j].Container, "/")
+	})
 	return out
 }
 
@@ -199,14 +321,4 @@ func addDirClaudeArgs(dirs []AddedDir) []string {
 		}
 	}
 	return out
-}
-
-// seenBefore reports whether p is the same dir as one in earlier.
-func seenBefore(p string, earlier []AddedDir) bool {
-	for _, e := range earlier {
-		if same, _ := relate(p, e.Path); same {
-			return true
-		}
-	}
-	return false
 }

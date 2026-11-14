@@ -197,12 +197,7 @@ func newDirKind(cfg dirKindConfig) *dirKind {
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}
-	projectMount := true
-	for _, d := range cfg.Added {
-		if d.Mount && isInside(cfg.Project, d.Path) {
-			projectMount = false
-		}
-	}
+	projectMount := projectNeedsMount(cfg.Project, cfg.Added)
 	k := &dirKind{cfg: cfg, recordDone: make(chan struct{})}
 	k.entries = append(k.entries, dirEntry{path: cfg.Project, role: DirProject, start: true, line: true, mount: projectMount})
 	for _, d := range cfg.Added {

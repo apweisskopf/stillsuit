@@ -52,11 +52,12 @@ func TestClaudeStartsWithoutPrompts(t *testing.T) {
 	defer cancel()
 	// script gives claude a terminal. timeout ends the TUI.
 	code, runErr := container.Run(ctx, container.Spec{
-		Image:   tag,
-		Workdir: h.s.ProjectPath,
-		HomeDir: h.home,
-		Name:    name,
-		Command: []string{"timeout", "-s", "INT", "25", "script", "-q", "-e", "-c", "claude", "/dev/null"},
+		Image:     tag,
+		Workdir:   h.s.ProjectPath,
+		DirMounts: []session.Mount{{Host: h.s.ProjectPath, Container: h.s.ProjectPath}},
+		HomeDir:   h.home,
+		Name:      name,
+		Command:   []string{"timeout", "-s", "INT", "25", "script", "-q", "-e", "-c", "claude", "/dev/null"},
 		Contribution: session.Contribution{
 			Mounts: h.c.Mounts,
 			Env:    env,

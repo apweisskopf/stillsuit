@@ -83,6 +83,9 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 	if !filepath.IsAbs(spec.HomeDir) {
 		return Built{}, fmt.Errorf("container: home dir %q is not absolute", spec.HomeDir)
 	}
+	if !workdirMounted(spec) {
+		return Built{}, fmt.Errorf("container: workdir %q is not covered by a dir mount", spec.Workdir)
+	}
 	if spec.Name == "" {
 		return Built{}, errors.New("container: name is empty")
 	}
@@ -172,36 +175,22 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 	return Built{Args: args, Env: env}, nil
 }
 
-// Mounts returns the bind mounts of spec in the order BuildArgs passes
-// them: the project dir and the added dirs, then the mounts of the
-// contribution. The HOME volume is not in it. It is pure.
-func Mounts(spec Spec) []session.Mount {
-	return append(dirMounts(spec.Workdir, spec.AddDirs), spec.Contribution.Mounts...)
-}
-
-// dirMounts returns the read-write mounts of the project dir and the added
-// dirs, each at its host path. The project dir comes first, then the added
-// dirs in the given order. An added dir that contains the project dir
-// replaces the project mount. The project dir is visible through it.
-func dirMounts(workdir string, added []string) []session.Mount {
-	var out []session.Mount
-	project := true
-	for _, d := range added {
-		if contains(d, workdir) {
-			project = false
+// workdirMounted reports whether a dir mount holds the workdir, at its path
+// or above it. BuildArgs adds no project mount of its own.
+func workdirMounted(spec Spec) bool {
+	for _, m := range spec.DirMounts {
+		if spec.Workdir == m.Container || strings.HasPrefix(spec.Workdir, strings.TrimSuffix(m.Container, "/")+"/") {
+			return true
 		}
-		out = append(out, session.Mount{Host: d, Container: d})
 	}
-	if project {
-		out = append([]session.Mount{{Host: workdir, Container: workdir}}, out...)
-	}
-	return out
+	return false
 }
 
-// contains reports whether p is strictly inside dir.
-func contains(dir, p string) bool {
-	rel, err := filepath.Rel(dir, p)
-	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+// Mounts returns the bind mounts of spec in the order BuildArgs passes
+// them: the dir mounts, then the mounts of the contribution. The HOME
+// volume is not in it. It is pure.
+func Mounts(spec Spec) []session.Mount {
+	return append(append([]session.Mount{}, spec.DirMounts...), spec.Contribution.Mounts...)
 }
 
 func mountArg(m session.Mount) (string, error) {

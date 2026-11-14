@@ -85,9 +85,10 @@ func TestSessionIntegration(t *testing.T) {
 	t.Run("read", func(t *testing.T) {
 		fake := fakegithub.New(t)
 		rc := rules.Config{HasSection: true, Rules: []rules.Rule{{Match: fakegithub.Repo, Permission: rules.PermRead}}}
-		// An added dir next to the project, mounted read-write at its path.
+		// An added dir next to the project, mounted read-write at its path with
+		// the :rw suffix.
 		added := h.tempDir(t, "added-")
-		h.addDirs = []string{added}
+		h.addDirs = []string{added + ":rw"}
 		defer func() { h.addDirs = nil }()
 		script := `
 echo "== lsremote"
@@ -172,7 +173,7 @@ touch "` + added + `/created-in-container" && echo added_write_ok
 		if err := os.WriteFile(filepath.Join(parent, "parent-file"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		h.addDirs, h.projParent, h.markProject = []string{parent}, parent, "created-by-test"
+		h.addDirs, h.projParent, h.markProject = []string{parent + ":rw"}, parent, "created-by-test"
 		defer func() { h.addDirs, h.projParent, h.markProject = nil, "", "" }()
 		script := `
 [ -e "$PWD/created-by-test" ] && echo project_content_ok
@@ -197,6 +198,53 @@ touch "` + parent + `/created-in-container" && echo parent_write_ok
 		}
 		// The shell command replaces claude, so its argv cannot show the
 		// arg. The unit tests check that BuildArgs puts it there.
+		if !slices.Contains(h.claudeArgs, "--add-dir="+parent) {
+			t.Errorf("claude args %v lack --add-dir=%s", h.claudeArgs, parent)
+		}
+	})
+
+	t.Run("added ro parent", func(t *testing.T) {
+		fake := fakegithub.New(t)
+		// A ro added dir that contains the project. The project mount sits
+		// on top of it and stays writable, the outer dir does not.
+		parent := h.tempDir(t, "roparent-")
+		if err := os.WriteFile(filepath.Join(parent, "parent-file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.addDirs, h.projParent, h.markProject = []string{parent + ":ro"}, parent, "created-by-test"
+		defer func() { h.addDirs, h.projParent, h.markProject = nil, "", "" }()
+		script := `
+[ -e "$PWD/created-by-test" ] && echo project_content_ok
+[ -e "` + parent + `/parent-file" ] && echo parent_content_ok
+touch "$PWD/created-in-container" && echo project_write_ok
+touch "` + parent + `/created-in-container" 2>&1 | grep -q 'Read-only file system' && echo parent_write_refused
+command -v unshare >/dev/null && echo unshare_present
+unshare -rm sh -c 'echo userns_ok; mount -o remount,rw,bind "` + parent + `" 2>/dev/null && echo remount_ok; touch "` + parent + `/created-after-remount" 2>&1' | sed 's/^touch: .*Read-only file system.*/remount_write_refused/'
+exit 0
+`
+		out, _, proj := h.run(t, fake, rules.Config{}, script)
+
+		if filepath.Dir(proj) != parent {
+			t.Fatalf("project %s is not in %s", proj, parent)
+		}
+		for _, want := range []string{"project_content_ok", "parent_content_ok", "project_write_ok", "parent_write_refused", "unshare_present", "userns_ok", "remount_write_refused"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q", want)
+			}
+		}
+		for _, bad := range []string{"remount_ok"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("output has %q", bad)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(proj, "created-in-container")); err != nil {
+			t.Errorf("file not created in %s: %v", proj, err)
+		}
+		for _, name := range []string{"created-in-container", "created-after-remount"} {
+			if _, err := os.Stat(filepath.Join(parent, name)); err == nil {
+				t.Errorf("%s appeared in the ro dir %s", name, parent)
+			}
+		}
 		if !slices.Contains(h.claudeArgs, "--add-dir="+parent) {
 			t.Errorf("claude args %v lack --add-dir=%s", h.claudeArgs, parent)
 		}

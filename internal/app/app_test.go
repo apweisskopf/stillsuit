@@ -55,8 +55,10 @@ type recorder struct {
 	cleanups   []image.CleanupOptions
 	// ssh is returned by preflight.
 	ssh sshSetup
-	// writable are the dirs preflight got.
-	writable []string
+	// writable are the dirs preflight got. preflightDirs are the --add-dir
+	// values it got.
+	writable      []string
+	preflightDirs []string
 	// sshDirHosts and filterConfig are what the SSH steps got.
 	sshDirHosts   []sshagent.HostKeys
 	sshDirRevoked []ssh.PublicKey
@@ -247,6 +249,7 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 		},
 		preflight: func(_ context.Context, o Options, writable []string) (sshSetup, string, error) {
 			r.writable = writable
+			r.preflightDirs = o.AddDirs
 			tok := ""
 			if o.GitLab != nil {
 				tok = fakeHostToken

@@ -171,6 +171,7 @@ func runGitLabSession(t *testing.T, h *sessionHarness, tag, network string, g co
 	built, err := container.BuildArgs(container.Spec{
 		Image:        tag,
 		Workdir:      proj,
+		DirMounts:    []session.Mount{{Host: proj, Container: proj}},
 		HomeDir:      h.home,
 		Name:         name,
 		UID:          os.Getuid(),

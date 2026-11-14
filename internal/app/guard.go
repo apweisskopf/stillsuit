@@ -137,9 +137,9 @@ func (e *refusedDirError) ExitCode() int { return 2 }
 
 // checkStorageDir refuses the project dir or an added dir that overlaps
 // a podman storage dir. project must be resolved. added are the
-// --add-dir values as given, resolved here again against project with the
-// rules of --add-dir. The messages are the ones of checkProjectDir and
-// resolveAddDirs.
+// --add-dir paths as given, without the mode, resolved here again against
+// project with the rules of --add-dir. The messages are the ones of
+// checkProjectDir and resolveAddDirs.
 func checkStorageDir(project string, added []string, home string, storage []string) error {
 	if len(storage) == 0 {
 		return nil

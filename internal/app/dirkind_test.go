@@ -63,9 +63,9 @@ func TestDirKind(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var dirs []AddedDir
 			for _, p := range tc.added {
-				dirs = append(dirs, AddedDir{Given: p, Path: p})
+				dirs = append(dirs, AddedDir{Given: p, Path: p, Mode: DirRW})
 			}
-			k := newDirKind(dirKindConfig{Project: tc.proj, Home: home, Added: planAddedDirs(tc.proj, dirs)})
+			k := newDirKind(dirKindConfig{Project: tc.proj, Home: home, Added: mustPlan(tc.proj, dirs)})
 			got := dirLines(t, k)
 			for i := range got {
 				got[i].Abs = ""

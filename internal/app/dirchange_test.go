@@ -106,14 +106,14 @@ func (e *dirEnv) dir(t *testing.T, rel string) string {
 func (e *dirEnv) kind(added ...string) *dirKind {
 	var dirs []AddedDir
 	for _, p := range added {
-		dirs = append(dirs, AddedDir{Given: p, Path: p})
+		dirs = append(dirs, AddedDir{Given: p, Path: p, Mode: DirRW})
 	}
 	return newDirKind(dirKindConfig{
 		Project:   e.proj,
 		Home:      e.home,
 		ConfigDir: e.cfg,
 		Getenv:    func(k string) string { return e.env[k] },
-		Added:     planAddedDirs(e.proj, dirs),
+		Added:     mustPlan(e.proj, dirs),
 		Container: func(context.Context) (string, error) {
 			if !e.running {
 				return "", errors.New("the container does not run")

@@ -60,7 +60,7 @@ func wantRefused(t *testing.T, dir, home, proj, cfg string, mise []string, reaso
 	if err == nil || !strings.Contains(err.Error(), reason) {
 		t.Errorf("checkProjectDir(%s) = %v, want %q", dir, err, reason)
 	}
-	_, err = resolveAddDirs([]string{dir}, proj, home, cfg, mise)
+	_, err = resolveAddDirs(ad(dir), proj, home, cfg, mise)
 	if err == nil || !strings.Contains(err.Error(), reason) {
 		t.Errorf("resolveAddDirs(%s) = %v, want %q", dir, err, reason)
 	}
@@ -71,7 +71,7 @@ func wantAllowed(t *testing.T, dir, home, proj, cfg string, mise []string) {
 	if err := checkProjectDir(dir, home, cfg, mise); err != nil {
 		t.Errorf("checkProjectDir(%s) = %v, want ok", dir, err)
 	}
-	if _, err := resolveAddDirs([]string{dir}, proj, home, cfg, mise); err != nil {
+	if _, err := resolveAddDirs(ad(dir), proj, home, cfg, mise); err != nil {
 		t.Errorf("resolveAddDirs(%s) = %v, want ok", dir, err)
 	}
 }

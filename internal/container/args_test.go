@@ -16,6 +16,7 @@ func baseSpec() Spec {
 	return Spec{
 		Image:     "stillsuit:abc",
 		Workdir:   "/home/u/proj",
+		DirMounts: []session.Mount{{Host: "/home/u/proj", Container: "/home/u/proj"}},
 		HomeDir:   "/home/u",
 		Name:      "stillsuit-test",
 		SessionID: "sess1",
@@ -100,6 +101,8 @@ func TestBuildArgsErrors(t *testing.T) {
 		"relative mount": func(s *Spec) { s.Contribution.Mounts[0].Host = "rel" },
 		"no image":       func(s *Spec) { s.Image = "" },
 		"relative home":  func(s *Spec) { s.HomeDir = "home" },
+		"no dir mount":   func(s *Spec) { s.DirMounts = nil },
+		"mount below":    func(s *Spec) { s.DirMounts[0].Container = "/home/u/proj/sub" },
 		"no name":        func(s *Spec) { s.Name = "" },
 		"bad env name":   func(s *Spec) { s.Contribution.Env["A=B"] = "x" },
 		"bad git count": func(s *Spec) {
@@ -451,36 +454,11 @@ func TestNoProxyVariants(t *testing.T) {
 	}
 }
 
-func TestDirMounts(t *testing.T) {
-	const proj = "/home/u/w/proj"
-	tests := []struct {
-		name  string
-		added []string
-		want  []string
-	}{
-		{"none", nil, []string{proj}},
-		{"siblings in given order", []string{"/home/u/w/b", "/home/u/w/a"}, []string{proj, "/home/u/w/b", "/home/u/w/a"}},
-		{"parent replaces the project", []string{"/home/u/x", "/home/u/w", "/home/u/y"}, []string{"/home/u/x", "/home/u/w", "/home/u/y"}},
-		{"two parents", []string{"/home/u/w", "/home/u"}, []string{"/home/u/w", "/home/u"}},
-		{"prefix is not a parent", []string{"/home/u/w/pro"}, []string{proj, "/home/u/w/pro"}},
-	}
-	for _, tc := range tests {
-		var got []string
-		for _, m := range dirMounts(proj, tc.added) {
-			if m.Host != m.Container || m.ReadOnly {
-				t.Errorf("%s: mount %+v", tc.name, m)
-			}
-			got = append(got, m.Host)
-		}
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestBuildArgsAddDirs(t *testing.T) {
 	s := baseSpec()
-	s.AddDirs = []string{"/home/u/other", "/home"}
+	// internal/app plans the mounts. /home contains the project dir, so the
+	// project dir has no mount here. A ro dir gets a plain ro bind.
+	s.DirMounts = []session.Mount{{Host: "/home", Container: "/home"}, {Host: "/home/u/other", Container: "/home/u/other", ReadOnly: true}}
 	s.Contribution.ClaudeArgs = []string{"--model", "opus", "--add-dir=/home/u/other", "--add-dir=/home"}
 	b, err := BuildArgs(s, nil, false)
 	if err != nil {
@@ -503,8 +481,7 @@ func TestBuildArgsAddDirs(t *testing.T) {
 	if got := b.Env["MISE_TRUSTED_CONFIG_PATHS"]; got != "/home/u/proj" {
 		t.Errorf("MISE_TRUSTED_CONFIG_PATHS = %q", got)
 	}
-	// /home contains the project dir, so the project dir has no mount.
-	wantVols := []string{"/home/u/other:/home/u/other", "/home:/home", "/tmp/aws:/home/u/.aws:ro"}
+	wantVols := []string{"/home:/home", "/home/u/other:/home/u/other:ro", "/tmp/aws:/home/u/.aws:ro"}
 	if !reflect.DeepEqual(vols, wantVols) {
 		t.Errorf("mounts:\n got %q\nwant %q", vols, wantVols)
 	}
@@ -517,7 +494,7 @@ func TestBuildArgsAddDirs(t *testing.T) {
 
 func TestBuildArgsRefusesTwoMountsAtOnePath(t *testing.T) {
 	s := baseSpec()
-	s.AddDirs = []string{"/home/u/.aws"}
+	s.DirMounts = append(s.DirMounts, session.Mount{Host: "/home/u/.aws", Container: "/home/u/.aws"})
 	if _, err := BuildArgs(s, nil, false); err == nil || !strings.Contains(err.Error(), "two mounts") {
 		t.Errorf("err = %v", err)
 	}

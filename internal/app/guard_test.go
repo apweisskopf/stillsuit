@@ -103,7 +103,7 @@ func TestSystemDirsAddDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	useSystemDirs(t, run)
-	_, err := resolveAddDirs([]string{run}, proj, home, cfg, nil)
+	_, err := resolveAddDirs(ad(run), proj, home, cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "system dir") {
 		t.Errorf("resolveAddDirs(%s) = %v, want a system dir refusal", run, err)
 	}

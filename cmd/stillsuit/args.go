@@ -234,8 +234,9 @@ A bare word as the first argument that is not a command is refused. Put "--"
 in front to send a prompt to claude, for example: stillsuit -- "fix it"
 
 Stillsuit flags:
-  --add-dir PATH      Mount this dir too and give it to claude. Takes one
-                      path. Repeat for more.
+  --add-dir PATH      Mount this dir too and give it to claude. Read-only by
+                      default, PATH:rw mounts it read-write. Takes one path.
+                      Repeat for more.
   --aws-profile NAME  Give the session credentials for this AWS profile.
                       Repeat for more. Replaces aws_profiles from the config.
   --ssh-host USER@HOST

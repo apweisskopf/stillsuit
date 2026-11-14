@@ -43,6 +43,7 @@ import (
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/control"
+	"stillsuit/internal/currentrepo"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/gitlab"
@@ -63,7 +64,8 @@ type Options struct {
 	Home string
 	// ProjectDir is mounted read-write. Symlinks are resolved.
 	ProjectDir string
-	// AddDirs are the --add-dir values as given. Run resolves them, see
+	// AddDirs are the --add-dir values as given, with the mode suffix. Run
+	// splits them once with ParseDirMode and resolves them, see
 	// resolveAddDirs.
 	AddDirs []string
 	// AWSProfiles get credentials in the session.
@@ -408,6 +410,13 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	}
 
 	// Before any side effect.
+	// The mode suffixes are parsed once, here. The guard and the preflight
+	// get plain paths.
+	parsedDirs, err := parseAddDirs(o.AddDirs)
+	if err != nil {
+		return 2, err
+	}
+	o.AddDirs = addDirPaths(parsedDirs)
 	// The session, the workdir, the mounts and claude get the project path
 	// in one spelling, the one on disk.
 	project, err := resolveProject(o.ProjectDir)
@@ -424,9 +433,14 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err := checkProjectDir(o.ProjectDir, home, o.ConfigDir, miseFiles.Refused()); err != nil {
 		return 2, err
 	}
-	added, err := resolveAddDirs(o.AddDirs, o.ProjectDir, home, o.ConfigDir, miseFiles.Refused())
+	added, err := resolveAddDirs(parsedDirs, o.ProjectDir, home, o.ConfigDir, miseFiles.Refused())
 	if err != nil {
 		return 2, err
+	}
+	for _, d := range added {
+		if !d.ClaudeArg {
+			fmt.Fprintf(o.Stderr, "stillsuit: %s is the project dir, always read-write\n", currentrepo.Tilde(d.Path, home))
+		}
 	}
 
 	logFile, path, err := st.openLog(home)
@@ -532,7 +546,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	paths := []string{s.ProjectPath, home}
 	addedPaths := []string{}
 	for _, d := range added {
-		s.Logf("added dir %s mount=%t claude=%t", d.Path, d.Mount, d.ClaudeArg)
+		s.Logf("added dir %s mode=%s mount=%t claude=%t", d.Path, d.Mode, d.Mount, d.ClaudeArg)
 		paths = append(paths, d.Path)
 		addedPaths = append(addedPaths, d.Path)
 	}
@@ -788,7 +802,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if st.isNFS != nil {
 		mounts := container.Mounts(container.Spec{
 			Workdir:      s.ProjectPath,
-			AddDirs:      addDirMounts(added),
+			DirMounts:    dirMounts(s.ProjectPath, added),
 			Contribution: merged,
 		})
 		if err := checkNFS(mounts, st.isNFS); err != nil {
@@ -827,7 +841,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	code, err = st.runContainer(ctx, container.Spec{
 		Image:         built.ID,
 		Workdir:       s.ProjectPath,
-		AddDirs:       addDirMounts(added),
+		DirMounts:     dirMounts(s.ProjectPath, added),
 		HomeDir:       home,
 		Name:          name,
 		SessionID:     filepath.Base(s.Dir),

@@ -24,15 +24,13 @@ type Spec struct {
 	// mise install step runs the same ID, see InstallSpec.
 	Image string
 	// Workdir is the working dir inside the container. It is the resolved
-	// project path. It is mounted read-write at the same path, unless an
-	// added dir contains it.
+	// project path.
 	Workdir string
-	// AddDirs are more host dirs, mounted read-write at the same path. Each
-	// must be absolute with symlinks resolved. They are mounted after
-	// Workdir in the given order. A dir that contains Workdir replaces the
-	// mount of Workdir. internal/app leaves out dirs that are visible
-	// through another mount.
-	AddDirs []string
+	// DirMounts are the mounts of the project dir and the added dirs, in
+	// the order podman gets them, parents before children. internal/app
+	// plans them, with the project mount only where it is needed. A dir
+	// that is visible through another mount has none.
+	DirMounts []session.Mount
 	// HomeDir is the host home path. It becomes HOME in the container.
 	HomeDir string
 	// UID and GID run the container process. Run fills them from the host
