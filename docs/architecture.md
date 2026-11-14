@@ -268,6 +268,8 @@ The dir mount helper crosses into the container:
 - It checks that it entered the mount namespace the session recorded at start. A reused pid cannot point it at another namespace.
 - It walks the path in the container without following symlinks, because the agent controls that file system. It attaches onto the fd from that walk and detaches through it. The path is never resolved twice.
 - It detaches only a mount whose mount id the session recorded, checked on that fd.
+- It makes the clone of a `ro` dir read-only, recursively, before the attach. If that fails, the dir is not attached.
+- Over the project dir it clones the project mount by its recorded mount id, with the checks of a detach, and attaches the clone on top of the new dir.
 - On macOS it runs in the podman machine. The agent has no access to the machine, and no mount of the container reaches the copy of the helper. The session checks the SHA-256 of the copy before each run.
 
 The mise install step is a second container, before the session container:

@@ -59,7 +59,7 @@ func serve(req Request) Result {
 	case OpRecord:
 		err = onThread(func() error { return record(nsfd, want, &res) })
 	case OpAttach:
-		err = onThread(func() error { return attach(nsfd, want, &res) })
+		err = onThread(func() error { return attach(nsfd, want, req.Items, &res) })
 	case OpDetach:
 		err = onThread(func() error { return detach(nsfd, want, req.Items, &res) })
 	}
@@ -327,7 +327,7 @@ func mountRootAt(root int, path string) (uint64, error) {
 	return id, nil
 }
 
-func attach(nsfd int, want uint64, res *Result) error {
+func attach(nsfd int, want uint64, items []Item, res *Result) error {
 	// Clone all dirs first, in podman's namespace.
 	trees := make([]int, 0, len(res.Items))
 	defer func() {
@@ -335,12 +335,17 @@ func attach(nsfd int, want uint64, res *Result) error {
 			unix.Close(fd)
 		}
 	}()
-	for _, it := range res.Items {
+	for _, it := range items {
 		fd, err := unix.OpenTree(unix.AT_FDCWD, it.Path, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_RECURSIVE)
 		if err != nil {
 			return fmt.Errorf("clone %s: %w", it.Path, callErr("open_tree", err))
 		}
 		trees = append(trees, fd)
+		if it.ReadOnly {
+			if err := setReadOnly(fd); err != nil {
+				return fmt.Errorf("make %s read-only: %w", it.Path, err)
+			}
+		}
 	}
 	if err := enter(nsfd, want); err != nil {
 		return err
@@ -353,20 +358,84 @@ func attach(nsfd int, want uint64, res *Result) error {
 	defer unix.Close(root)
 	for i := range res.Items {
 		it := &res.Items[i]
-		id, err := attachOne(root, trees[i], it.Path)
+		var err error
+		if items[i].Project == nil {
+			it.MountID, err = attachOne(root, trees[i], it.Path)
+		} else {
+			it.MountID, it.ProjectMountID, err = attachOver(root, trees[i], it.Path, *items[i].Project)
+		}
 		if err == nil {
-			it.State, it.MountID = StateMounted, id
+			it.State = StateMounted
 			continue
 		}
 		var m *missingCallError
-		if errors.As(err, &m) && i == 0 {
+		if errors.As(err, &m) && i == 0 && it.MountID == 0 {
 			return err
 		}
 		it.State, it.Err = StateFailed, err.Error()
+		if it.MountID != 0 {
+			// attachOver attached the dir and could not undo it.
+			it.State = StateMounted
+		}
 		undo(trees[:i], res.Items[:i])
 		break
 	}
 	return nil
+}
+
+// setReadOnly makes the detached clone tree read-only, recursively. The
+// call changes the whole tree or nothing. The check of the top mount
+// backs it up, so a failure never leaves a writable clone to attach.
+func setReadOnly(tree int) error {
+	attr := &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY}
+	if err := unix.MountSetattr(tree, "", unix.AT_EMPTY_PATH|unix.AT_RECURSIVE, attr); err != nil {
+		return callErr("mount_setattr", err)
+	}
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(tree, &st); err != nil {
+		return fmt.Errorf("statfs: %w", err)
+	}
+	if st.Flags&unix.ST_RDONLY == 0 {
+		return errors.New("the clone is still writable")
+	}
+	return nil
+}
+
+// attachOver attaches the dir at path with the project clone on top. It
+// clones the current project mount first, found by its id with the
+// checks of a detach, because the dir hides it once attached. Then it
+// attaches the dir and the project clone at the project path. When the
+// project clone fails, it detaches the dir again. It returns the id of
+// the dir only while the dir stays attached.
+func attachOver(root, tree int, path string, proj Project) (uint64, uint64, error) {
+	pfd, _, err := findMount(root, proj.MountID)
+	if errors.Is(err, errMountGone) {
+		return 0, 0, fmt.Errorf("project %s: mount %d is gone", proj.Path, proj.MountID)
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("project %s: %w", proj.Path, err)
+	}
+	clone, err := unix.OpenTree(pfd, "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_RECURSIVE|unix.AT_EMPTY_PATH)
+	unix.Close(pfd)
+	if err != nil {
+		return 0, 0, fmt.Errorf("clone project %s: %w", proj.Path, callErr("open_tree", err))
+	}
+	defer unix.Close(clone)
+	id, err := attachOne(root, tree, path)
+	if err != nil {
+		return 0, 0, err
+	}
+	pid, err := attachOne(root, clone, proj.Path)
+	if err == nil {
+		return id, pid, nil
+	}
+	err = fmt.Errorf("project %s: %w", proj.Path, err)
+	// The clone is not attached. The detach of the dir has nothing on
+	// top to take along.
+	if uerr := detachFd(tree, id); uerr != nil {
+		return id, 0, fmt.Errorf("%w, undo: %v", err, uerr)
+	}
+	return 0, 0, err
 }
 
 // attachOne walks to path, creating missing dirs, and attaches the clone
@@ -399,6 +468,7 @@ func undo(trees []int, items []ItemResult) {
 			continue
 		}
 		items[j].State = StateUndone
+		items[j].ProjectMountID = 0
 	}
 }
 
@@ -450,26 +520,48 @@ func detach(nsfd int, want uint64, reqItems []Item, res *Result) error {
 	return nil
 }
 
-// detachOne finds the mount by its id, walks to its mount point and
-// detaches it through the fd of the walk.
+// detachOne finds the mount by its id and detaches it through the fd of
+// the walk.
 func detachOne(root int, id uint64) (State, error) {
-	path, err := mountPoint(id)
+	fd, path, err := findMount(root, id)
 	if errors.Is(err, errMountGone) {
 		return StateGone, nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if path == "/" {
-		return "", fmt.Errorf("mount %d is the root of the container, nothing changed", id)
-	}
-	fd, err := walk(root, path, false)
-	if err != nil {
-		return "", err
-	}
 	defer unix.Close(fd)
+	// findMount checked the fd. detachFd checks it again right before the
+	// detach.
 	if err := detachFd(fd, id); err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
 	return StateRemoved, nil
+}
+
+// findMount asks the kernel for the mount point of mount id, walks there
+// and returns the fd at the end of the walk. The fd must be the root of
+// that mount. It also returns the mount point. errMountGone means the
+// kernel no longer knows the id.
+func findMount(root int, id uint64) (int, string, error) {
+	path, err := mountPoint(id)
+	if err != nil {
+		return -1, "", err
+	}
+	if path == "/" {
+		return -1, "", fmt.Errorf("mount %d is the root of the container, nothing changed", id)
+	}
+	fd, err := walk(root, path, false)
+	if err != nil {
+		return -1, "", err
+	}
+	got, isRoot, err := mountOf(fd)
+	if err == nil && (!isRoot || got != id) {
+		err = fmt.Errorf("the dir is not the root of mount %d, nothing changed", id)
+	}
+	if err != nil {
+		unix.Close(fd)
+		return -1, "", fmt.Errorf("%s: %w", path, err)
+	}
+	return fd, path, nil
 }

@@ -13,7 +13,9 @@
 //   - record: reads the mount namespace of the container and the mount id
 //     of each start dir, after the container started
 //   - attach: clones host dirs and attaches them at the same path in the
-//     container, all or nothing
+//     container, all or nothing. A read-only dir is made read-only before
+//     the attach. A dir that contains the project dir gets a clone of the
+//     project mount on top
 //   - detach: detaches mounts by their recorded mount id, in order
 package dirmount
 
@@ -58,6 +60,21 @@ const (
 type Item struct {
 	Path    string `json:"path"`
 	MountID uint64 `json:"mount_id,omitempty"`
+	// ReadOnly is set only for attach. The helper makes the clone
+	// read-only, recursively, before it attaches it.
+	ReadOnly bool `json:"read_only,omitempty"`
+	// Project is set only for attach, when the dir contains the project
+	// dir. The helper clones the current project mount, attaches the dir
+	// and then attaches the project clone on top.
+	Project *Project `json:"project,omitempty"`
+}
+
+// Project is the project dir inside an attached dir. Path is strictly
+// inside the path of the item. MountID is the mount id the session keeps
+// for the project dir.
+type Project struct {
+	Path    string `json:"path"`
+	MountID uint64 `json:"mount_id"`
 }
 
 // Request is one helper run.
@@ -105,7 +122,11 @@ type ItemResult struct {
 	Path    string `json:"path"`
 	State   State  `json:"state"`
 	MountID uint64 `json:"mount_id,omitempty"`
-	Err     string `json:"error,omitempty"`
+	// ProjectMountID is the mount id of the project clone, for an attach
+	// with Project. The session keeps it as the mount id of the project
+	// dir while the dir is attached.
+	ProjectMountID uint64 `json:"project_mount_id,omitempty"`
+	Err            string `json:"error,omitempty"`
 }
 
 // Result is the answer of one helper run.
@@ -163,6 +184,23 @@ func (r Request) Validate() error {
 		}
 		if r.Op != OpDetach && it.MountID != 0 {
 			return fmt.Errorf("mount id for %s in %s", it.Path, r.Op)
+		}
+		if r.Op != OpAttach && (it.ReadOnly || it.Project != nil) {
+			return fmt.Errorf("mode or project for %s in %s", it.Path, r.Op)
+		}
+		if p := it.Project; p != nil {
+			if !it.ReadOnly {
+				return fmt.Errorf("project for %s, which is not read-only", it.Path)
+			}
+			if err := checkPath(p.Path); err != nil {
+				return err
+			}
+			if !strings.HasPrefix(p.Path, it.Path+"/") {
+				return fmt.Errorf("project %s is not inside %s", p.Path, it.Path)
+			}
+			if p.MountID == 0 {
+				return fmt.Errorf("no mount id for project %s", p.Path)
+			}
 		}
 	}
 	return nil
