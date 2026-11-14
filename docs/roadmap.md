@@ -24,6 +24,12 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - An integration test with the home dir on NFS, on Linux.
 - Turn off what looks like gh telemetry. Some runs of `TestSessionIntegration/read` fail with `ghproxy: tunnel cafe.github.com:443` in the proxy log. gh comes unpinned from its apt repo, so a newer release may have added the call. Idea: set the opt-out in `gh-wrapper.sh`, as `glab-wrapper.sh` does with `GLAB_SEND_TELEMETRY=false`.
 - Integration tests on macOS. The integration job runs on Linux only. Not covered: `add dir` through the podman machine, also rootful and outside the machine shares, a project dir outside `$HOME`, a stopped podman machine in the preflight, and `NO_PROXY` kept by the podman machine.
+- A contributor rule on complexity, to discuss and place, for example in `AGENTS.md`. Agents tend to build code for every case instead of steering the feature. Draft:
+  - Complexity is a cost. Weigh it like any other part of a feature.
+  - Steer the feature, not only the code. Narrowing scope, refusing a case or changing the behavior is often better than handling everything.
+  - Judge cost against value. Cost is code, tests, new states and new failure modes. Value is who needs it and what they lose without it.
+  - Not supporting a case is a real design choice, not a shortcut. So is a simpler behavior that serves the common case well.
+  - When a feature starts to grow complex, stop and step back before building. If the call is not clear, prepare it for the maintainer: the options, the cost of each, what users gain or lose, and a recommendation.
 
 ## Planned
 
