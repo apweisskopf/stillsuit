@@ -14,6 +14,15 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - An option to override refused dirs, for example to work on a dotfiles repo that holds the host global mise config, see [spec/cli.md](spec/cli.md#host-global-mise-dirs).
 - Give the implicit parent dirs of a project dir or added dir under `HOME` their own anonymous volumes, owned by the developer with `U=true` and removed with `rm -v` like `HOME`. Today podman creates them as root, so a project under `~/.local` or `~/.cache` fails the start in `mise install`, see [spec/container.md](spec/container.md#home-dir).
 - Keep the mise shims on PATH in a login shell. Debian's `/etc/profile` resets PATH, so `bash -l`, `bash -lc` and `sh -l` in the session drop `/opt/mise/shims`, and tools resolve to the image binaries. No stillsuit entry point starts a login shell, only one run by hand is affected. Idea: an `/etc/profile.d` script that puts the shims back.
+- CLI tests that run the built binary: flags, exit codes and messages. Build it once in `TestMain`, then run it with a temp `HOME` and a fake `podman` on PATH. Today the session tests go through `internal/app`, and the CLI checks were manual.
+- A fake `aws` with one profile in `TestSessionIntegration`. Today a real profile is tested only by the manual `TestRealProfile`.
+- A test-only upstream proxy on the host, so the git and gh script in `TestSessionIntegration` also runs through an upstream proxy.
+- A real image build in `TestSessionIntegration`. In a full run of `internal/app`, `TestGitLabGitIntegration` builds the shared image first, so the session start never builds and the check that the cleanup keeps the `stillsuit:` images has no build to check.
+- The real `ssh -G` in `TestSessionIntegration/ssh`, with a test ssh config in a temp `HOME`, for example a `GlobalKnownHostsFile` with an `@cert-authority` line. Today a hook answers `ssh -G`.
+- A real mise tool download in an integration test. Today `TestMiseInstallStep` and `TestMiseGlobalTools` install from a host listener.
+- Integration tests for signals and the terminal: Ctrl-C during a turn, SIGTERM, SIGHUP, `kill -9` and the sweep at the next start, the `exec` terminal and the `list` menu.
+- An integration test with the home dir on NFS, on Linux.
+- Integration tests on macOS. The integration job runs on Linux only. Not covered: `add dir` through the podman machine, also rootful and outside the machine shares, a project dir outside `$HOME`, a stopped podman machine in the preflight, and `NO_PROXY` kept by the podman machine.
 
 ## Planned
 

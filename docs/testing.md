@@ -1,6 +1,6 @@
 # Testing
 
-Tests check the behavior in [spec/](spec/overview.md). This file lists the build and test commands, the test levels and the manual checklist.
+Tests check the behavior in [spec/](spec/overview.md). This file lists the build and test commands, the test levels and the real service checks.
 
 ## Build and test
 
@@ -26,7 +26,7 @@ Rules:
 
 - Automated tests use a fake GitHub on the host. Real GitHub checks are manual only. They never run in CI or in `go test`.
 - Tests that need podman, network or real credentials use the build tag `integration`.
-- Do not fake a check that needs a person or special hardware (a browser approval, real AWS profiles, a Linux host). List it in the checklist below.
+- Do not fake a check that needs a person or special hardware (a browser approval, real AWS profiles, a Linux host). List it in [Real service checks](#real-service-checks).
 
 ## Levels
 
@@ -36,7 +36,8 @@ Rules:
 | Integration | `mise run test-integration` | podman, network for the image build |
 | e2e-check | `mise run e2e-check` | a running session in this dir |
 | real-github-check | `STILLSUIT_REAL_GITHUB=1 mise run real-github-check` | no running session in this dir, a GitHub login, a Claude token file, a person to run it |
-| Linux VM | the unit and integration commands on a Linux host | rootless podman with pasta |
+
+Known gaps in the automated tests are follow-ups in [roadmap.md](roadmap.md).
 
 ### Unit
 
@@ -95,7 +96,6 @@ All packages share one test image, see `image.TestImage`:
 - Test builds pass a fixed refresh value, so the refresh layer comes from the layer cache like the others. gh, Claude Code, mise and glab keep the versions of the first build. For new versions, run `mise run test-clean` before the run. The next run then builds the images from scratch, the refresh layer too. The task leaves the `stillsuit` images of a real run and all other images alone. It also runs `go clean -testcache`, which clears the Go test cache of the user for all projects.
 - Do not run the first run after `mise run test-clean` from two worktrees at the same time. Both create the test CAs at once and can fail, and both can build the same tag, which leaves a `<none>` image behind.
 - With a warm layer cache nothing is built.
-- Known gap: in a full run of `internal/app`, `TestGitLabGitIntegration` runs first and builds the shared image. So the session start in `TestSessionIntegration` always finds the image, and its real image step never builds. The check that the session start with the cleanup off keeps the `stillsuit:` images then has no build to check.
 
 No test sends a request or a token to the real GitHub. The GitHub side is a fake (`internal/ghproxy/fakegithub`): a TLS server on the host that serves a local bare repo through `git http-backend` (upload-pack and, for write tests, receive-pack), `GET /user` and `POST /graphql`, and records every request. For write tests it also serves the release routes (create, update, generate-notes), `uploads.github.com` asset upload, and the node lookup and the allowed mutations on `POST /graphql`. At the end of a test it checks that:
 
@@ -113,7 +113,7 @@ In a session the `gh` wrapper sets `HTTPS_PROXY` to the session proxy, which hol
 | `internal/image` `TestEnsureAndTrust` | about 5 s with the shared image | the shared image, a second `Ensure` reuses it without build output, another CA gives another tag, curl trusts a leaf, git has no certificate error, `gh`, `aws`, `claude` and `/usr/bin/glab` run, the `gh` wrapper refuses without its variable, the `glab` wrapper exits 1 without a token file and with one hands `GITLAB_TOKEN` and the `GLAB_*` values to `glab` without the outer token vars, with `STILLSUIT_GITLAB_ROOT` it sets `GITLAB_SUBFOLDER` and drops an outer `GITLAB_API_HOST`, `GITLAB_URI` and `GL_HOST`, `command -v glab` is `/usr/local/bin/glab`, `DISABLE_AUTOUPDATER=1` |
 | `internal/image` `TestProxyCATrust` | about 65 s on a cold build, short after | the tag depends on the proxy CA, both CAs are in the store, curl trusts a leaf from the test proxy CA |
 | `internal/image` `TestSSHRelay` | not measured | the relay against a TCP stub with a password check: `ssh-add -l` lists the stub key, socket dir 0700 and socket 0600, the command runs in place of the start script with its exit code with `required` and `optional`, a wrong password gets no agent, without the filter env `required` exits 122 and `optional` warns and runs the command. With a stub `mise` mounted in the container: `HOME` is set to 0700, `mise install` runs for each config file name in the list and not for a config only in a parent or an added dir, it runs after the relay and before the command, with `MISE_CEILING_PATHS` set to the parent of the project dir and that variable not in the env of the command, mise stdout goes to stderr and the command stdout carries only the command output, a failed install exits 123 before the command runs, a mise exit above 128 such as 130 or 143 passes through as it is. With a generated `config.toml` mounted at `/etc/stillsuit/mise`, `mise install` runs also in a project dir without a mise config, and a failed one exits 123 |
-| `internal/container` | about 3 s with the shared image | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is a volume owned by the developer with mode 0700 and is writable, the exit code passes through, the container and its `HOME` volume are gone after the run and after `podman rm -f -v`, a missing image gives a podman error. With the real mise and no network use: a project `mise.toml` with only an `[env]` entry and no tools passes `mise install` without a terminal. After it `mise env` without a terminal sets the variable of a `mise.toml` in a subdir of the project, which `mise install` did not load, so `MISE_TRUSTED_CONFIG_PATHS` works. In an added dir outside the project dir `mise env` fails with `not trusted`. A broken `mise.toml` exits 123 before the command. A broken `mise.toml` in the parent dir does not fail the start, so the ceiling holds. `TestMiseInstallStep` uses a `stillsuit-test-mise-` volume: a cold install fills it from a host listener as the run user without `U=true`, the volume root is 0777, a warm install fetches nothing, session writes and deletes on the `:O` mount do not reach the volume. The install step runs with a `mise.lock` for both Linux platforms in the read-only project dir, cold and warm, and leaves it unchanged. Without a `mise.lock` it exits 123 before any download, with the lockfile hint after the mise output, and writes no `mise.lock`. Unit tests without podman: `TestBuildInstallArgs`, `TestBuildInstallArgsNoSessionParts` and `TestBuildInstallArgsErrors` pin the install run args and env, `TestInstallExit` the exit mapping, `TestRunInstall` the run, `MISE_LOCKED=1` in its env and the hint after exit 123 only, `TestSessionMiseVolume` and `TestSessionMiseVolumeErrors` the `:O` session mount and its errors, `TestBuildInstallArgsGlobal` and `TestSessionMiseGlobal` the read-only global mount and `MISE_CONFIG_DIR`, `TestLockHint` and `TestRunInstallHint` the hint variants. `TestMiseGlobalTools` runs the real host file lookup and writer, then a global tool with a quoted key and options from a host listener: without a lockfile and without an entry the install step exits 123 with the `mise lock -g` hint, with one it fills a `stillsuit-test-mise-` volume, and in the session `mise ls` shows the tool, the settings of the host file are absent, `mise use -g` fails, `~/.config` is owned by the developer and the session dir has no lockfile. A real tool download is manual step 33 |
+| `internal/container` | about 3 s with the shared image | the container reaches a host `127.0.0.1` listener, files get the developer's uid, `HOME` is a volume owned by the developer with mode 0700 and is writable, the exit code passes through, the container and its `HOME` volume are gone after the run and after `podman rm -f -v`, a missing image gives a podman error. With the real mise and no network use: a project `mise.toml` with only an `[env]` entry and no tools passes `mise install` without a terminal. After it `mise env` without a terminal sets the variable of a `mise.toml` in a subdir of the project, which `mise install` did not load, so `MISE_TRUSTED_CONFIG_PATHS` works. In an added dir outside the project dir `mise env` fails with `not trusted`. A broken `mise.toml` exits 123 before the command. A broken `mise.toml` in the parent dir does not fail the start, so the ceiling holds. `TestMiseInstallStep` uses a `stillsuit-test-mise-` volume: a cold install fills it from a host listener as the run user without `U=true`, the volume root is 0777, a warm install fetches nothing, session writes and deletes on the `:O` mount do not reach the volume. The install step runs with a `mise.lock` for both Linux platforms in the read-only project dir, cold and warm, and leaves it unchanged. Without a `mise.lock` it exits 123 before any download, with the lockfile hint after the mise output, and writes no `mise.lock`. Unit tests without podman: `TestBuildInstallArgs`, `TestBuildInstallArgsNoSessionParts` and `TestBuildInstallArgsErrors` pin the install run args and env, `TestInstallExit` the exit mapping, `TestRunInstall` the run, `MISE_LOCKED=1` in its env and the hint after exit 123 only, `TestSessionMiseVolume` and `TestSessionMiseVolumeErrors` the `:O` session mount and its errors, `TestBuildInstallArgsGlobal` and `TestSessionMiseGlobal` the read-only global mount and `MISE_CONFIG_DIR`, `TestLockHint` and `TestRunInstallHint` the hint variants. `TestMiseGlobalTools` runs the real host file lookup and writer, then a global tool with a quoted key and options from a host listener: without a lockfile and without an entry the install step exits 123 with the `mise lock -g` hint, with one it fills a `stillsuit-test-mise-` volume, and in the session `mise ls` shows the tool, the settings of the host file are absent, `mise use -g` fails, `~/.config` is owned by the developer and the session dir has no lockfile. A real tool download is not tested |
 | `internal/misevol` `TestVolumeInUseWithOverlay` | not measured | uses the shared test image and a `stillsuit-test-mise-` volume. It refuses to run on a volume with another prefix. With the volume mounted with `:O` in a running test container, and again in a stopped one made with `podman create`: `InUse` lists the container, `volume rm` without `--force` refuses with `ErrVolumeInUse`, and the prune command keeps the volume with an "in use, kept" line. Once no container uses it, a wipe and a prune remove it |
 | `internal/claudedir` `TestMountsInContainer` | not measured | uses the shared test image. Host memory and other projects are hidden, `settings.json` is a replaceable copy, status line files are read-only, transcripts reach the host |
 | `internal/claudedir` `TestClaudeStartsWithoutPrompts` | short | no welcome screen, no auto mode intro, no trust dialog, auto mode on. Skipped without `STILLSUIT_TEST_CLAUDE_TOKEN` |
@@ -121,7 +121,7 @@ In a session the `gh` wrapper sets `HTTPS_PROXY` to the session proxy, which hol
 | `internal/app` `TestSessionIntegration/ssh` | not measured | local sshd test containers on one podman network, with generated host keys, and a test key in a fake host agent on a unix socket. No real host. A hook answers `ssh -G` with known_hosts files written by the test, the real `ssh -G` never runs. `ssh` as an allowed pair works, another user fails with the agent refusal, an unknown host fails with the known_hosts guard message, `ssh -A` to an allowed hop and on to a second allowed host works, a hop to a host that is not allowed fails, an sshd with a `HostCertificate` made by `ssh-keygen -s` and only an `@cert-authority` line on the host works, the same host with an expired certificate fails, a host whose certificate is in an `@revoked` line fails with a host key error, `ssh-add` of a key fails and the fake agent keeps one key, `/etc/stillsuit/ssh` holds only `known_hosts` and `config`, `/etc/ssh/ssh_config.d/stillsuit.conf` is that `config`, there is no `~/.ssh`, the log has the allow and deny lines with their reasons, and a start script whose relay cannot create its socket exits 122 before claude runs, with the relay message |
 | dir mount helper, Linux rootless | not measured | attach and detach in a running test container, a symlink on an attach path (exit 1), a `/proc` magic link on the record walk (no id), a mount id that does not match (nothing changes), a mount namespace that does not match the recorded id, a remove after the agent renamed a parent dir of the mount point (still removed), a walk that does not end on a mount root (no id recorded, no detach), the `STILLSUIT_DIR_HELPER` switch. It also runs in the CI integration job, where the runner has rootless podman and kernel 6.8 or newer |
 | `internal/app` `TestSessionIntegration` | about 12 s with the shared image | a full session with a fake Claude token and the fake GitHub. See below |
-| `internal/app` image cleanup | short | inside `TestSessionIntegration`: the start reuses the shared `stillsuit-test:<hash>`, see the known gap above, the cleanup step is off, and the `stillsuit:` images that existed before the run still exist after it |
+| `internal/app` image cleanup | short | inside `TestSessionIntegration`: the start reuses the shared `stillsuit-test:<hash>`, so its real image step never builds, the cleanup step is off, and the `stillsuit:` images that existed before the run still exist after it |
 
 `TestSessionIntegration` runs eleven sessions: one with a `read` rule, one with a `write` rule, one with no `github` section, two in a project dir that is a git repo with a remote for the fake repo and an empty config (`git ls-remote` works and `git push` fails with the proxy 403 naming the default, then with the `origin` level `write` the push lands), the default grant lines on stderr, `cfg=default` in the log (git there is isolated through `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM`, `HOME` stays for podman), one with an added dir that contains the project dir and two with SSH hosts, see the row above, and one `add dir` subtest on rootless podman with Linux 6.8 or newer: the record lines in the log, an add over the socket, the marker file seen in the container and a log line with a mount id. Two `mise` sessions run in one project dir with a `mise.toml` without tools, on a `stillsuit-test-mise-` volume with the lock and stamp files in a temp dir: the cold start creates the volume with its label and writes the stamp, the warm start finds the stamp current and does not wipe, both mount the volume at `/opt/mise`, a session write there does not reach the next session, and no container uses the volume after each run. It checks in the container: `git ls-remote` of the fake repo, `gh api user`, with a read config `git push` fails with the proxy 403 and with a write config it lands in the bare repo, with no section `git ls-remote` and `gh api user` fail with `no github section` and the fake gets no request, because the project dir is not a git repo and so gets no default grant, without SSH hosts there is no `~/.ssh`, but the empty `known_hosts`, `/etc/ssh/ssh_config.d/stillsuit.conf`, the relay socket and the filter env are there, `ssh-add -l` fails and the log has `deny list reason=no-hosts`, without AWS profiles `~/.aws` holds two empty read-only files and `AWS_PROFILE` is unset, no `GITHUB_TOKEN` or `GH_TOKEN` in the env, `~/.claude/settings.json` can be replaced by rename without changing the host file, and a file in the project dir and in an added dir belongs to the developer. With an added dir that contains the project dir, both are writable, the project path shows the project files, and the contributions give claude `--add-dir=<path>`. The shell command replaces claude, so its argv is checked only in unit tests. After the run: no container, the proxy port and the agent filter port are closed, the session dir is gone, and the log holds neither token nor the proxy password nor the filter password.
 
@@ -272,10 +272,6 @@ After the run, read the two session logs, the newest files in `~/.local/state/st
 - each write case has a `deny` line
 - a `deny` for a read case is a rule bug. Fix the rules and add the captured query to the rules tests.
 
-### Linux VM
-
-Run the unit and integration commands on a Linux host, for example in a VM with rootless podman and pasta. Then run the manual checklist on a Linux row.
-
 ## CI
 
 `.github/workflows/pr.yml` runs on every pull request and every push to `main`:
@@ -305,195 +301,81 @@ The home dir on the runner:
 
 All Linux jobs run on `ubuntu-26.04`, also `check` and `lint workflows`. So CI uses one Linux image.
 
-macOS is not covered by the integration job. The integration tests on macOS stay manual, see [Host rows](#host-rows).
+macOS is not covered by the integration job.
 
-## Manual checklist
+## Real service checks
 
-Open items only. Tick a box when it was done and the result matched. Put new facts into the spec.
+Checks against real services that the automated tests replace with fakes. They show where the tests do not reach a real service. Nobody runs them routinely. Ask the maintainer for a check when a change touches it. Put new facts into the spec.
 
-### Host rows
+### Real Claude
 
-Run the numbered steps below on each row.
+- e2e-check in a real session. In a project dir run `stillsuit`, then `mise run e2e-check` from a second terminal in the same dir. For AWS set `E2E_AWS_PROFILES="<p1> <p2>"` and start `stillsuit --aws-profile <p1> --aws-profile <p2>`. Pass: no FAIL. Have a `~/.claude/settings.json` on the host, or that write check is skipped.
+- Claude starts with no prompts, in auto mode, with a real token. Run `stillsuit`. Pass: the first screen is the prompt box with no login, trust or permission dialog, no auto mode intro, and the mode line says auto. Also run `stillsuit -p "..."` and `stillsuit --resume`. Fail: any dialog before the prompt box.
+- `--resume`, host to container. In a project dir run `claude`, say something, exit. Run `stillsuit --resume` and pick that session. Pass: the earlier turns show.
+- `--resume`, container to host. Run `stillsuit`, say something, exit. Run `claude --resume` on the host and pick that session.
+- Resume in a symlinked project dir. Make a symlink to a project dir. Run `claude` in the symlink on the host, say something, exit. Run `stillsuit --resume` in the symlink. Pass: the earlier turns show.
+- First-run token flow. Move `~/.config/stillsuit/claude-token` away and run `stillsuit`. Approve in the browser and paste the token. Pass: the file has mode 0600 and a creation date, and the session starts with no prompt. Also check that the paste step is readable when `claude setup-token` draws a TUI (the token may scroll away or wrap over lines).
+- Plugins. Put a minimal plugin into `~/.claude/plugins/` on the host. Run `stillsuit`. Pass: Claude Code starts and the plugin loads. If it fails, mount a copy or an overlay in the session dir instead.
+- Shift-enter and copy in tmux. Use tmux 3.2 or later with the config from the README tmux section, start `stillsuit` in a tmux pane and run `echo $TERM_PROGRAM` in `stillsuit exec`. Pass: it prints `tmux`. In claude, shift-enter inserts a newline and does not send the prompt. Select text in claude with the mouse. Pass: the text is in the system clipboard.
+- Real Claude start test. Run `STILLSUIT_TEST_CLAUDE_TOKEN=<token from claude setup-token> go test -tags integration -run TestClaudeStartsWithoutPrompts -v ./internal/claudedir/`. Add `STILLSUIT_TEST_DUMP=1` to see the screen. Record the Claude Code version here and in [spec/container.md](spec/container.md), since the `~/.claude.json` keys are undocumented.
 
-- [ ] macOS, direct internet
-- [ ] macOS, behind an upstream proxy
-- [ ] Linux, direct internet
-- [ ] Linux, behind an upstream proxy
+### Real AWS
 
-The proxy rows also cover a proxy on `localhost` and a proxy with TLS inspection. For the inspection proxy, set `proxy_ca_file` in the config.
+- Expired SSO. Run `aws sso logout`, then `stillsuit --aws-profile <p>`. Pass: `aws sso login` starts once, the session starts, and `aws sts get-caller-identity --profile <p>` works. If no login starts, record the stderr text of `aws configure export-credentials`, since the matcher uses fixed phrases that the AWS CLI may change.
+- `add aws` refresh seen by `aws sts` in the container without restart. Start `stillsuit` with no AWS profile. In the session, `aws sts get-caller-identity` fails. Run `stillsuit add aws <p1>` from a second terminal. Pass for each item:
+  - `aws sts get-caller-identity` works in the same session, with and without `--profile <p1>`.
+  - `stillsuit add aws <p1>` again prints `Refreshed aws <p1>`, `stillsuit list aws` shows the new expiry, and the call still works.
+  - `stillsuit add aws <p2>`: the call without `--profile` fails, with `--profile <p2>` it works.
+  - `stillsuit remove aws <p2>`: the call without `--profile` works again, with `--profile <p2>` it fails.
+  - Run `aws sso logout` on the host, then `stillsuit add aws <p1>` in a terminal: `aws sso login` starts once and the add works. With `</dev/null` it exits 1 and no login starts.
+  - The session log has the `add aws` and `remove aws` lines and none of the keys or tokens. Compare on the host with `grep -c`, never inside the container.
+- Real AWS profile test. Run `STILLSUIT_TEST_AWS_PROFILE=<name> go test -tags integration ./internal/awscreds`. It runs `aws sts get-caller-identity` with only the written files and `HOME` pointed at an empty dir.
 
-### Steps
+### Real upstream proxy
 
-1. [ ] e2e-check in a real session. In a project dir run `stillsuit`, then `mise run e2e-check` from a second terminal in the same dir. For AWS set `E2E_AWS_PROFILES="<p1> <p2>"` and start `stillsuit --aws-profile <p1> --aws-profile <p2>`. Pass: no FAIL. Have a `~/.claude/settings.json` on the host, or that write check is skipped.
-2. [ ] Claude starts with no prompts, in auto mode, with a real token. Run `stillsuit`. Pass: the first screen is the prompt box with no login, trust or permission dialog, no auto mode intro, and the mode line says auto. Also run `stillsuit -p "..."` and `stillsuit --resume`. Fail: any dialog before the prompt box.
-3. [ ] `--resume`, host to container. In a project dir run `claude`, say something, exit. Run `stillsuit --resume` and pick that session. Pass: the earlier turns show.
-4. [ ] `--resume`, container to host. Run `stillsuit`, say something, exit. Run `claude --resume` on the host and pick that session.
-5. [ ] Nothing is left after exit. Run it after step 2 and after a failed start (for example with the Claude token file moved away). Pass: all three are clean within 10 s of the exit.
-   - `podman ps -a --filter name=stillsuit` shows no container
-   - `lsof -iTCP -sTCP:LISTEN -P | grep stillsuit` shows nothing
-   - `ls ~/.local/state/stillsuit/sessions/` is empty
+- Upstream proxy. Set `HTTPS_PROXY` to a proxy on `localhost`, then to a proxy with TLS inspection (with `proxy_ca_file`). Each time run the e2e-check and the Claude start check above, plus `curl https://example.com` in the session. Pass: all three work. For the `localhost` proxy, a failure is a FAIL. Record the error text and update [spec/container.md](spec/container.md). For the inspection proxy, `claude`, `gh`, `glab`, `git`, `curl`, `aws` and the image build must all trust the proxy CA. Also run these in the session. Each must connect without a certificate error. An HTTP error such as 403 is fine:
+  - `aws sts get-caller-identity` or any other `aws` call. The AWS CLI uses `AWS_CA_BUNDLE`.
+  - `node -e "fetch('https://example.com').then(r => console.log(r.status))"`, with node from `mise use node`. Node uses `NODE_EXTRA_CA_CERTS`.
+  - `echo requests | uv pip compile -`, with uv from `mise use uv`. uv uses `SSL_CERT_FILE`.
+  - `python3 -c "import urllib.request; print(urllib.request.urlopen('https://example.com').status)"`, with python from `mise use python`. Python uses `SSL_CERT_FILE`.
+- Image build behind an upstream proxy. Remove the image (`podman rmi`), then run `stillsuit`. Pass: the build finishes. Run `stillsuit --rebuild-image`, then `stillsuit --rebuild-all`. Pass: each build finishes. In the `--rebuild-image` output, the refresh step runs again and no later step shows "Using cache". A plain `stillsuit` after that prints no build output. Also build once with a fake `HTTPS_PROXY` that has a password, for example `http://user:secret@proxy.example:3128`. Pass: `podman history --no-trunc <image>` does not show `secret`.
 
-   The mise volume of a project with a mise config stays on purpose, see step 36.
-6. [ ] Ctrl-C and terminal. This covers the terminal and signal checks. In a session, start an agent turn that runs at least 30 s, for example ask it to run `sleep 60`. Press Ctrl-C. Pass: the turn stops within 5 s, `stillsuit` stays up and the next prompt works. Exit claude normally and run step 5. Then press Ctrl-C while the image builds (`stillsuit --rebuild-image`). Pass: exit code 130 within 10 s and step 5 is clean. Also send SIGTERM to `stillsuit` in a session. Pass: the container is gone within 10 s and step 5 is clean.
-7. [ ] Two sessions at once. Start `stillsuit` in two terminals, in two project dirs. Both must work. Exit one. Pass: the other keeps working and its session dir stays (`ls ~/.local/state/stillsuit/sessions/`). Exit the other and run step 5.
-8. [ ] `kill -9`. Start `stillsuit`, then `kill -9` the `stillsuit` process from another terminal. Pass: within 10 s no stillsuit container is running (`podman ps -a --filter name=stillsuit`). A container that survives is a FAIL and a bug in the cleanup. Run `stillsuit` again and exit. Pass: the sweep removed the old session dir and any orphan container, and step 5 is clean. Remove a leftover container with `podman rm -f <name>`.
-9. [ ] Proxy rows. Set `HTTPS_PROXY` to a proxy on `localhost`, then to a proxy with TLS inspection (with `proxy_ca_file`). Run steps 1 and 2 each time, plus `curl https://example.com` in the session. Pass: all three work. For the `localhost` proxy, a failure is a FAIL. Record the error text and update [spec/container.md](spec/container.md). For the inspection proxy, `claude`, `gh`, `glab`, `git`, `curl`, `aws` and the image build must all trust the proxy CA. Also run these in the session. Each must connect without a certificate error. An HTTP error such as 403 is fine:
-    - `aws sts get-caller-identity` or any other `aws` call. The AWS CLI uses `AWS_CA_BUNDLE`.
-    - `node -e "fetch('https://example.com').then(r => console.log(r.status))"`, with node from `mise use node`. Node uses `NODE_EXTRA_CA_CERTS`.
-    - `echo requests | uv pip compile -`, with uv from `mise use uv`. uv uses `SSL_CERT_FILE`.
-    - `python3 -c "import urllib.request; print(urllib.request.urlopen('https://example.com').status)"`, with python from `mise use python`. Python uses `SSL_CERT_FILE`.
-10. [ ] Linux rows. Pass:
-    - `stillsuit` starts with rootless podman
-    - a file created in the project dir is owned by the developer (`stat -c %U`)
-    - `host.containers.internal` reaches the GitHub proxy, so steps 1 and 2 pass
+### Real SSH host
 
-    A failure of any item is a FAIL.
-11. [ ] Preflight messages. Run `stillsuit` once for each case: podman machine stopped, `gh` logged out, `aws` not on `PATH` with `--aws-profile` set, and the `claude` CLI not on `PATH` with no token file. Pass: each case exits non-zero within 10 s, prints one clear line that names the problem, and step 5 is clean.
-12. [ ] First-run token flow. Move `~/.config/stillsuit/claude-token` away and run `stillsuit`. Approve in the browser and paste the token. Pass: the file has mode 0600 and a creation date, and the session starts with no prompt. Also check that the paste step is readable when `claude setup-token` draws a TUI (the token may scroll away or wrap over lines).
-13. [ ] Expired SSO. Run `aws sso logout`, then `stillsuit --aws-profile <p>`. Pass: `aws sso login` starts once, the session starts, and `aws sts get-caller-identity --profile <p>` works. If no login starts, record the stderr text of `aws configure export-credentials`, since the matcher uses fixed phrases that the AWS CLI may change.
-14. [ ] Image build behind a proxy. Proxy rows only. Remove the image (`podman rmi`), then run `stillsuit`. Pass: the build finishes. Run `stillsuit --rebuild-image`, then `stillsuit --rebuild-all`. Pass: each build finishes. In the `--rebuild-image` output, the refresh step runs again and no later step shows "Using cache". A plain `stillsuit` after that prints no build output. Also build once with a fake `HTTPS_PROXY` that has a password, for example `http://user:secret@proxy.example:3128`. Pass: `podman history --no-trunc <image>` does not show `secret`.
-15. [ ] Secrets are not visible. Pass for each item:
-    - In a session without SSH hosts, `~/.config/stillsuit`, `~/.config/gh` and `~/.ssh` do not exist, and `find ~ -name 'ca-key.pem'` finds nothing, and `ssh-add -L` fails. With SSH hosts, `~/.ssh` does not exist, `/etc/stillsuit/ssh` holds only `known_hosts` and `config`, and `ssh-add -L` shows public keys only.
-    - On the host, after the session, the session log holds none of the output of `gh auth token`, the Claude token or the proxy password. Compare on the host with `grep -c`, never inside the container.
-    - The session log has mode 0600, its dir is 0700, and the session dir was 0700 while the session ran.
-16. [ ] The proxy itself. Pass for each item:
-    - During a session, `lsof -iTCP -sTCP:LISTEN -P | grep stillsuit` shows `127.0.0.1` only.
-    - A request to that port without the password gets 407.
-    - In the session, a tunnel through the proxy to a listener on host loopback is refused, and the log has the deny line.
-    - With `NO_PROXY=github.com` set on the host, `echo $NO_PROXY` in the session has no `github.com` entry.
-17. [ ] Project path cases. Run `stillsuit` in each case and exit. Pass is as written:
-    - a symlinked dir: starts, and `pwd` in the session shows the resolved path
-    - a dir with a space in its path: starts, and a created file is owned by the developer
-    - a dir outside `$HOME` (macOS, podman machine shares only home): non-zero exit, an error that names the path, no container left
-    - a dir with `:` in its path: non-zero exit, an error that says the path is not supported, no container left
-18. [ ] Plugins. Put a minimal plugin into `~/.claude/plugins/` on the host. Run `stillsuit`. Pass: Claude Code starts and the plugin loads. If it fails, mount a copy or an overlay in the session dir instead.
-19. [ ] Host `NO_PROXY` without a proxy. On the host set `NO_PROXY=github.com` and no `HTTP_PROXY` or `HTTPS_PROXY`. Run `stillsuit`. Pass: `git ls-remote` on a private repo works in the session, and `stillsuit` is the only source of proxy variables in `env`. On macOS, run it with a podman machine that was started with a proxy set, since the machine may keep the old values.
-20. [ ] Resume in a symlinked project dir. Make a symlink to a project dir. Run `claude` in the symlink on the host, say something, exit. Run `stillsuit --resume` in the symlink. Pass: the earlier turns show.
-21. [ ] SSH remotes use HTTPS. In a session, in a repo whose `origin` is `git@github.com:<owner>/<repo>.git` and in a `ssh://git@github.com/<owner>/<repo>.git` form, run `git ls-remote origin`. Pass: it succeeds through the GitHub proxy and the session log shows an `allow` line for `info/refs`. Also run `git config --get-regexp 'url\..*insteadof'` and check that both rewrite rules are listed. Use a public or fake repo, never a push.
-22. [ ] SSH on macOS and on Linux. Set one `ssh_hosts` entry for a test host you control. Pass for each item:
-    - `ssh <user>@<host> true` works in the session. If it fails, record `ssh -G <user>@<host> | grep -i knownhostsfile`, `getent passwd $(id -u)` and `ls -ln /etc/stillsuit/ssh /etc/ssh/ssh_config.d` in the session.
-    - another user on that host, and a host not in the list, fail. The session log has the deny lines.
-    - `ssh -A` to the host, then `ssh-add -l` there, lists the keys.
-    - without `SSH_AUTH_SOCK` on the host, `stillsuit` exits 1 in the preflight with one clear line.
-    - during a session, `lsof -iTCP -sTCP:LISTEN -P | grep stillsuit` shows `127.0.0.1` only for the filter port too.
-    - a host whose sshd has a `HostCertificate`, with only its plain key in `~/.ssh/known_hosts`: `ssh <user>@<host> true` works.
-    - a host whose sshd has a `HostCertificate`, with only an `@cert-authority` line for it in `~/.ssh/known_hosts`: `ssh <user>@<host> true` works and the `allow bind` line shows `ca=`.
-    - Two hosts whose certificates come from one CA. The `@cert-authority` line is only in a global file that `GlobalKnownHostsFile` names, set in a file under `/etc/ssh/ssh_config.d/`. There is no `~/.ssh/known_hosts`. Pass for each item:
-        - allow `<user>@<hostA>`: `ssh <user>@<hostA> true` works. The log has `host <hostA> keys=0 cas=1`, an `allow bind` line with `ca=` and `allow sign <user>@<hostA>`.
-        - allow only another user on `<hostA>` and log in as `<user>`: it fails, the log has `deny sign <user>@<hostA>` with `reason=user-not-allowed`.
-        - allow `<user>@<hostA>` and log in to `<hostB>` with `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null`: it fails, the log has `deny bind` with `reason=cert-invalid check=principal`.
-        - allow a host with no key in any file: `stillsuit` exits 1 in the preflight, and the line names every file read and marks the missing ones.
-23. [ ] Home on NFS. Linux only. Put the home dir, `~/.claude`, the state dir and the projects on NFS (v3 or v4, `sec=sys`). The home dir, `~/.claude` and the state dir have mode 0700. Pass for each item:
-    - In a new project dir, `stillsuit` starts. `~/.claude/projects/<project>/` is created with mode 0711, and the session `claude/` dir has mode 0711 while the session runs (`stat -c %a`). A file created in the project dir is owned by the developer.
-    - With `~/.claude/projects/<project>/` at mode 0700, `stillsuit` exits 1 before the container starts. The error names that dir and prints `chmod go+x <dir>`. After running that command, `stillsuit` starts.
-    - With `~/.claude/projects/<project>/` at mode 0701, the same happens. The group bits count, so the error again names the dir and prints `chmod go+x <dir>`. After the `chmod go+x`, `stillsuit` starts.
-    - With `~/projects/group` at mode 0700, run `stillsuit --add-dir ~/projects/group` in `~/projects/group/repo`. Pass: it starts, `pwd` shows the repo, and files in both dirs can be written.
-    - After each run, step 5 is clean and stillsuit printed no `cleanup:` error.
-
-24. [ ] Control socket gone after exit. Run `stillsuit` and check that `control.sock` and `session.json` exist in the session dir. Exit claude normally. Pass: the session dir is gone, so no `control.sock` is left. Repeat with Ctrl-C while the image builds (`stillsuit --rebuild-image`) and with SIGHUP to `stillsuit` in a session (`kill -HUP <pid>`). Pass: no `control.sock` is left and step 5 is clean.
-25. [ ] Control channel unreachable from the container. In a session, run `find / -name control.sock -o -name session.json 2>/dev/null` and `ls ~/.local/state/stillsuit` in the container. Pass: nothing found, and the state dir does not exist in the container.
-26. [ ] `exec` shell. Start `stillsuit` in a project dir and run `stillsuit exec` from a second terminal in any dir. Pass: `pwd` shows the project dir, `id` shows the uid and gid of the developer, `echo $TERM` and `echo $TERM_PROGRAM` are the values of the second terminal (`TERM_PROGRAM` only if it is set there), files created in the project dir are owned by the developer, and Ctrl-C and arrow keys work in the shell. Run `stillsuit exec -- ls -la` and `echo hi | stillsuit exec -- cat`. Pass: the output is right, and the exit code of `stillsuit exec -- sh -c 'exit 3'` is 3.
-27. [ ] `exec` ends with the session. Open `stillsuit exec`, then end claude in the first terminal. Pass: the shell ends too and `stillsuit` in the first terminal exits without waiting. The exit code of `exec` is the one `podman` returns. Run `stillsuit exec` right after the first terminal started, before the container runs. Pass: exit code 1 and the message says that the container does not run.
-28. [ ] Session menu on a terminal. Start two sessions in different dirs. Run `stillsuit ps`, then `stillsuit list`. Pass: `ps` shows both newest first, `list` shows a numbered menu with the same lines, Enter alone ends it with exit code 1 and Ctrl-C with 130. `stillsuit list -s <id prefix>` works with a prefix that fits one session, and `stillsuit list </dev/null` exits with 2 and says to use `-s`.
-
-29. [ ] `add github` without a restart. Start `stillsuit` without a `github` section and with both GitHub levels of `current_repo` set to `no`. Run `gh repo view <o/r>` in the container, it is denied. Run `stillsuit add github <o/r> read` from a second terminal. Pass for each item:
-    - `gh repo view <o/r>` works in the same session. The log has `control: add github` and `control: github rules`.
-    - `stillsuit remove github <o/r>`, then `gh repo view <o/r>` is denied again with `no github rule matches`.
-
-30. [ ] `add aws` refresh seen by `aws sts` in the container without restart. Start `stillsuit` with no AWS profile. In the session, `aws sts get-caller-identity` fails. Run `stillsuit add aws <p1>` from a second terminal. Pass for each item:
-    - `aws sts get-caller-identity` works in the same session, with and without `--profile <p1>`.
-    - `stillsuit add aws <p1>` again prints `Refreshed aws <p1>`, `stillsuit list aws` shows the new expiry, and the call still works.
-    - `stillsuit add aws <p2>`: the call without `--profile` fails, with `--profile <p2>` it works.
-    - `stillsuit remove aws <p2>`: the call without `--profile` works again, with `--profile <p2>` it fails.
-    - Run `aws sso logout` on the host, then `stillsuit add aws <p1>` in a terminal: `aws sso login` starts once and the add works. With `</dev/null` it exits 1 and no login starts.
-    - The session log has the `add aws` and `remove aws` lines and none of the keys or tokens. Compare on the host with `grep -c`, never inside the container.
-
-31. [ ] `add ssh` in a session started without hosts. Use a test host you control with its key in `~/.ssh/known_hosts` on the host. Start `stillsuit` with no `ssh_hosts` and no `--ssh-host`. In the container, `ssh-add -l` fails. From a second terminal run `stillsuit add ssh <user>@<host>`. Pass for each item:
-    - the command prints `Added ssh <user>@<host> keys=<n> cas=<m>` and exits 0. The log has the `host` line and `control: add ssh <user>@<host>`. `/etc/stillsuit/ssh/known_hosts` in the container has the host line.
-    - in the container, without a restart, `ssh-add -l` lists the keys and `ssh <user>@<host> true` works.
-    - `stillsuit add ssh <user>@<host>` again says it is already allowed. `stillsuit list ssh` shows the entry with `added`.
-    - `stillsuit remove ssh <user>@<host>`, then `ssh <user>@<host> true` in the container fails with a host key error, and with `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null` it fails with `Permission denied (publickey)`, because the filter denies the key list once no entry is left. The log has `control: remove ssh <user>@<host>`.
-    - `stillsuit add ssh <user>@unknown.invalid` exits 1 with the same line as the preflight, and `list ssh` shows `none`.
-    - start a session with `SSH_AUTH_SOCK` unset on the host. `stillsuit add ssh <user>@<host>` exits 1 and says that `SSH_AUTH_SOCK` was unset when the session started.
-32. [ ] `HOME` volume. In a project without a mise config, note the output of `podman volume ls -q`. Start `stillsuit`. Pass for each item:
-    - in the container, `stat -c '%a %u' "$HOME"` shows `700` and the developer's uid. `mkdir -p ~/x/y && touch ~/x/y/f` works.
-    - `stat -f -c %T "$HOME"` in the container does not show `tmpfs`.
-    - after exit, `podman volume ls -q` shows the same volumes as before.
-    - after a `kill -9` of `stillsuit` and the next start, the sweep removed the old container and `podman volume ls -q` shows no extra volume.
-33. [ ] `mise install` at start. In a project with a `mise.toml` that pins a small tool and a `mise.lock` from `mise lock`, run `stillsuit`. Pass: the output of the mise install step shows before claude starts, and the tool runs in the session without a further install. Break the `mise.toml`, for example with an unknown tool. Pass: the start ends with exit code 123 and a message that the mise install step failed, with the mise exit code. Restore the `mise.toml` and move `mise.lock` away. Pass: the start ends with exit code 123, and the line after the mise output says to run `mise lock` on the host. A project without a mise config starts with no mise output and no mise volume.
-34. [ ] Shift-enter and copy in tmux. Use tmux 3.2 or later with the config from the README tmux section, start `stillsuit` in a tmux pane and run `echo $TERM_PROGRAM` in `stillsuit exec`. Pass: it prints `tmux`. In claude, shift-enter inserts a newline and does not send the prompt. Select text in claude with the mouse. Pass: the text is in the system clipboard.
-
-35. [ ] `add dir` and `remove dir` without a restart. Run on Linux and on macOS with a rootless podman machine. Start `stillsuit` in a project dir. From a second terminal run `stillsuit add dir <dir>`. Pass for each item:
-    - the command prints the added line and the claude hint. In the container, without a restart, the dir is there and a file created in it is owned by the developer on the host. claude sees it after `/add-dir`.
-    - `stillsuit add dir <dir>` again exits 0 with the no-change line. `stillsuit list dir` shows the dir once with `added`.
-    - `stillsuit remove dir <dir>`: the dir is empty in the container, and the host dir is unchanged. The log has the `add dir` and `remove dir` lines with the same mount id.
-    - on macOS, a dir outside the machine shares exits 1 and says that the podman machine does not share it.
-    - with a rootful podman machine on macOS, `add dir` exits 1 and says to start a new session with `--add-dir`.
-    - Linux with the home dir on NFS, as in step 23: `add dir` of a dir under 0700 parent dirs works.
-    - a host mount made after the pause process of podman started, for example a new mount under the home dir: `add dir` of a dir on it works, and the files of that mount show in the container.
-    - after exit, step 5 is clean.
-
-36. [ ] mise tool cache. Run on Linux and on macOS. Use a project with a `mise.toml` that pins a tool, for example gopls, and a `mise.lock` from `mise lock`. Pass for each item:
-    - the first start fills the volume. `podman volume ls --filter label=stillsuit.mise.project` shows `stillsuit-mise-<hex>` with the project dir as label value, and `~/.local/state/stillsuit/mise/` has its `.stamp` and `.lock` files.
-    - a second start downloads nothing. The install step and the start install finish in about a second, and the tool runs in the session.
-    - in the session, `mise use` of another tool works. After exit and a new start, that tool is gone. The volume on the host does not have it.
-    - `stillsuit --rebuild-mise` prints the refill line and installs again. With a session of the same project dir running, it exits 1 and names the container of that session. A plain start next to the running session prints the in-use warning and starts.
-    - two starts in the same project dir with a cold volume: the second prints the wait line, waits for the first and then finds the tools in place.
-    - Ctrl-C during the install step exits 130. No install container is left, and the next start refills the volume.
-    - `stillsuit --rebuild-image`, then a start in this project: the start refills the volume. A start in a second project dir with a mise config refills its own volume too.
-    - `stillsuit --rebuild` exits 2 and names the three new flags. `stillsuit --rebuild-mise` in a project without a mise config prints that there is no mise config and starts.
-    - global tools, on Linux and on macOS. Put a tool, a setting, an env entry and a hook in `~/.config/mise/config.toml` and run `mise lock -g`. Start in a project without a mise config. Pass: the project gets a volume, the tool runs in the session, and the setting, env entry and hook are not there. `~/.config` in the session belongs to the developer, `mise use -g` fails, and a plain `mise use` and `mise install` of a new tool work.
-    - global tools without the global `mise.lock`: the start exits 123 and the hint names `mise lock -g`. After `mise lock -g` the start works. A changed global tool version and `mise lock -g` make the next start install the new version without a wipe. With all global tools removed, nothing is mounted at `/etc/stillsuit/mise`.
-    - a broken `~/.config/mise/config.toml`: the start prints a warning with the file and the line, and goes on without global tools. `~/.config/mise` as project dir or added dir exits 2, and so does a dir that `config.toml` links into.
-    - delete or move a second project dir that has a volume, then run `stillsuit prune`. Pass: it prints that volume with its project dir and removes it, with its stamp and lock files. A volume of a running session stays. A second run prints nothing and exits 0.
-    - Linux only: `stillsuit --add-dir "$(podman info --format '{{.Store.GraphRoot}}')"` exits 2 with the refused-dir message. So does `stillsuit add dir` of that dir in a running session. The same for `{{.Store.VolumePath}}`.
-
-### Single checks
-
-- [ ] Real Claude start test. Run `STILLSUIT_TEST_CLAUDE_TOKEN=<token from claude setup-token> go test -tags integration -run TestClaudeStartsWithoutPrompts -v ./internal/claudedir/`. Add `STILLSUIT_TEST_DUMP=1` to see the screen. Record the Claude Code version here and in [spec/container.md](spec/container.md), since the `~/.claude.json` keys are undocumented.
-- [ ] Real AWS profile test. Run `STILLSUIT_TEST_AWS_PROFILE=<name> go test -tags integration ./internal/awscreds`. It runs `aws sts get-caller-identity` with only the written files and `HOME` pointed at an empty dir.
-- [ ] Linux first start. Measure the first container start after an image rebuild. Podman chowns the image for `keep-id`. Record the time in [spec/container.md](spec/container.md).
+- SSH to a real host. Set one `ssh_hosts` entry for a test host you control. Pass: `ssh <user>@<host> true` works in the session, with a plain key in `~/.ssh/known_hosts` and with only an `@cert-authority` line for a host with a `HostCertificate`. If it fails, record `ssh -G <user>@<host> | grep -i knownhostsfile`, `getent passwd $(id -u)` and `ls -ln /etc/stillsuit/ssh /etc/ssh/ssh_config.d` in the session.
 
 ### Real GitLab
 
 Against a throwaway GitLab 19.2 or later with a test user. Run on macOS and on Linux.
 
-- [ ] `glab auth login` with the token in the config file, then with `--use-keyring`. Pass: `stillsuit` gets the host token both ways. With a locked keyring the preflight fails with one clear line.
-- [ ] A session with a `read` rule and a `write` rule. Pass: clone of both works, push to the `write` project works, push to the `read` project fails with 403, a project with no rule fails.
-- [ ] `glab` reads, with `-R group/project` outside a clone. Pass: reads of projects, merge requests, pipelines and jobs work on a `read` and a `write` project.
-- [ ] `glab mr create`, `glab mr update` and `glab mr note create`. Pass: they work on the `write` project and get 403 on the `read` project.
-- [ ] A project with no rule and a project the developer cannot reach. Pass: any `glab` call on the first gets 403, on the second 404 "Project Not Found".
-- [ ] `glab mr view --comments` and `glab mr note -m`. Pass: the first works, the second gets 403.
-- [ ] `--assignee @me` and `--assignee <name>`. Pass: `@me` works, a name gets 403. The same for `--reviewer`.
-- [ ] Issue commands, for example `glab issue list`. Pass: 403.
-- [ ] `glab mr create` without `--target-branch` on GitLab CE. Pass: a warning, and the default branch is the target.
-- [ ] The token goes only to the configured host. Run `glab` against another host, for example with `GITLAB_REPO` or `-R` naming it. Pass: the session token is not sent to that host.
-- [ ] A clone whose git remote points at another host. Pass: `glab` refuses. Outside a clone, `-R group/project` works.
-- [ ] A host under a context root, for example `"host": "gitlab.example.com/git"`. Pass: the mint, `git ls-remote`, a push and `glab mr list -R group/project` work. The session token goes only to URLs under `https://gitlab.example.com/git/`. `git@gitlab.example.com:group/project.git` is rewritten to the HTTPS form under the root.
-- [ ] `glab auth status`. Pass: it says the host is not authenticated, and other commands work.
-- [ ] `glab api graphql` with a query for a project with access and one without. Pass: the first works, the second returns `null`.
-- [ ] The token is not in the agent env. Pass: `env` in the session has no `GITLAB_TOKEN`, and `glab` still works.
-- [ ] A call with `glab` after the revoke or the expiry. Pass: 401.
-- [ ] SSH remotes `git@<host>:` and `ssh://git@<host>/` work through HTTPS.
-- [ ] A private CA in `proxy_ca_file`. Pass: the mint, git and `glab` in the session trust the host.
-- [ ] Exit. Pass: the token shows as revoked in the GitLab token list and the record is gone.
-- [ ] `kill -9` during a session, then start again. Pass: the old token is revoked and its record gone.
-- [ ] Ctrl-C during the mint, for example with a slow network. Pass: no active `stillsuit-<session id>` token is left after the next start.
-- [ ] An OAuth login of `glab`, with a session longer than 2 hours. Pass: the revoke at exit succeeds after the new `glab` read, and the record is gone.
+- `glab auth login` with the token in the config file, then with `--use-keyring`. Pass: `stillsuit` gets the host token both ways. With a locked keyring the preflight fails with one clear line.
+- A session with a `read` rule and a `write` rule. Pass: clone of both works, push to the `write` project works, push to the `read` project fails with 403, a project with no rule fails.
+- `glab` reads, with `-R group/project` outside a clone. Pass: reads of projects, merge requests, pipelines and jobs work on a `read` and a `write` project.
+- `glab mr create`, `glab mr update` and `glab mr note create`. Pass: they work on the `write` project and get 403 on the `read` project.
+- A project with no rule and a project the developer cannot reach. Pass: any `glab` call on the first gets 403, on the second 404 "Project Not Found".
+- `glab mr view --comments` and `glab mr note -m`. Pass: the first works, the second gets 403.
+- `--assignee @me` and `--assignee <name>`. Pass: `@me` works, a name gets 403. The same for `--reviewer`.
+- Issue commands, for example `glab issue list`. Pass: 403.
+- `glab mr create` without `--target-branch` on GitLab CE. Pass: a warning, and the default branch is the target.
+- The token goes only to the configured host. Run `glab` against another host, for example with `GITLAB_REPO` or `-R` naming it. Pass: the session token is not sent to that host.
+- A clone whose git remote points at another host. Pass: `glab` refuses. Outside a clone, `-R group/project` works.
+- A host under a context root, for example `"host": "gitlab.example.com/git"`. Pass: the mint, `git ls-remote`, a push and `glab mr list -R group/project` work. The session token goes only to URLs under `https://gitlab.example.com/git/`. `git@gitlab.example.com:group/project.git` is rewritten to the HTTPS form under the root.
+- `glab auth status`. Pass: it says the host is not authenticated, and other commands work.
+- `glab api graphql` with a query for a project with access and one without. Pass: the first works, the second returns `null`.
+- The token is not in the agent env. Pass: `env` in the session has no `GITLAB_TOKEN`, and `glab` still works.
+- A call with `glab` after the revoke or the expiry. Pass: 401.
+- SSH remotes `git@<host>:` and `ssh://git@<host>/` work through HTTPS.
+- A private CA in `proxy_ca_file`. Pass: the mint, git and `glab` in the session trust the host.
+- Exit. Pass: the token shows as revoked in the GitLab token list and the record is gone.
+- `kill -9` during a session, then start again. Pass: the old token is revoked and its record gone.
+- Ctrl-C during the mint, for example with a slow network. Pass: no active `stillsuit-<session id>` token is left after the next start.
+- An OAuth login of `glab`, with a session longer than 2 hours. Pass: the revoke at exit succeeds after the new `glab` read, and the record is gone.
 
 ### Real GitHub
 
 Run `scripts/real-github-check.sh` from the host on macOS and on Linux, see the level above.
 
-- [ ] Run the script on macOS. The script has not run against real GitHub yet.
-- [ ] Check that `gh api graphql --input` sets a `Content-Type`. If it does not, the proxy returns 403 because it requires `application/json`. That is a FAIL of the rule. Record the header gh sent and fix the rules.
-- [ ] Capture the real queries of `gh pr view` and `gh pr list`, and of `gh issue view` and `gh repo view` if the agent needs them, for example from the session log or a local logging proxy. Add them to the rules tests (`TestCheck`). The current `gh pr view` test query is not captured from a real run, so it may differ from what gh sends.
-- [ ] Check the query string and path form that real git clients send through the proxy (`git clone`). The rule denies any extra query key.
-
-## Test gaps
-
-Known gaps in the automated tests:
-
-- `TestSessionIntegration` has no fake `aws` with one profile. A real profile test exists only as the manual `TestRealProfile`.
-- The git and gh script in `TestSessionIntegration` runs without an upstream proxy. A test-only upstream proxy on the host would cover that path.
-- The image build behind an inspecting proxy cannot be shown by an automated test. The CA is in the store before the first download, and the store check shows it is there.
+- Run the script on macOS. The script has not run against real GitHub yet.
+- Check that `gh api graphql --input` sets a `Content-Type`. If it does not, the proxy returns 403 because it requires `application/json`. That is a FAIL of the rule. Record the header gh sent and fix the rules.
+- Capture the real queries of `gh pr view` and `gh pr list`, and of `gh issue view` and `gh repo view` if the agent needs them, for example from the session log or a local logging proxy. Add them to the rules tests (`TestCheck`). The current `gh pr view` test query is not captured from a real run, so it may differ from what gh sends.
+- Check the query string and path form that real git clients send through the proxy (`git clone`). The rule denies any extra query key.
