@@ -150,7 +150,7 @@ type steps struct {
 	// the pins file. An error ends the start.
 	repoCheck func(ctx context.Context, o Options) (repoResult, error)
 	// preflight returns the SSH setup and the GitLab host token.
-	preflight       func(ctx context.Context, o Options, writable []string) (sshSetup, string, error)
+	preflight       func(ctx context.Context, o Options, added []AddedDir, writable []string) (sshSetup, string, error)
 	sweepContainers func(home string) ([]string, error)
 	sweep           func(home string) ([]string, error)
 	newSession      func(project, home string, log io.Writer) (*session.Session, error)
@@ -467,7 +467,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err != nil {
 		return fail(err)
 	}
-	ssh, gitlabHostToken, err := st.preflight(startCtx, o, writable)
+	ssh, gitlabHostToken, err := st.preflight(startCtx, o, added, writable)
 	if err != nil {
 		return fail(err)
 	}

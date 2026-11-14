@@ -415,7 +415,7 @@ Rules:
 A `ro` dir with a mount strictly below it is refused at start. podman has no recursive read-only bind, so the mount below would stay writable in the container.
 
 - On Linux the mounts are the host mounts. stillsuit reads `/proc/self/mountinfo` of the stillsuit process.
-- On macOS the mounts are the shares of the podman machine. Each share is a mount in the machine, so a share below a `ro` dir would stay writable. Host mounts below a dir do not reach the machine as mounts of their own, so they need no check.
+- On macOS the mounts are the shares of the podman machine. Each share is a mount in the machine, so a share below a `ro` dir would stay writable. Every mount in the machine counts, also one whose source differs from its target. Host mounts below a dir do not reach the machine as mounts of their own, so they need no check.
 - A mount point strictly below the resolved dir counts. A mount exactly at the dir does not count, it is the dir itself.
 - At start the check runs in the preflight, see [session.md](session.md#start) step 4. It fails with exit code 1. The message names the dir and the first mount below it. It says that a `ro` dir cannot have a host mount, or on macOS a share of the podman machine, below it. It says to use `:rw` or a dir with no mount below it.
 - `add dir` has no such check. The dir mount helper sets the whole clone read-only, recursively, so a mount below the dir is read-only too, see [Dirs in a running session](#dirs-in-a-running-session).
@@ -423,7 +423,7 @@ A `ro` dir with a mount strictly below it is refused at start. podman has no rec
 
 The share list on macOS:
 
-- At start the preflight reads the shares the same way as the record step, from the config file of the machine of the active podman connection, see [control.md](control.md#add-dir). It reads them only when there is a `ro` added dir. A failed read ends the start with exit code 1. The message is the error of the read and names the config file.
+- At start the preflight reads the shares the same way as the record step, from the config file of the machine of the active podman connection, see [control.md](control.md#add-dir). It reads them only when there is a `ro` added dir. A failed read ends the start with exit code 1. The message is the error of the read and names the config file, or the connection when its machine cannot be found.
 - A mount that appears below the dir after the start check is an accepted risk, see [overview.md](overview.md#accepted-risks).
 
 Rejected ideas:

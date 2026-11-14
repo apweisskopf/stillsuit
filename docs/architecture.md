@@ -102,7 +102,8 @@ start                                       stop (also after a failed start)
 2. open the log                                change, close the control channel
 3. read the remotes and check the pins,    2. remove the container
    preflight (GitLab host token from glab,
-   podman storage dirs), write the pin,
+   podman storage dirs, ro dir mounts),
+   write the pin,
    print the default grants,
    sweep dead sessions                      3. stop the GitHub proxy and the SSH agent filter
 4. create the session dir,                  4. revoke the GitLab session tokens
@@ -290,7 +291,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | Package | Component |
 | --- | --- |
 | `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove`, `exec` and `prune`. A `kindCmd` per kind holds the values and the output of that kind |
-| `internal/app` | start and stop order, preflight, the mise volume step of the start (read of the host global tools and their generated files, lock, in-use and stamp check, wipe, install step, lock release once the container runs) and the volume prune after a build, the pin check and the default grants of the current repo (read once, converted to the types of `ghproxy/rules` and `gitlab`), project and added dir guard, the mode suffix of `--add-dir` (`ParseDirMode`, parsed once at the start) and the overlap planner that gives each dir its mode and mount and orders the mounts, finding the known_hosts files with `ssh -G` |
+| `internal/app` | start and stop order, preflight, the mise volume step of the start (read of the host global tools and their generated files, lock, in-use and stamp check, wipe, install step, lock release once the container runs) and the volume prune after a build, the pin check and the default grants of the current repo (read once, converted to the types of `ghproxy/rules` and `gitlab`), project and added dir guard, the mode suffix of `--add-dir` and of `add dir` (`ParseDirMode`) and the overlap planner that gives each dir its mode and mount and orders the mounts, the preflight check that refuses a `ro` added dir with a mount below it (the host mounts from `/proc/self/mountinfo` on Linux, the shares from the podman machine config on macOS), finding the known_hosts files with `ssh -G` |
 | `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) and the `current_repo` levels |
 | `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the default level per repo, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
 | `internal/session` | session dir, lock, log, sweep, shared types |

@@ -1292,15 +1292,19 @@ func TestMachineShares(t *testing.T) {
 		{"Source":"/private","Target":"/private"},
 		{"Source":"/Volumes/data","Target":"/mnt/data"}
 	]}`)
-	name, got, err := activeMachine(t.Context())
+	m, err := activeMachine(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name != "dev" {
-		t.Errorf("name %q, want dev", name)
+	if m.name != "dev" {
+		t.Errorf("name %q, want dev", m.name)
 	}
+	got := m.shares
 	if want := []string{"/Users", "/private"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("shares %v, want %v", got, want)
+	}
+	if want := []string{"/Users", "/private", "/mnt/data"}; !reflect.DeepEqual(m.targets, want) {
+		t.Errorf("targets %v, want %v", m.targets, want)
 	}
 	if !shared("/Users/me/src", got) || !shared("/Users", got) || shared("/Volumes/data/x", got) || shared("/Usersx", got) {
 		t.Error("shared")
@@ -1313,11 +1317,12 @@ func TestMachineShares(t *testing.T) {
 		{"null Mounts", `{"Mounts":null}`, "no Mounts list"},
 		{"no Source", `{"Mounts":[{"Target":"/Users"}]}`, "mount 1 has no Source or Target"},
 		{"no Target", `{"Mounts":[{"Source":"/Users","Target":""}]}`, "mount 1 has no Source or Target"},
+		{"relative Target", `{"Mounts":[{"Source":"/Users","Target":"Users"}]}`, "mount 1 has a relative Target"},
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
 			file = writeMachine(t, tc.config)
-			_, _, err := activeMachine(t.Context())
+			_, err := activeMachine(t.Context())
 			if err == nil || !strings.Contains(err.Error(), "stillsuit cannot read the shares of the podman machine from "+file) || !strings.Contains(err.Error(), tc.why) {
 				t.Errorf("err %v", err)
 			}
@@ -1327,13 +1332,13 @@ func TestMachineShares(t *testing.T) {
 	// CONTAINER_CONNECTION picks the connection.
 	t.Setenv("CONTAINER_CONNECTION", "other")
 	writeMachine(t, `{"Mounts":[]}`)
-	if _, _, err := activeMachine(t.Context()); err == nil || !strings.Contains(err.Error(), "the connection other") {
+	if _, err := activeMachine(t.Context()); err == nil || !strings.Contains(err.Error(), "the connection other") {
 		t.Errorf("err %v", err)
 	}
 	// No default connection.
 	t.Setenv("CONTAINER_CONNECTION", "")
 	stubPodmanScript(t, "printf 'a false\\n'\n")
-	if _, _, err := activeMachine(t.Context()); err == nil || !strings.Contains(err.Error(), "no default") {
+	if _, err := activeMachine(t.Context()); err == nil || !strings.Contains(err.Error(), "no default") {
 		t.Errorf("err %v", err)
 	}
 }
@@ -1342,19 +1347,26 @@ func TestMachineShares(t *testing.T) {
 // mounts nothing.
 func TestDirAddMachineConfigFailsClosed(t *testing.T) {
 	t.Setenv("CONTAINER_CONNECTION", "")
-	file := writeMachine(t, `{"Mounts":[{"Source":"/Users"}]}`)
-	e := newDirEnv(t)
-	e.plat.runner = nil
-	e.plat.machine = func(ctx context.Context) ([]string, dirmount.Runner, error) {
-		_, shares, err := activeMachine(ctx)
-		return shares, e.m, err
-	}
-	k := e.kind()
-	k.record(t.Context(), "c")
-	_, err := addDirs(t, k, e.dir(t, "w/a"))
-	wantCode(t, err, control.CodeFailed, "from "+file)
-	if len(e.m.reqs) != 0 || len(listPaths(t, k)) != 1 {
-		t.Errorf("reqs %v", e.m.reqs)
+	for name, config := range map[string]string{
+		"no Target":       `{"Mounts":[{"Source":"/Users"}]}`,
+		"relative Target": `{"Mounts":[{"Source":"/Users","Target":"Users"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := writeMachine(t, config)
+			e := newDirEnv(t)
+			e.plat.runner = nil
+			e.plat.machine = func(ctx context.Context) ([]string, dirmount.Runner, error) {
+				m, err := activeMachine(ctx)
+				return m.shares, e.m, err
+			}
+			k := e.kind()
+			k.record(t.Context(), "c")
+			_, err := addDirs(t, k, e.dir(t, "w/a"))
+			wantCode(t, err, control.CodeFailed, "from "+file)
+			if len(e.m.reqs) != 0 || len(listPaths(t, k)) != 1 {
+				t.Errorf("reqs %v", e.m.reqs)
+			}
+		})
 	}
 }
 
