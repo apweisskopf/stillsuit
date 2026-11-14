@@ -562,8 +562,8 @@ Overlaps, compared on resolved paths, with the dirs the session has at that mome
 | inside the project dir or inside a dir with a mount of its own, same mode as the nearest of them | no change. The command says that the dir is already covered and names the outer dir |
 | inside the project dir or inside a dir with a mount of its own, other mode than the nearest of them | mounted on top of the outer mount, see [Nested dirs](#nested-dirs) |
 | contains the project dir or added dirs, all with the same mode as the new dir | allowed. It is mounted on top of them, see [Nested dirs](#nested-dirs) |
-| contains the project dir with another mode, so the new dir is `ro`, and no added dir with another mode | allowed. It is mounted on top, and a clone of the project mount on top of it. The project dir stays `rw`. See [Nested dirs](#nested-dirs) |
-| contains an added dir with another mode | refused, exit 1. The message names the inner dir and its mode. It says to remove the inner dir, add the outer dir, then add the inner dir again |
+| contains the project dir with another mode, so the new dir is `ro`, and no added dir with another mode outside the project dir | allowed. It is mounted on top, and a clone of the project mount on top of it. The project dir stays `rw`. See [Nested dirs](#nested-dirs) |
+| contains an added dir with another mode, not counting the dirs inside the project dir when the project gets a clone | refused, exit 1. The message names the inner dir and its mode. It says to remove the inner dir, add the outer dir, then add the inner dir again |
 | none of the above | mounted |
 
 None of the no-change cases is an error. They exit 0 and get no line in `list dir`. Within one command, an earlier path of the same command counts as a dir of the session, with its mode.
@@ -571,6 +571,8 @@ None of the no-change cases is an error. They exit 0 and get no line in `list di
 The refusal of a containing dir keeps nearest-wins simple. A new outer mount hides the mounts below it, so a dir below with another mode would lose its mode. The project dir is the exception, it gets the clone. With the order of the hint each dir keeps its mode, because the inner dir then lies on top of the outer one.
 
 The project clone needs a mount of the project dir with a mount id the session knows. There is none when a `rw` added dir contains the project dir, or when the record at start read no id for it. Then an add that needs the clone fails with exit code 1, and the message says to start a new session with `--add-dir`. See [container.md](container.md#dirs-in-a-running-session).
+
+One command can add only one dir that needs the clone. With two the add fails with exit code 1 and says to add them in separate commands.
 
 After each mounted dir the command prints a hint for claude on stderr:
 
@@ -610,7 +612,7 @@ stillsuit: ~/src/app is the project dir, always read-write
 
 The session refuses, with exit code 1, to remove:
 
-- a dir that a later added dir covers. The message names that dir and says to remove it first, see [Nested dirs](#nested-dirs).
+- a dir that a later added dir covers. The message names that dir and says to remove it first, see [Nested dirs](#nested-dirs). This holds also for an added dir inside the project dir after a `ro` dir was added over the project dir.
 - a dir when another added dir with a mount of its own lies strictly inside it and was mounted on top of it. The detach would take the inner mount along. The message names the inner dir and says to remove it first. The project clone of an `add dir` is not such a mount. It goes along, and the project mount below shows again, see [Nested dirs](#nested-dirs).
 - a dir from `--add-dir` that contains the project dir. A `rw` one replaced the project mount at start. A `ro` one has the project mount on top of it, and the detach would take it along. See [container.md](container.md#mounts). A remove would take the project dir away from claude. The message says that the dir stays for the whole session.
 - a dir from `--add-dir` with no mount of its own, because it is inside the project dir or inside another added dir. It stays visible through the outer dir. The message names the outer dir.
@@ -644,6 +646,7 @@ A dir with another mode than the nearest dir around it lies on top of the outer 
 A `ro` dir added during the session that contains the `rw` project dir gets a clone of the project mount on top, see [container.md](container.md#dirs-in-a-running-session):
 
 - The project dir stays writable. The dirs inside it keep their mounts and modes.
+- An added dir inside the project dir with a mount of its own lies under the outer dir. It cannot be removed while the outer dir is there.
 - `remove dir` of the outer dir takes the clone along. The project mount below shows again, unchanged.
 - A dir added later inside the outer dir, for example a `rw` sibling of the project dir, lies on top of the outer dir. The outer dir cannot be removed while it is there.
 - The session tracks each mount by its mount id, not by its path. So it always detaches its own mount, never one that the agent or another add put at the same path.
@@ -721,7 +724,7 @@ control: fail add gitlab team/new reason=no-project
 | Code | Case |
 | --- | --- |
 | 0 | the command did what it was asked, `ps` with no session, `prune` with nothing to remove, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
 | 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |

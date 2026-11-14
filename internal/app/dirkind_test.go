@@ -112,8 +112,8 @@ func TestControlRegistersGitLabAndDir(t *testing.T) {
 	resolvedOther, _ := filepath.EvalSymlinks(other)
 	want := []DirItem{
 		{Path: resolvedProj, Mode: "rw", Role: "project", Abs: resolvedProj},
-		{Path: filepath.Join(resolvedProj, "sub"), Mode: "rw", Role: "added", Abs: filepath.Join(resolvedProj, "sub")},
-		{Path: resolvedOther, Mode: "rw", Role: "added", Abs: resolvedOther},
+		{Path: filepath.Join(resolvedProj, "sub"), Mode: "ro", Role: "added", Abs: filepath.Join(resolvedProj, "sub")},
+		{Path: resolvedOther, Mode: "ro", Role: "added", Abs: resolvedOther},
 	}
 	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Errorf("dir list %+v, want %+v", got, want)

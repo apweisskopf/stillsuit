@@ -19,8 +19,8 @@ import (
 )
 
 // fakeMounter is the injected dir mount helper. By default a record reads
-// an id for each dir, an attach mounts each dir with a new id and a detach
-// removes each.
+// an id for each dir, an attach mounts each dir with a new id, and a new id
+// for the project clone of a dir with a project, and a detach removes each.
 type fakeMounter struct {
 	reqs   []dirmount.Request
 	nextID uint64
@@ -56,6 +56,10 @@ func (m *fakeMounter) Run(ctx context.Context, req dirmount.Request) (dirmount.R
 		case dirmount.OpAttach:
 			m.nextID++
 			r.State, r.MountID = dirmount.StateMounted, m.nextID
+			if it.Project != nil {
+				m.nextID++
+				r.ProjectMountID = m.nextID
+			}
 		case dirmount.OpDetach:
 			r.State = dirmount.StateRemoved
 		}
@@ -102,11 +106,25 @@ func (e *dirEnv) dir(t *testing.T, rel string) string {
 	return p
 }
 
-// kind returns a dir kind with the start dirs, before the record.
+// testMode splits a path of these tests into path and mode. A path takes
+// a :ro or :rw suffix. Without one it is rw, so the tests of the overlaps
+// that do not depend on modes read as before the modes.
+func testMode(p string) (string, string) {
+	for _, m := range []string{DirRO, DirRW} {
+		if s, ok := strings.CutSuffix(p, ":"+m); ok {
+			return s, m
+		}
+	}
+	return p, DirRW
+}
+
+// kind returns a dir kind with the start dirs, before the record. A dir
+// takes the suffix of testMode.
 func (e *dirEnv) kind(added ...string) *dirKind {
 	var dirs []AddedDir
-	for _, p := range added {
-		dirs = append(dirs, AddedDir{Given: p, Path: p, Mode: DirRW})
+	for _, v := range added {
+		p, m := testMode(v)
+		dirs = append(dirs, AddedDir{Given: p, Path: p, Mode: m})
 	}
 	return newDirKind(dirKindConfig{
 		Project:   e.proj,
@@ -140,8 +158,20 @@ func (e *dirEnv) recorded(t *testing.T, added ...string) *dirKind {
 
 func (e *dirEnv) tilde(p string) string { return "~" + strings.TrimPrefix(p, e.home) }
 
+// payload is the payload of add dir and of remove dir for the paths. A
+// path takes the suffix of testMode, which goes to the add only.
 func payload(paths ...string) json.RawMessage {
-	b, _ := json.Marshal(DirAddArgs{Paths: paths})
+	var add DirAddArgs
+	var rm DirRemoveArgs
+	for _, v := range paths {
+		p, m := testMode(v)
+		add.Dirs = append(add.Dirs, DirArg{Path: p, Mode: m})
+		rm.Paths = append(rm.Paths, p)
+	}
+	b, _ := json.Marshal(struct {
+		DirAddArgs
+		DirRemoveArgs
+	}{add, rm})
 	return b
 }
 
@@ -526,10 +556,10 @@ func TestDirAddOverlaps(t *testing.T) {
 		path string
 		want DirAddItem
 	}{
-		{"equal to the project dir", e.proj, DirAddItem{Outcome: DirOutcomeSame, Hint: false}},
-		{"equal to an added dir", shared, DirAddItem{Outcome: DirOutcomeSame, Hint: true}},
-		{"inside the project dir", inProj, DirAddItem{Outcome: DirOutcomeCovered, By: "~/src/app", Hint: true}},
-		{"inside an added dir", inShared, DirAddItem{Outcome: DirOutcomeCovered, By: "~/src/shared", Hint: true}},
+		{"equal to the project dir", e.proj, DirAddItem{Mode: "rw", Outcome: DirOutcomeProject, Hint: false}},
+		{"equal to an added dir", shared, DirAddItem{Mode: "rw", Outcome: DirOutcomeSame, Hint: true}},
+		{"inside the project dir", inProj, DirAddItem{Mode: "rw", Outcome: DirOutcomeCovered, By: "~/src/app", Hint: true}},
+		{"inside an added dir", inShared, DirAddItem{Mode: "rw", Outcome: DirOutcomeCovered, By: "~/src/shared", Hint: true}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -546,7 +576,7 @@ func TestDirAddOverlaps(t *testing.T) {
 			if tc.want.Outcome == DirOutcomeCovered {
 				by = filepath.Join(e.home, strings.TrimPrefix(tc.want.By, "~/"))
 			}
-			if got := logLines(e); !reflect.DeepEqual(got, []string{"control: add dir " + tc.path + " covered-by=" + by}) {
+			if got := logLines(e); !reflect.DeepEqual(got, []string{"control: add dir " + tc.path + " mode=rw covered-by=" + by}) {
 				t.Errorf("log %q", got)
 			}
 			if len(e.m.reqs) != 0 {
@@ -567,10 +597,10 @@ func TestDirAddOverlaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []DirAddItem{
-		{Path: "~/w/new", Abs: fresh, Outcome: DirOutcomeMounted, Hint: true},
-		{Path: "~/w/new/inner", Abs: freshInner, Outcome: DirOutcomeCovered, By: "~/w/new", Hint: true},
-		{Path: "~/w/new", Abs: fresh, Outcome: DirOutcomeSame, Hint: true},
-		{Path: "~/src", Abs: outer, Outcome: DirOutcomeMounted, Hint: true},
+		{Path: "~/w/new", Abs: fresh, Mode: "rw", Outcome: DirOutcomeMounted, Hint: true},
+		{Path: "~/w/new/inner", Abs: freshInner, Mode: "rw", Outcome: DirOutcomeCovered, By: "~/w/new", Hint: true},
+		{Path: "~/w/new", Abs: fresh, Mode: "rw", Outcome: DirOutcomeSame, Hint: true},
+		{Path: "~/src", Abs: outer, Mode: "rw", Outcome: DirOutcomeMounted, Hint: true},
 	}
 	if !reflect.DeepEqual(res.Dirs, want) {
 		t.Errorf("got %+v\nwant %+v", res.Dirs, want)
@@ -583,10 +613,10 @@ func TestDirAddOverlaps(t *testing.T) {
 		t.Errorf("attach %+v", req)
 	}
 	wantLog := []string{
-		"control: add dir " + fresh + " mount=403",
-		"control: add dir " + freshInner + " covered-by=" + fresh,
-		"control: add dir " + fresh + " covered-by=" + fresh,
-		"control: add dir " + outer + " mount=404",
+		"control: add dir " + fresh + " mode=rw mount=403",
+		"control: add dir " + freshInner + " mode=rw covered-by=" + fresh,
+		"control: add dir " + fresh + " mode=rw covered-by=" + fresh,
+		"control: add dir " + outer + " mode=rw mount=404",
 	}
 	if got := logLines(e); !reflect.DeepEqual(got, wantLog) {
 		t.Errorf("log %q\nwant %q", got, wantLog)
@@ -714,6 +744,13 @@ func TestDirAddFailures(t *testing.T) {
 		reason  string
 		stays   []string // relative to home
 		logStay []string
+		// clone puts the project dir inside ~/w/a and adds ~/w/a as ro,
+		// so its attach asks for a project clone. The record gives the
+		// project dir 401.
+		clone bool
+		// projID and under are the ids the project dir and the entry of
+		// ~/w/a have after the failed add, for a clone case.
+		projID, under uint64
 	}{
 		{"undo of a failed mount", func(req dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
@@ -721,48 +758,74 @@ func TestDirAddFailures(t *testing.T) {
 				{Path: req.Items[1].Path, State: dirmount.StateFailed, Err: "a symlink on the way"},
 				{Path: req.Items[2].Path, State: dirmount.StateSkipped},
 			}}, nil
-		}, control.CodeFailed, "add dir ~/w/b failed: a symlink on the way", "mount", nil, nil},
+		}, control.CodeFailed, "add dir ~/w/b failed: a symlink on the way", "mount", nil, nil, false, 0, 0},
 		{"failed undo", func(req dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
 				{Path: req.Items[0].Path, State: dirmount.StateMounted, MountID: 501, Err: "detach: busy"},
 				{Path: req.Items[1].Path, State: dirmount.StateFailed, Err: "a symlink on the way"},
 				{Path: req.Items[2].Path, State: dirmount.StateSkipped},
 			}}, nil
-		}, control.CodeFailed, "~/w/a stays mounted, the undo failed: detach: busy", "mount", []string{"w/a"}, []string{"control: add dir HOME/w/a mount=501"}},
+		}, control.CodeFailed, "~/w/a stays mounted, the undo failed: detach: busy", "mount", []string{"w/a"}, []string{"control: add dir HOME/w/a mode=rw mount=501"}, false, 0, 0},
+		{"clone undone after a later mount fails", func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: req.Items[0].Path, State: dirmount.StateUndone},
+				{Path: req.Items[1].Path, State: dirmount.StateFailed, Err: "a symlink on the way"},
+				{Path: req.Items[2].Path, State: dirmount.StateSkipped},
+			}}, nil
+		}, control.CodeFailed, "add dir ~/w/b failed: a symlink on the way", "mount", nil, nil, true, 401, 0},
+		{"clone stays with a clone id", func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: req.Items[0].Path, State: dirmount.StateMounted, MountID: 501, ProjectMountID: 502, Err: "detach: busy"},
+				{Path: req.Items[1].Path, State: dirmount.StateFailed, Err: "a symlink on the way"},
+				{Path: req.Items[2].Path, State: dirmount.StateSkipped},
+			}}, nil
+		}, control.CodeFailed, "~/w/a stays mounted, the undo failed: detach: busy", "mount", []string{"w/a"}, []string{"control: add dir HOME/w/a mode=ro mount=501"}, true, 502, 401},
+		{"clone stays with no clone id", func(req dirmount.Request) (dirmount.Result, error) {
+			return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{
+				{Path: req.Items[0].Path, State: dirmount.StateMounted, MountID: 501, Err: "detach: busy"},
+				{Path: req.Items[1].Path, State: dirmount.StateFailed, Err: "a symlink on the way"},
+				{Path: req.Items[2].Path, State: dirmount.StateSkipped},
+			}}, nil
+		}, control.CodeFailed, "~/w/a stays mounted, the undo failed: detach: busy. The project dir is read-only until you remove it", "mount", []string{"w/a"}, []string{"control: add dir HOME/w/a mode=ro mount=501"}, true, 401, 0},
 		{"helper timeout", func(dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{}, dirmount.ErrTimeout
-		}, control.CodeFailed, "ran out of time", "helper-timeout", nil, nil},
+		}, control.CodeFailed, "ran out of time", "helper-timeout", nil, nil, false, 0, 0},
 		{"helper fails", func(dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{Err: "mount namespace 9 is not the recorded 7"}, nil
-		}, control.CodeFailed, "mount namespace 9 is not the recorded 7", "helper", nil, nil},
+		}, control.CodeFailed, "mount namespace 9 is not the recorded 7", "helper", nil, nil, false, 0, 0},
 		{"missing call", func(dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{Err: "open_tree: not implemented", MissingCall: "open_tree"}, nil
-		}, control.CodeFailed, "the kernel lacks the call open_tree", "missing-call", nil, nil},
+		}, control.CodeFailed, "the kernel lacks the call open_tree", "missing-call", nil, nil, false, 0, 0},
 		{"incomplete answer", func(req dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{MntNS: 7}, nil
-		}, control.CodeFailed, "incomplete answer", "mount", nil, nil},
+		}, control.CodeFailed, "incomplete answer", "mount", nil, nil, false, 0, 0},
 		{"not built in", func(dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{}, fmt.Errorf("%w for the arch aarch64 of the podman machine", dirmount.ErrNotBuiltIn)
-		}, control.CodeFailed, "the dir mount helper is not built in for the arch aarch64 of the podman machine, so this session cannot change dirs", "no-helper", nil, nil},
+		}, control.CodeFailed, "the dir mount helper is not built in for the arch aarch64 of the podman machine, so this session cannot change dirs", "no-helper", nil, nil, false, 0, 0},
 		{"copy fails its check", func(dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{}, dirmount.ErrCopy
-		}, control.CodeFailed, dirmount.ErrCopy.Error() + ". Nothing changed", "helper-copy", nil, nil},
+		}, control.CodeFailed, dirmount.ErrCopy.Error() + ". Nothing changed", "helper-copy", nil, nil, false, 0, 0},
 		{"copy timeout", func(dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{}, dirmount.ErrCopyTimeout
-		}, control.CodeFailed, dirmount.ErrCopyTimeout.Error() + ". Nothing changed. Try again", "helper-copy-timeout", nil, nil},
+		}, control.CodeFailed, dirmount.ErrCopyTimeout.Error() + ". Nothing changed. Try again", "helper-copy-timeout", nil, nil, false, 0, 0},
 		{"share covers the copy", func(dirmount.Request) (dirmount.Result, error) {
 			return dirmount.Result{}, fmt.Errorf("%w: share /var covers /var/home/core", dirmount.ErrShared)
-		}, control.CodeFailed, dirmount.ErrShared.Error() + ": share /var covers /var/home/core. Nothing changed", "helper-shared", nil, nil},
+		}, control.CodeFailed, dirmount.ErrShared.Error() + ": share /var covers /var/home/core. Nothing changed", "helper-shared", nil, nil, false, 0, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newDirEnv(t)
+			a, b, c := e.dir(t, "w/a"), e.dir(t, "w/b"), e.dir(t, "w/c")
+			first := a
+			if tc.clone {
+				e.proj = e.dir(t, "w/a/app")
+				first = a + ":ro"
+			}
 			k := e.recorded(t)
 			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){dirmount.OpAttach: tc.answer}
-			a, b, c := e.dir(t, "w/a"), e.dir(t, "w/b"), e.dir(t, "w/c")
-			_, err := addDirs(t, k, a, b, c)
+			_, err := addDirs(t, k, first, b, c)
 			wantCode(t, err, tc.code, strings.ReplaceAll(tc.msg, "HOME", e.home))
-			want := []string{"~/src/app project"}
+			want := []string{e.tilde(e.proj) + " project"}
 			for _, s := range tc.stays {
 				want = append(want, "~/"+s+" added")
 			}
@@ -777,7 +840,58 @@ func TestDirAddFailures(t *testing.T) {
 			if got := logLines(e); !reflect.DeepEqual(got, wantLog) {
 				t.Errorf("log %q\nwant %q", got, wantLog)
 			}
+			if tc.clone {
+				checkFailedClone(t, e, k, err, a, tc.projID, tc.under, len(tc.stays) != 0)
+			}
 		})
+	}
+}
+
+// checkFailedClone checks the project dir after a failed add of the ro dir
+// a with a project clone. The project dir has the id of the newest mount on
+// top of it, and a later remove of a gives the id from before back.
+func checkFailedClone(t *testing.T, e *dirEnv, k *dirKind, err error, a string, projID, under uint64, stays bool) {
+	t.Helper()
+	readOnly := strings.Contains(err.Error(), "The project dir is read-only")
+	if got := k.entries[0].mountID; got != projID {
+		t.Errorf("project id %d, want %d", got, projID)
+	}
+	e.m.answer = nil
+	e.m.reqs = nil
+	if !stays {
+		if len(k.entries) != 1 || readOnly {
+			t.Errorf("entries %+v, err %v", k.entries, err)
+		}
+		// A new add clones the project mount of the record.
+		if _, err := addDirs(t, k, a+":ro"); err != nil {
+			t.Fatal(err)
+		}
+		want := []dirmount.Item{{Path: a, ReadOnly: true, Project: &dirmount.Project{Path: e.proj, MountID: 401}}}
+		if len(e.m.reqs) != 1 || !reflect.DeepEqual(e.m.reqs[0].Items, want) {
+			t.Errorf("attach %+v", e.m.reqs)
+		}
+		return
+	}
+	// With a clone the entry holds the clone id, without one the project
+	// dir keeps its id.
+	clone := uint64(0)
+	if under != 0 {
+		clone = projID
+	}
+	if len(k.entries) != 2 || k.entries[1].under != under || k.entries[1].clone != clone {
+		t.Errorf("entries %+v", k.entries)
+	}
+	if readOnly != (under == 0) {
+		t.Errorf("err %v", err)
+	}
+	if _, err := removeDirs(t, k, a); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.m.reqs) != 1 || !reflect.DeepEqual(e.m.reqs[0].Items, []dirmount.Item{{Path: a, MountID: 501}}) {
+		t.Errorf("detach %+v", e.m.reqs)
+	}
+	if got := k.entries[0].mountID; got != 401 || len(k.entries) != 1 {
+		t.Errorf("project id %d after the remove, entries %+v", got, k.entries)
 	}
 }
 
@@ -1111,7 +1225,7 @@ func TestDirChangeFinishesAfterCancel(t *testing.T) {
 	if got := listPaths(t, k); !reflect.DeepEqual(got, []string{"~/src/app project", "~/w/a added"}) {
 		t.Errorf("list %v", got)
 	}
-	if got := logLines(e); !reflect.DeepEqual(got, []string{"control: add dir " + a + " mount=402"}) {
+	if got := logLines(e); !reflect.DeepEqual(got, []string{"control: add dir " + a + " mode=rw mount=402"}) {
 		t.Errorf("log %q", got)
 	}
 
@@ -1140,7 +1254,7 @@ func TestDirEscapedPath(t *testing.T) {
 	if res.Dirs[0].Path != `~/w/a\x20b` || res.Dirs[0].Abs != odd {
 		t.Errorf("got %+v", res.Dirs[0])
 	}
-	if !strings.Contains(e.log.String(), "control: add dir "+filepath.Join(e.home, `w/a\x20b`)+" mount=") {
+	if !strings.Contains(e.log.String(), "control: add dir "+filepath.Join(e.home, `w/a\x20b`)+" mode=rw mount=") {
 		t.Errorf("log %q", e.log.String())
 	}
 	if _, err := removeDirs(t, k, odd); err != nil {
@@ -1501,4 +1615,384 @@ cat <<'EOF'
 	if _, err := podmanStorageDirs(t.Context()); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("err %v", err)
 	}
+}
+
+// listModes returns the list lines as "path mode role".
+func listModes(t *testing.T, k *dirKind) []string {
+	t.Helper()
+	var out []string
+	for _, d := range dirLines(t, k) {
+		out = append(out, d.Path+" "+d.Mode+" "+d.Role)
+	}
+	return out
+}
+
+// Each overlap case with the same and with another mode. The project dir
+// in any mode is the project dir notice.
+func TestDirAddModes(t *testing.T) {
+	type item = DirAddItem
+	tests := []struct {
+		name string
+		// path is relative to home, with the mode suffix.
+		path string
+		want item
+		// by is the covered-by= dir of the log, relative to home.
+		by string
+		// ro is the read-only flag of the attach.
+		ro                bool
+		code, msg, reason string
+	}{
+		{name: "equal with same mode", path: "src/shared:ro", want: item{Mode: "ro", Outcome: DirOutcomeSame, Hint: true}, by: "src/shared"},
+		{name: "equal with other mode", path: "src/shared:rw", code: control.CodeUsage, msg: "~/src/shared is in the session as ro. Remove it first to add it as rw", reason: "mode"},
+		{name: "equal with other mode with no mount of its own", path: "src/shared/in:rw", code: control.CodeUsage, msg: "~/src/shared/in is in the session as ro", reason: "mode"},
+		{name: "inside an added dir with same mode", path: "src/shared/lib:ro", want: item{Mode: "ro", Outcome: DirOutcomeCovered, By: "~/src/shared", Hint: true}, by: "src/shared"},
+		{name: "inside an added dir with other mode", path: "src/shared/lib:rw", want: item{Mode: "rw", Outcome: DirOutcomeMounted, Hint: true}},
+		{name: "inside the project dir with same mode", path: "src/app/sub:rw", want: item{Mode: "rw", Outcome: DirOutcomeCovered, By: "~/src/app", Hint: true}, by: "src/app"},
+		{name: "inside the project dir with other mode", path: "src/app/sub:ro", want: item{Mode: "ro", Outcome: DirOutcomeMounted, Hint: true}, ro: true},
+		{name: "contains with same mode", path: "w:ro", want: item{Mode: "ro", Outcome: DirOutcomeMounted, Hint: true}, ro: true},
+		{name: "contains with other mode", path: "w:rw", code: control.CodeFailed, msg: "~/w contains ~/w/a (ro), a dir with another mode. Remove ~/w/a, add ~/w:rw, then add ~/w/a:ro again", reason: "contains-mode"},
+		{name: "none with ro", path: "x/new:ro", want: item{Mode: "ro", Outcome: DirOutcomeMounted, Hint: true}, ro: true},
+		{name: "none with rw", path: "x/new:rw", want: item{Mode: "rw", Outcome: DirOutcomeMounted, Hint: true}},
+		{name: "the project dir as ro", path: "src/app:ro", want: item{Mode: "rw", Outcome: DirOutcomeProject}, by: "src/app"},
+		{name: "the project dir as rw", path: "src/app:rw", want: item{Mode: "rw", Outcome: DirOutcomeProject}, by: "src/app"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDirEnv(t)
+			for _, d := range []string{"src/shared/lib", "src/shared/in", "src/app/sub", "w/a", "x/new"} {
+				e.dir(t, d)
+			}
+			shared, in, a := filepath.Join(e.home, "src/shared"), filepath.Join(e.home, "src/shared/in"), filepath.Join(e.home, "w/a")
+			// The record gives the project dir 401, shared 402 and a 403.
+			k := e.recorded(t, shared+":ro", in+":ro", a+":ro")
+			before := listModes(t, k)
+			rel, mode := testMode(tc.path)
+			abs := filepath.Join(e.home, rel)
+			res, err := addDirs(t, k, filepath.Join(e.home, tc.path))
+			if tc.code != "" {
+				wantCode(t, err, tc.code, tc.msg)
+				if got := logLines(e); !reflect.DeepEqual(got, []string{"control: fail add dir " + abs + " reason=" + tc.reason}) {
+					t.Errorf("log %q", got)
+				}
+				if len(e.m.reqs) != 0 {
+					t.Errorf("helper ran: %+v", e.m.reqs)
+				}
+				if got := listModes(t, k); !reflect.DeepEqual(got, before) {
+					t.Errorf("list %v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.want.Path, tc.want.Abs = e.tilde(abs), abs
+			if len(res.Dirs) != 1 || res.Dirs[0] != tc.want {
+				t.Errorf("got %+v, want %+v", res.Dirs, tc.want)
+			}
+			// The project dir logs the mode it has, not the asked one.
+			wantLog := "control: add dir " + abs + " mode=" + tc.want.Mode + " covered-by=" + filepath.Join(e.home, tc.by)
+			wantList := before
+			if tc.want.Outcome == DirOutcomeMounted {
+				wantLog = "control: add dir " + abs + " mode=" + mode + " mount=404"
+				wantList = append(slices.Clone(before), e.tilde(abs)+" "+mode+" added")
+				if len(e.m.reqs) != 1 || !reflect.DeepEqual(e.m.reqs[0].Items, []dirmount.Item{{Path: abs, ReadOnly: tc.ro}}) {
+					t.Errorf("attach %+v", e.m.reqs)
+				}
+			} else if len(e.m.reqs) != 0 {
+				t.Errorf("helper ran: %+v", e.m.reqs)
+			}
+			if got := logLines(e); !reflect.DeepEqual(got, []string{wantLog}) {
+				t.Errorf("log %q, want %q", got, wantLog)
+			}
+			if got := listModes(t, k); !reflect.DeepEqual(got, wantList) {
+				t.Errorf("list %v, want %v", got, wantList)
+			}
+		})
+	}
+}
+
+// An earlier path of the same command counts as a dir of the session, with
+// its mode.
+func TestDirAddModesInOneCommand(t *testing.T) {
+	e := newDirEnv(t)
+	k := e.recorded(t)
+	p := func(rel string) string { return filepath.Join(e.home, rel) }
+	for _, d := range []string{"x/a/b", "y/a/b", "z/a", "q/a/b"} {
+		e.dir(t, d)
+	}
+	res, err := addDirs(t, k, p("x/a:ro"), p("x/a/b:ro"), p("y/a:ro"), p("y/a/b:rw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, d := range res.Dirs {
+		got = append(got, d.Path+" "+d.Mode+" "+d.Outcome)
+	}
+	want := []string{"~/x/a ro mounted", "~/x/a/b ro covered", "~/y/a ro mounted", "~/y/a/b rw mounted"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	wantItems := []dirmount.Item{{Path: p("x/a"), ReadOnly: true}, {Path: p("y/a"), ReadOnly: true}, {Path: p("y/a/b")}}
+	if len(e.m.reqs) != 1 || !reflect.DeepEqual(e.m.reqs[0].Items, wantItems) {
+		t.Errorf("attach %+v", e.m.reqs)
+	}
+	e.m.reqs = nil
+	_, err = addDirs(t, k, p("z/a:ro"), p("z/a:rw"))
+	wantCode(t, err, control.CodeUsage, "~/z/a is in the session as ro. Remove it first to add it as rw")
+	_, err = addDirs(t, k, p("q/a/b:rw"), p("q/a:ro"))
+	wantCode(t, err, control.CodeFailed, "~/q/a contains ~/q/a/b (rw), a dir with another mode")
+	if len(e.m.reqs) != 0 {
+		t.Errorf("helper ran: %+v", e.m.reqs)
+	}
+	wantList := []string{"~/src/app rw project", "~/x/a ro added", "~/y/a ro added", "~/y/a/b rw added"}
+	if got := listModes(t, k); !reflect.DeepEqual(got, wantList) {
+		t.Errorf("list %v", got)
+	}
+}
+
+// A ro dir that contains the rw project dir gets the project clone on top.
+// The project dir has the id of the newest clone, a second outer dir clones
+// that clone, and each remove gives the id below back.
+func TestDirAddROOverProject(t *testing.T) {
+	e := newDirEnv(t)
+	e.proj = e.dir(t, "w/x/app")
+	lib := e.dir(t, "w/x/app/lib")
+	x, w := filepath.Join(e.home, "w/x"), filepath.Join(e.home, "w")
+	// The record gives the project dir 401 and lib 402.
+	k := e.recorded(t, lib+":ro")
+	projID := func() uint64 { return k.entries[0].mountID }
+
+	// Two clones in one command are refused.
+	_, err := addDirs(t, k, x+":ro", w+":ro")
+	wantCode(t, err, control.CodeFailed, "~/w/x and ~/w both contain the project dir. Add them in separate commands")
+	if len(e.m.reqs) != 0 || !strings.Contains(e.log.String(), "reason=project-clone") {
+		t.Errorf("helper runs %+v log %q", e.m.reqs, e.log.String())
+	}
+
+	res, err := addDirs(t, k, x+":ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Dirs[0].Outcome != DirOutcomeMounted || res.Dirs[0].Mode != "ro" {
+		t.Errorf("got %+v", res.Dirs)
+	}
+	want := []dirmount.Item{{Path: x, ReadOnly: true, Project: &dirmount.Project{Path: e.proj, MountID: 401}}}
+	if len(e.m.reqs) != 1 || !reflect.DeepEqual(e.m.reqs[0].Items, want) {
+		t.Errorf("attach %+v", e.m.reqs)
+	}
+	// x got 403, its project clone 404.
+	if projID() != 404 {
+		t.Errorf("project id %d", projID())
+	}
+	if !strings.Contains(e.log.String(), "control: add dir "+x+" mode=ro mount=403\n") {
+		t.Errorf("log %q", e.log.String())
+	}
+	wantList := []string{"~/w/x/app rw project", "~/w/x/app/lib ro added", "~/w/x ro added"}
+	if got := listModes(t, k); !reflect.DeepEqual(got, wantList) {
+		t.Errorf("list %v", got)
+	}
+
+	// The clone gave the mounts inside the project dir new ids. lib lies
+	// under x, so its remove is refused.
+	_, err = removeDirs(t, k, lib)
+	wantCode(t, err, control.CodeFailed, "~/w/x/app/lib lies under ~/w/x. Remove ~/w/x first")
+
+	// A second outer dir clones the clone.
+	e.m.reqs = nil
+	if _, err := addDirs(t, k, w+":ro"); err != nil {
+		t.Fatal(err)
+	}
+	want = []dirmount.Item{{Path: w, ReadOnly: true, Project: &dirmount.Project{Path: e.proj, MountID: 404}}}
+	if len(e.m.reqs) != 1 || !reflect.DeepEqual(e.m.reqs[0].Items, want) {
+		t.Errorf("attach %+v", e.m.reqs)
+	}
+	if projID() != 406 {
+		t.Errorf("project id %d", projID())
+	}
+	_, err = removeDirs(t, k, x)
+	wantCode(t, err, control.CodeFailed, "~/w/x lies under ~/w. Remove ~/w first")
+
+	// Each remove takes its clone along and gives the id below back.
+	e.m.reqs = nil
+	for _, step := range []struct {
+		dir string
+		id  uint64
+		pid uint64
+	}{{w, 405, 404}, {x, 403, 401}, {lib, 402, 401}} {
+		if _, err := removeDirs(t, k, step.dir); err != nil {
+			t.Fatal(err)
+		}
+		last := e.m.reqs[len(e.m.reqs)-1]
+		if !reflect.DeepEqual(last.Items, []dirmount.Item{{Path: step.dir, MountID: step.id}}) || projID() != step.pid {
+			t.Errorf("%s: detach %+v project id %d", step.dir, last.Items, projID())
+		}
+	}
+	if got := listModes(t, k); !reflect.DeepEqual(got, []string{"~/w/x/app rw project"}) {
+		t.Errorf("list %v", got)
+	}
+}
+
+// The project clone keeps the dirs inside the project dir with their modes,
+// so they do not refuse a ro dir over the project dir. Without the clone a
+// rw dir over the project dir would hide them.
+func TestDirAddROOverProjectKeepsInnerModes(t *testing.T) {
+	e := newDirEnv(t)
+	e.proj = e.dir(t, "w/x/app")
+	sub := e.dir(t, "w/x/app/sub")
+	docs := e.dir(t, "w/x/app/docs")
+	gen := e.dir(t, "w/x/app/docs/gen")
+	x, w := filepath.Join(e.home, "w/x"), filepath.Join(e.home, "w")
+	// sub has no mount of its own. The record gives the project dir 401
+	// and docs 402.
+	k := e.recorded(t, sub+":rw", docs+":ro")
+	if _, err := addDirs(t, k, gen+":rw"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := addDirs(t, k, w+":rw")
+	wantCode(t, err, control.CodeFailed, "~/w contains ~/w/x/app/docs (ro), a dir with another mode")
+	e.m.reqs = nil
+	if _, err := addDirs(t, k, x+":ro"); err != nil {
+		t.Fatal(err)
+	}
+	want := []dirmount.Item{{Path: x, ReadOnly: true, Project: &dirmount.Project{Path: e.proj, MountID: 401}}}
+	if len(e.m.reqs) != 1 || !reflect.DeepEqual(e.m.reqs[0].Items, want) {
+		t.Errorf("attach %+v", e.m.reqs)
+	}
+	wantList := []string{"~/w/x/app rw project", "~/w/x/app/sub rw added", "~/w/x/app/docs ro added", "~/w/x/app/docs/gen rw added", "~/w/x ro added"}
+	if got := listModes(t, k); !reflect.DeepEqual(got, wantList) {
+		t.Errorf("list %v", got)
+	}
+}
+
+// A ro dir that contains the project dir needs a project mount with a
+// known id.
+func TestDirAddROOverProjectNoMount(t *testing.T) {
+	const msg = "~/w/x contains the project dir, and the session knows no mount of the project dir to put back on top of it. Start a new session with --add-dir ~/w/x:ro"
+	setup := func(t *testing.T) (*dirEnv, string, string) {
+		e := newDirEnv(t)
+		e.proj = e.dir(t, "w/x/app")
+		return e, filepath.Join(e.home, "w"), filepath.Join(e.home, "w/x")
+	}
+	check := func(t *testing.T, e *dirEnv, err error) {
+		t.Helper()
+		wantCode(t, err, control.CodeFailed, msg)
+		if !strings.Contains(e.log.String(), "reason=no-project-mount") {
+			t.Errorf("log %q", e.log.String())
+		}
+	}
+	t.Run("no id from the record", func(t *testing.T) {
+		e, _, x := setup(t)
+		e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
+			dirmount.OpRecord: func(req dirmount.Request) (dirmount.Result, error) {
+				return dirmount.Result{MntNS: 7, Items: []dirmount.ItemResult{{Path: e.proj, State: dirmount.StateFailed, Err: "not a mount root"}}}, nil
+			},
+		}
+		k := e.recorded(t)
+		_, err := addDirs(t, k, x+":ro")
+		check(t, e, err)
+		if len(e.m.reqs) != 0 {
+			t.Errorf("helper ran: %+v", e.m.reqs)
+		}
+	})
+	t.Run("a rw dir from --add-dir contains the project dir", func(t *testing.T) {
+		e, w, x := setup(t)
+		k := e.recorded(t, w+":rw")
+		_, err := addDirs(t, k, x+":ro")
+		check(t, e, err)
+	})
+	t.Run("a rw dir added during the session contains the project dir", func(t *testing.T) {
+		e, w, x := setup(t)
+		k := e.recorded(t)
+		if _, err := addDirs(t, k, w+":rw"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := addDirs(t, k, x+":ro")
+		check(t, e, err)
+		// After its remove the project mount shows again.
+		if _, err := removeDirs(t, k, w); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := addDirs(t, k, x+":ro"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a rw dir earlier in the same command", func(t *testing.T) {
+		e, w, x := setup(t)
+		k := e.recorded(t)
+		_, err := addDirs(t, k, w+":rw", x+":ro")
+		check(t, e, err)
+		if len(e.m.reqs) != 0 {
+			t.Errorf("helper ran: %+v", e.m.reqs)
+		}
+	})
+}
+
+// add dir has no host mount check. The helper makes the whole clone
+// read-only, also the mounts below the dir.
+func TestDirAddNoHostMountCheck(t *testing.T) {
+	e := newDirEnv(t)
+	k := e.recorded(t)
+	d := e.dir(t, "w/data")
+	below := e.dir(t, "w/data/mnt")
+	mounts := func() ([]string, error) { return []string{"/", below}, nil }
+	// The start refuses the dir with this mount table.
+	if errs := checkROSubmounts(t.Context(), env{mounts: mounts}, mustPlan(e.proj, []AddedDir{{Given: d, Path: d, Mode: DirRO}})); len(errs) != 1 {
+		t.Fatalf("start check %v", errs)
+	}
+	res, err := addDirs(t, k, d+":ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Dirs[0].Outcome != DirOutcomeMounted || len(e.m.reqs) != 1 || !reflect.DeepEqual(e.m.reqs[0].Items, []dirmount.Item{{Path: d, ReadOnly: true}}) {
+		t.Errorf("got %+v, attach %+v", res.Dirs, e.m.reqs)
+	}
+}
+
+// A dir with another added dir mounted on top of it inside it cannot be
+// removed. A removed inner dir gives the path the mode of the outer dir
+// back.
+func TestDirRemoveModes(t *testing.T) {
+	p := func(e *dirEnv, rel string) string { return filepath.Join(e.home, rel) }
+	t.Run("start dirs", func(t *testing.T) {
+		e := newDirEnv(t)
+		e.dir(t, "w/s/t")
+		// The inner dir is given first. At start it is mounted on top
+		// anyway, the parents come first.
+		k := e.recorded(t, p(e, "w/s")+":rw", p(e, "w")+":ro")
+		_, err := removeDirs(t, k, p(e, "w"))
+		wantCode(t, err, control.CodeFailed, "~/w/s is mounted on top of ~/w, inside it. Removing ~/w would take it along. Remove ~/w/s first")
+		if !strings.Contains(e.log.String(), "reason=inner") {
+			t.Errorf("log %q", e.log.String())
+		}
+		if _, err := removeDirs(t, k, p(e, "w/s")); err != nil {
+			t.Fatal(err)
+		}
+		res, err := addDirs(t, k, p(e, "w/s/t:ro"))
+		if err != nil || res.Dirs[0].Outcome != DirOutcomeCovered || res.Dirs[0].By != "~/w" {
+			t.Errorf("res %+v err %v", res.Dirs, err)
+		}
+		if _, err := removeDirs(t, k, p(e, "w")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a dir added during the session", func(t *testing.T) {
+		e := newDirEnv(t)
+		e.dir(t, "w/s")
+		k := e.recorded(t, p(e, "w")+":ro")
+		if _, err := addDirs(t, k, p(e, "w/s:rw")); err != nil {
+			t.Fatal(err)
+		}
+		_, err := removeDirs(t, k, p(e, "w"))
+		wantCode(t, err, control.CodeFailed, "~/w/s is mounted on top of ~/w, inside it")
+		// In one command the inner dir first works.
+		if _, err := removeDirs(t, k, p(e, "w/s"), p(e, "w")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a ro dir from --add-dir that contains the project dir", func(t *testing.T) {
+		e := newDirEnv(t)
+		k := e.recorded(t, p(e, "src")+":ro")
+		_, err := removeDirs(t, k, p(e, "src"))
+		wantCode(t, err, control.CodeFailed, "~/src contains the project dir. Removing it would take the project dir away, so it stays for the whole session")
+	})
 }

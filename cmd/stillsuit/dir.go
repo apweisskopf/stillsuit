@@ -17,35 +17,43 @@ func init() { kindCmds[control.KindDir] = dirCmd{} }
 // host, the session runs the other checks. See docs/spec/control.md#directories.
 type dirCmd struct{}
 
-// AddArgs asks for one path as a line when none is given. A path that is
-// not a dir is a bad argument, nothing is sent.
+// AddArgs asks for one path as a line when none is given. Each path takes
+// the mode suffix of --add-dir. A bad mode or a path that is not a dir is a
+// bad argument, nothing is sent.
 func (dirCmd) AddArgs(e *kindEnv, values []string, _ bool) (any, error) {
 	if len(values) == 0 {
 		if !e.Interactive() {
 			return nil, usagef("add dir needs a path: give the dir as an argument")
 		}
-		v, err := e.Ask("Dir to add (path): ")
+		v, err := e.Ask("Dir to add (path, :rw for read-write): ")
 		if err != nil {
 			return nil, err
 		}
 		values = []string{v}
 	}
-	var paths []string
+	var dirs []app.DirArg
 	for _, v := range values {
-		p, err := app.ResolveDirArg(v, e.cmd.Cwd, e.cmd.Home)
+		given, mode, err := app.ParseDirMode(v)
+		if err != nil {
+			return nil, usagef("add dir %v", err)
+		}
+		p, err := app.ResolveDirArg(given, e.cmd.Cwd, e.cmd.Home)
 		if err != nil {
 			return nil, usagef("%v", err)
 		}
-		paths = append(paths, p)
+		dirs = append(dirs, app.DirArg{Path: p, Mode: mode})
 	}
-	return app.DirAddArgs{Paths: paths}, nil
+	return app.DirAddArgs{Dirs: dirs}, nil
 }
 
 // RemoveArgs resolves the paths like add dir. A path that is gone from the
-// host is taken as written.
+// host is taken as written. A path takes no mode.
 func (dirCmd) RemoveArgs(e *kindEnv, values []string) (any, error) {
 	var paths []string
 	for _, v := range values {
+		if strings.HasSuffix(v, ":"+app.DirRO) || strings.HasSuffix(v, ":"+app.DirRW) {
+			return nil, usagef("remove dir %s: remove dir takes no mode, give the path only", v)
+		}
 		p, err := app.ResolveRemoveDirArg(v, e.cmd.Cwd, e.cmd.Home)
 		if err != nil {
 			return nil, usagef("%v", err)
@@ -55,22 +63,29 @@ func (dirCmd) RemoveArgs(e *kindEnv, values []string) (any, error) {
 	return app.DirRemoveArgs{Paths: paths}, nil
 }
 
-// RemoveChoices lists the added dirs. The project dir is not in the menu.
+// RemoveChoices lists the added dirs with their modes. The project dir is
+// not in the menu.
 func (dirCmd) RemoveChoices(items json.RawMessage) ([]removeChoice, error) {
 	var l []app.DirItem
 	if err := json.Unmarshal(items, &l); err != nil {
 		return nil, err
 	}
-	var out []removeChoice
+	var added []app.DirItem
+	var rows [][]string
 	for _, d := range l {
-		if d.Role != app.DirAdded {
-			continue
+		if d.Role == app.DirAdded {
+			added = append(added, d)
+			rows = append(rows, []string{d.Path, d.Mode})
 		}
+	}
+	labels := columns(rows)
+	var out []removeChoice
+	for i, d := range added {
 		v := d.Abs
 		if v == "" {
 			v = d.Path
 		}
-		out = append(out, removeChoice{Label: d.Path, Values: []string{v}})
+		out = append(out, removeChoice{Label: labels[i], Values: []string{v}})
 	}
 	return out, nil
 }
@@ -96,12 +111,14 @@ func (dirCmd) Done(w io.Writer, op string, result json.RawMessage) error {
 		}
 		for _, d := range r.Dirs {
 			switch d.Outcome {
+			case app.DirOutcomeProject:
+				fmt.Fprintf(w, "stillsuit: %s is the project dir, always read-write\n", d.Path)
 			case app.DirOutcomeSame:
-				fmt.Fprintf(w, "stillsuit: %s is already in the session\n", d.Path)
+				fmt.Fprintf(w, "stillsuit: %s (%s) is already in the session\n", d.Path, d.Mode)
 			case app.DirOutcomeCovered:
-				fmt.Fprintf(w, "stillsuit: %s is already covered by %s\n", d.Path, d.By)
+				fmt.Fprintf(w, "stillsuit: %s (%s) is already covered by %s\n", d.Path, d.Mode, d.By)
 			case app.DirOutcomeMounted:
-				fmt.Fprintf(w, "stillsuit: added %s\n", d.Path)
+				fmt.Fprintf(w, "stillsuit: added %s (%s)\n", d.Path, d.Mode)
 			default:
 				return fmt.Errorf("unknown outcome %q for %s", d.Outcome, d.Path)
 			}

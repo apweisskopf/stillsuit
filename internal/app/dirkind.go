@@ -32,13 +32,12 @@ const (
 // below the 30 seconds of the control channel.
 const containerCheckTimeout = 5 * time.Second
 
-// dirMode is the mode of every dir. All dirs are mounted read-write.
-const dirMode = "rw"
-
 // DirItem is one line of the dir list.
 type DirItem struct {
 	// Path is the dir with the home dir written as ~, already escaped.
 	Path string `json:"path"`
+	// Mode is DirRO or DirRW. A dir with no mount of its own has its own
+	// mode, the mode of the nearest dir around it.
 	Mode string `json:"mode"`
 	// Role is DirProject or DirAdded.
 	Role string `json:"role"`
@@ -47,9 +46,17 @@ type DirItem struct {
 	Abs string `json:"abs"`
 }
 
-// DirAddArgs is the payload of add dir. Paths are resolved, absolute paths.
+// DirArg is one dir of add dir.
+type DirArg struct {
+	// Path is the resolved, absolute path.
+	Path string `json:"path"`
+	// Mode is DirRO or DirRW.
+	Mode string `json:"mode"`
+}
+
+// DirAddArgs is the payload of add dir.
 type DirAddArgs struct {
-	Paths []string `json:"paths"`
+	Dirs []DirArg `json:"dirs"`
 }
 
 // DirRemoveArgs is the payload of remove dir. Paths are absolute. A path
@@ -62,8 +69,10 @@ type DirRemoveArgs struct {
 const (
 	// DirOutcomeMounted is a dir that got a mount.
 	DirOutcomeMounted = "mounted"
-	// DirOutcomeSame is a dir equal to the project dir or an added dir.
+	// DirOutcomeSame is a dir equal to an added dir with the same mode.
 	DirOutcomeSame = "same"
+	// DirOutcomeProject is a dir equal to the project dir, in any mode.
+	DirOutcomeProject = "project"
 	// DirOutcomeCovered is a dir inside the project dir or a dir with a
 	// mount of its own. DirAddItem.By names that dir.
 	DirOutcomeCovered = "covered"
@@ -74,7 +83,9 @@ type DirAddItem struct {
 	// Path is the dir with the home dir written as ~, already escaped.
 	Path string `json:"path"`
 	// Abs is the resolved path for the claude hint, not escaped.
-	Abs     string `json:"abs"`
+	Abs string `json:"abs"`
+	// Mode is the mode the dir has in the session, DirRO or DirRW.
+	Mode    string `json:"mode"`
 	Outcome string `json:"outcome"`
 	// By is the outer dir of DirOutcomeCovered, written like Path.
 	By string `json:"by,omitempty"`
@@ -119,14 +130,22 @@ type dirEntry struct {
 	role string
 	// start says that the dir is the project dir or from --add-dir.
 	start bool
+	// mode is DirRO or DirRW. The project dir is DirRW.
+	mode string
 	// line says that the dir has a line in the list. Only a dir from
 	// --add-dir that equals the project dir has none.
 	line bool
 	// mount says that the dir has a mount of its own.
 	mount bool
 	// mountID is the unique mount id from the record or the attach. It is
-	// 0 when the session does not know it.
+	// 0 when the session does not know it. For the project dir it is the
+	// id of its current mount, the newest project clone if there is one.
 	mountID uint64
+	// clone is the mount id of the project clone that the attach of this
+	// dir put on top of it, or 0. under is the mount id the project dir
+	// had before. The detach of this dir takes the clone along, and the
+	// project dir has the id under again.
+	clone, under uint64
 }
 
 // States of the start record.
@@ -199,10 +218,10 @@ func newDirKind(cfg dirKindConfig) *dirKind {
 	}
 	projectMount := projectNeedsMount(cfg.Project, cfg.Added)
 	k := &dirKind{cfg: cfg, recordDone: make(chan struct{})}
-	k.entries = append(k.entries, dirEntry{path: cfg.Project, role: DirProject, start: true, line: true, mount: projectMount})
+	k.entries = append(k.entries, dirEntry{path: cfg.Project, role: DirProject, mode: DirRW, start: true, line: true, mount: projectMount})
 	for _, d := range cfg.Added {
 		if d.ClaudeArg {
-			k.entries = append(k.entries, dirEntry{path: d.Path, role: DirAdded, start: true, line: true, mount: d.Mount})
+			k.entries = append(k.entries, dirEntry{path: d.Path, role: DirAdded, mode: d.Mode, start: true, line: true, mount: d.Mount})
 		}
 	}
 	return k
@@ -467,20 +486,48 @@ func (k *dirKind) ready(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-func parseDirPaths(args json.RawMessage, op string) ([]string, error) {
-	var a DirAddArgs
+// parseDirPaths reads the payload of remove dir.
+func parseDirPaths(args json.RawMessage) ([]string, error) {
+	var a DirRemoveArgs
 	if err := json.Unmarshal(args, &a); err != nil {
-		return nil, control.UsageError("bad %s dir payload", op)
+		return nil, control.UsageError("bad remove dir payload")
 	}
 	if len(a.Paths) == 0 {
-		return nil, control.UsageError("%s dir needs a PATH", op)
+		return nil, control.UsageError("remove dir needs a PATH")
 	}
 	for _, p := range a.Paths {
-		if p == "" || !strings.HasPrefix(p, "/") || filepath.Clean(p) != p || strings.ContainsRune(p, 0) {
-			return nil, control.UsageError("%s dir: %q is not a clean absolute path", op, p)
+		if err := checkDirPath(control.OpRemove, p); err != nil {
+			return nil, err
 		}
 	}
 	return a.Paths, nil
+}
+
+// parseDirArgs reads the payload of add dir.
+func parseDirArgs(args json.RawMessage) ([]DirArg, error) {
+	var a DirAddArgs
+	if err := json.Unmarshal(args, &a); err != nil {
+		return nil, control.UsageError("bad add dir payload")
+	}
+	if len(a.Dirs) == 0 {
+		return nil, control.UsageError("add dir needs a PATH")
+	}
+	for _, d := range a.Dirs {
+		if err := checkDirPath(control.OpAdd, d.Path); err != nil {
+			return nil, err
+		}
+		if d.Mode != DirRO && d.Mode != DirRW {
+			return nil, control.UsageError("add dir: bad mode %q for %q, the modes are ro and rw", d.Mode, d.Path)
+		}
+	}
+	return a.Dirs, nil
+}
+
+func checkDirPath(op, p string) error {
+	if p == "" || !strings.HasPrefix(p, "/") || filepath.Clean(p) != p || strings.ContainsRune(p, 0) {
+		return control.UsageError("%s dir: %q is not a clean absolute path", op, p)
+	}
+	return nil
 }
 
 // innermost returns the innermost dir of cands that strictly contains p.
@@ -496,14 +543,18 @@ func innermost(p string, cands []string) (string, bool) {
 
 // Add mounts the dirs into the running container. All paths pass the
 // checks, or nothing changes. A dir the session has already, or one that a
-// mount covers, needs no change.
+// mount with the same mode covers, needs no change.
 func (k *dirKind) Add(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	paths, err := parseDirPaths(args, control.OpAdd)
+	dirs, err := parseDirArgs(args)
 	if err != nil {
 		k.logf("fail add dir reason=bad-request")
 		return nil, err
+	}
+	paths := make([]string, len(dirs))
+	for i, d := range dirs {
+		paths[i] = d.Path
 	}
 	fail := func(reason string, err error) (json.RawMessage, error) {
 		k.logf("fail add dir %s reason=%s", logPaths(paths), reason)
@@ -543,59 +594,96 @@ func (k *dirKind) Add(ctx context.Context, args json.RawMessage) (json.RawMessag
 	}
 
 	// The overlaps, with the dirs of the session and the earlier paths of
-	// this command.
-	outers := []string{k.entries[0].path}
-	for _, e := range k.entries {
-		if e.mount && e.role != DirProject {
-			outers = append(outers, e.path)
+	// this command. The nearest dir wins.
+	proj := k.entries[0]
+	// outers are the dirs that can cover a path: the project dir, which
+	// counts as rw, and the dirs with a mount of their own.
+	outers := []DirArg{{Path: proj.path, Mode: DirRW}}
+	// inners are the dirs a new outer dir can contain.
+	var inners []DirArg
+	for _, e := range k.entries[1:] {
+		if e.mount {
+			outers = append(outers, DirArg{Path: e.path, Mode: e.mode})
+		}
+		if e.line {
+			inners = append(inners, DirArg{Path: e.path, Mode: e.mode})
 		}
 	}
+	projOK := proj.mount && proj.mountID != 0 && !k.projectHidden()
 	var res DirAddResult
-	var plain, byOf []string
-	var toMount []string
-	for _, p := range paths {
-		item := DirAddItem{Path: k.show(p), Abs: p, Hint: true}
+	var byOf []string
+	var earlier, toMount []DirArg
+	var items []dirmount.Item
+	cloneBy := ""
+	for _, d := range dirs {
+		p, m := d.Path, d.Mode
+		item := DirAddItem{Path: k.show(p), Abs: p, Mode: m, Hint: true}
 		by := ""
-		for _, e := range k.entries {
-			if !e.line {
-				continue
-			}
-			if same, _ := relate(p, e.path); same {
-				item.Outcome, by = DirOutcomeSame, e.path
-				item.Hint = e.role != DirProject
-				break
+		if same, _ := relate(p, proj.path); same {
+			item.Outcome, item.Mode, item.Hint, by = DirOutcomeProject, DirRW, false, proj.path
+		}
+		if item.Outcome == "" {
+			if o, ok := sameDir(p, append(inners, earlier...)); ok {
+				if o.Mode != m {
+					return fail("mode", control.UsageError("%s is in the session as %s. Remove it first to add it as %s", k.show(p), o.Mode, m))
+				}
+				item.Outcome, by = DirOutcomeSame, o.Path
 			}
 		}
 		if item.Outcome == "" {
-			for _, q := range plain {
-				if same, _ := relate(p, q); same {
-					item.Outcome, by = DirOutcomeSame, q
-					break
+			if o, ok := nearestDir(p, append(outers, toMount...)); ok && o.Mode == m {
+				item.Outcome, by = DirOutcomeCovered, o.Path
+				item.By = k.show(o.Path)
+			}
+		}
+		if item.Outcome == "" {
+			// A new mount hides the mounts below it. A dir below with
+			// another mode would lose its mode. The project clone keeps the
+			// dirs inside the project dir.
+			_, clone := relate(proj.path, p)
+			clone = clone && m != DirRW
+			for _, in := range append(inners, toMount...) {
+				if _, inProj := relate(in.Path, proj.path); clone && inProj {
+					continue
+				}
+				if _, inside := relate(in.Path, p); inside && in.Mode != m {
+					return fail("contains-mode", control.FailedError("%s contains %s (%s), a dir with another mode. Remove %s, add %s:%s, then add %s:%s again",
+						k.show(p), k.show(in.Path), in.Mode, k.show(in.Path), k.show(p), m, k.show(in.Path), in.Mode))
 				}
 			}
-		}
-		if item.Outcome == "" {
-			if o, ok := innermost(p, append(outers, toMount...)); ok {
-				item.Outcome, by = DirOutcomeCovered, o
-				item.By = k.show(o)
+			it := dirmount.Item{Path: p, ReadOnly: m == DirRO}
+			if clone {
+				// The project dir keeps its mode through a clone of its
+				// mount on top of the new dir.
+				if cloneBy != "" {
+					return fail("project-clone", control.FailedError("%s and %s both contain the project dir. Add them in separate commands", k.show(cloneBy), k.show(p)))
+				}
+				if !projOK {
+					return fail("no-project-mount", control.FailedError("%s contains the project dir, and the session knows no mount of the project dir to put back on top of it. Start a new session with --add-dir %s:%s", k.show(p), k.show(p), m))
+				}
+				it.Project = &dirmount.Project{Path: proj.path, MountID: proj.mountID}
+				cloneBy = p
 			}
-		}
-		if item.Outcome == "" {
+			if _, inside := relate(proj.path, p); inside && m == DirRW {
+				// The new dir hides the project mount.
+				projOK = false
+			}
 			item.Outcome = DirOutcomeMounted
-			toMount = append(toMount, p)
+			toMount = append(toMount, d)
+			items = append(items, it)
 		}
-		plain = append(plain, p)
+		earlier = append(earlier, d)
 		res.Dirs = append(res.Dirs, item)
 		byOf = append(byOf, by)
 	}
 	// done writes the log lines in the given order. A no-change dir names
 	// the dir that has it. covered-by= of an equal dir is that same dir.
 	done := func(ids map[string]uint64) (json.RawMessage, error) {
-		for i, p := range paths {
+		for i, d := range dirs {
 			if res.Dirs[i].Outcome == DirOutcomeMounted {
-				k.logf("add dir %s mount=%d", logPath(p), ids[p])
+				k.logf("add dir %s mode=%s mount=%d", logPath(d.Path), d.Mode, ids[d.Path])
 			} else {
-				k.logf("add dir %s covered-by=%s", logPath(p), logPath(byOf[i]))
+				k.logf("add dir %s mode=%s covered-by=%s", logPath(d.Path), res.Dirs[i].Mode, logPath(byOf[i]))
 			}
 		}
 		return json.Marshal(res)
@@ -605,16 +693,13 @@ func (k *dirKind) Add(ctx context.Context, args json.RawMessage) (json.RawMessag
 	}
 
 	if k.cfg.Platform.machine != nil {
-		for _, p := range toMount {
-			if !shared(p, k.shares) {
-				return fail("machine-share", control.FailedError("the podman machine does not share %s at the same path. A new share needs a restart of the machine", k.show(p)))
+		for _, d := range toMount {
+			if !shared(d.Path, k.shares) {
+				return fail("machine-share", control.FailedError("the podman machine does not share %s at the same path. A new share needs a restart of the machine", k.show(d.Path)))
 			}
 		}
 	}
-	req := dirmount.Request{Op: dirmount.OpAttach, Pid: k.pid, MntNS: k.mntNS}
-	for _, p := range toMount {
-		req.Items = append(req.Items, dirmount.Item{Path: p})
-	}
+	req := dirmount.Request{Op: dirmount.OpAttach, Pid: k.pid, MntNS: k.mntNS, Items: items}
 	// A change that runs when the session stops is finished. The helper
 	// has its own timeout.
 	hr, err := k.runner.Run(context.WithoutCancel(ctx), req)
@@ -630,15 +715,16 @@ func (k *dirKind) Add(ctx context.Context, args json.RawMessage) (json.RawMessag
 
 	ok := len(hr.Items) == len(toMount)
 	for i, it := range hr.Items {
-		if !ok || it.Path != toMount[i] || it.State != dirmount.StateMounted || it.MountID == 0 || it.Err != "" {
+		if !ok || it.Path != toMount[i].Path || it.State != dirmount.StateMounted || it.MountID == 0 || it.Err != "" ||
+			(items[i].Project != nil) != (it.ProjectMountID != 0) {
 			ok = false
 		}
 	}
 	if ok {
 		ids := map[string]uint64{}
 		for i, it := range hr.Items {
-			k.entries = append(k.entries, dirEntry{path: toMount[i], role: DirAdded, line: true, mount: true, mountID: it.MountID})
-			ids[toMount[i]] = it.MountID
+			k.addEntry(toMount[i], it)
+			ids[toMount[i].Path] = it.MountID
 		}
 		return done(ids)
 	}
@@ -655,18 +741,71 @@ func (k *dirKind) Add(ctx context.Context, args json.RawMessage) (json.RawMessag
 		msgs = append(msgs, "the dir mount helper gave an incomplete answer")
 	}
 	for i, it := range hr.Items {
-		if it.State != dirmount.StateMounted || i >= len(toMount) || it.Path != toMount[i] {
+		if it.State != dirmount.StateMounted || i >= len(toMount) || it.Path != toMount[i].Path || it.MountID == 0 {
 			continue
 		}
-		k.entries = append(k.entries, dirEntry{path: it.Path, role: DirAdded, line: true, mount: true, mountID: it.MountID})
-		k.logf("add dir %s mount=%d", logPath(it.Path), it.MountID)
+		if items[i].Project == nil {
+			it.ProjectMountID = 0
+		}
+		k.addEntry(toMount[i], it)
+		k.logf("add dir %s mode=%s mount=%d", logPath(it.Path), toMount[i].Mode, it.MountID)
 		why := ""
 		if it.Err != "" {
 			why = ": " + oneLine(it.Err)
 		}
+		if items[i].Project != nil && it.ProjectMountID == 0 {
+			why += ". The project dir is read-only until you remove it"
+		}
 		msgs = append(msgs, fmt.Sprintf("%s stays mounted, the undo failed%s", k.show(it.Path), why))
 	}
 	return fail("mount", control.FailedError("%s", strings.Join(msgs, "\n")))
+}
+
+// addEntry adds a dir that the helper attached. With a project clone the
+// project dir gets the id of the clone.
+func (k *dirKind) addEntry(d DirArg, it dirmount.ItemResult) {
+	e := dirEntry{path: d.Path, role: DirAdded, mode: d.Mode, line: true, mount: true, mountID: it.MountID}
+	if it.ProjectMountID != 0 {
+		e.clone, e.under = it.ProjectMountID, k.entries[0].mountID
+		k.entries[0].mountID = it.ProjectMountID
+	}
+	k.entries = append(k.entries, e)
+}
+
+// projectHidden reports whether a rw dir added during the session lies on
+// top of the project mount. The caller holds mu.
+func (k *dirKind) projectHidden() bool {
+	for _, e := range k.entries[1:] {
+		if e.start || !e.mount || e.mode != DirRW {
+			continue
+		}
+		if same, inside := relate(k.entries[0].path, e.path); same || inside {
+			return true
+		}
+	}
+	return false
+}
+
+// sameDir returns the dir of dirs that is the same dir as p.
+func sameDir(p string, dirs []DirArg) (DirArg, bool) {
+	for _, d := range dirs {
+		if same, _ := relate(p, d.Path); same {
+			return d, true
+		}
+	}
+	return DirArg{}, false
+}
+
+// nearestDir returns the innermost dir of dirs that strictly contains p.
+func nearestDir(p string, dirs []DirArg) (DirArg, bool) {
+	var best DirArg
+	found := false
+	for _, d := range dirs {
+		if _, inside := relate(p, d.Path); inside && (!found || len(d.Path) > len(best.Path)) {
+			best, found = d, true
+		}
+	}
+	return best, found
 }
 
 // removePlan is one dir of a remove.
@@ -680,7 +819,7 @@ type removePlan struct {
 func (k *dirKind) Remove(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	paths, err := parseDirPaths(args, control.OpRemove)
+	paths, err := parseDirPaths(args)
 	if err != nil {
 		k.logf("fail remove dir reason=bad-request")
 		return nil, err
@@ -715,14 +854,31 @@ func (k *dirKind) Remove(ctx context.Context, args json.RawMessage) (json.RawMes
 			return fail("no-mount", control.FailedError("%s has no mount of its own, it is inside %s. It stays visible through that dir", k.show(e.path), k.show(o)))
 		}
 		if _, inside := relate(sim[0].path, e.path); e.start && inside {
-			return fail("contains-project", control.FailedError("%s contains the project dir and replaced its mount at start. Removing it would take the project dir away", k.show(e.path)))
+			return fail("contains-project", control.FailedError("%s contains the project dir. Removing it would take the project dir away, so it stays for the whole session", k.show(e.path)))
 		}
-		for _, o := range sim[i+1:] {
-			if !o.mount {
+		for j, o := range sim {
+			if j == i || !o.mount || o.role == DirProject {
 				continue
 			}
-			if same, inside := relate(e.path, o.path); same || inside {
+			same, under := relate(e.path, o.path)
+			_, over := relate(o.path, e.path)
+			// A dir added during the session lies on top of the dirs before
+			// it. At start the parents are mounted first, so a dir from
+			// --add-dir lies on top of the dirs from --add-dir around it.
+			// The project clone of e goes along with e, so the project dir
+			// is left out.
+			onTop := j > i
+			if e.start && o.start {
+				onTop = over
+			}
+			if !onTop {
+				continue
+			}
+			if same || under {
 				return fail("hidden", control.FailedError("%s lies under %s. Remove %s first", k.show(e.path), k.show(o.path), k.show(o.path)))
+			}
+			if over {
+				return fail("inner", control.FailedError("%s is mounted on top of %s, inside it. Removing %s would take it along. Remove %s first", k.show(o.path), k.show(e.path), k.show(e.path), k.show(o.path)))
 			}
 		}
 		if e.mountID == 0 {
@@ -784,6 +940,11 @@ func (k *dirKind) Remove(ctx context.Context, args json.RawMessage) (json.RawMes
 			return fail("detach", control.FailedError("remove dir %s failed: %s. It and the dirs after it stay mounted", k.show(pl.entry.path), why))
 		}
 		k.entries = removeEntries(k.entries, append([]string{pl.entry.path}, pl.dropped...))
+		if pl.entry.clone != 0 {
+			// The project clone went along. The project mount below shows
+			// again.
+			k.entries[0].mountID = pl.entry.under
+		}
 		item := DirRemoveItem{Path: k.show(pl.entry.path), Gone: it.State == dirmount.StateGone}
 		for _, d := range pl.dropped {
 			item.Dropped = append(item.Dropped, k.show(d))
@@ -859,7 +1020,7 @@ func (k *dirKind) List() (json.RawMessage, error) {
 	items := []DirItem{}
 	for _, e := range k.entries {
 		if e.line {
-			items = append(items, DirItem{Path: k.show(e.path), Mode: dirMode, Role: e.role, Abs: e.path})
+			items = append(items, DirItem{Path: k.show(e.path), Mode: e.mode, Role: e.role, Abs: e.path})
 		}
 	}
 	return json.Marshal(items)

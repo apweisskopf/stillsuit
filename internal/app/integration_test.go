@@ -399,6 +399,8 @@ true
 
 	t.Run("add dir", func(t *testing.T) { testAddDirSession(t, h) })
 
+	t.Run("add ro dir over the project", func(t *testing.T) { testAddRODirOverProject(t, h) })
+
 	t.Run("mise", func(t *testing.T) { testMiseSession(t, h) })
 }
 
@@ -495,16 +497,7 @@ touch /opt/mise/session-marker && echo overlay_write_ok
 // channel. The start record runs against the real container, and the
 // container sees the dir without a restart.
 func testAddDirSession(t *testing.T, h *sessionHarness) {
-	if runtime.GOOS != "linux" {
-		t.Skip("the dir mount helper runs on Linux only")
-	}
-	if !kernelAtLeast(t, 6, 8) {
-		t.Skip("changing dirs in a running session needs Linux 6.8")
-	}
-	info, err := exec.Command("podman", "info", "--format", "{{.Host.Security.Rootless}}").Output()
-	if err != nil || strings.TrimSpace(string(info)) != "true" {
-		t.Skip("changing dirs in a running session needs rootless podman")
-	}
+	skipNoDirChange(t)
 
 	fake := fakegithub.New(t)
 	extra := h.tempDir(t, "extra-")
@@ -538,29 +531,232 @@ exit 1
 	if !strings.Contains(out, "marker-from-host") {
 		t.Errorf("the container did not see the added dir: %q", out)
 	}
-	if !regexp.MustCompile(`(?m)^control: add dir ` + regexp.QuoteMeta(extra) + ` mount=[1-9][0-9]*$`).MatchString(logData) {
+	if !regexp.MustCompile(`(?m)^control: add dir ` + regexp.QuoteMeta(extra) + ` mode=ro mount=[1-9][0-9]*$`).MatchString(logData) {
 		t.Errorf("log has no add dir line for %s", extra)
 	}
 }
 
-// addDirWhenRecorded waits for the record lines in the session log, then
-// sends add dir for dir.
-func addDirWhenRecorded(t *testing.T, logPath, sessionDir, dir string) error {
+// skipNoDirChange skips a test that changes the dirs of a running session
+// where the host cannot do that.
+func skipNoDirChange(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the dir mount helper runs on Linux only")
+	}
+	if !kernelAtLeast(t, 6, 8) {
+		t.Skip("changing dirs in a running session needs Linux 6.8")
+	}
+	info, err := exec.Command("podman", "info", "--format", "{{.Host.Security.Rootless}}").Output()
+	if err != nil || strings.TrimSpace(string(info)) != "true" {
+		t.Skip("changing dirs in a running session needs rootless podman")
+	}
+}
+
+// testAddRODirOverProject adds two nested ro dirs over the project dir of
+// a running session, the second one over the project clone of the first.
+// The project dir stays writable, the ro dirs do not, also not after a
+// remount in a user namespace. After the removes the project dir is on its
+// own mount again.
+func testAddRODirOverProject(t *testing.T, h *sessionHarness) {
+	skipNoDirChange(t)
+
+	fake := fakegithub.New(t)
+	outer2 := h.tempDir(t, "roadd-")
+	outer1 := filepath.Join(outer2, "mid")
+	if err := os.Mkdir(outer1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{filepath.Join(outer1, "outer1-file"), filepath.Join(outer2, "outer2-file")} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.projParent = outer1
+	defer func() { h.projParent = "" }()
+	// The container and the test take turns through files in the project
+	// dir. mounts lists the mounts at the project path.
+	script := `
+wait_for() { for i in $(seq 1 600); do [ -e "$1" ] && return 0; sleep 0.1; done; echo "missing_$2"; exit 1; }
+P="$PWD"
+mounts() { awk -v p="$P" '$5==p {print $1}' /proc/self/mountinfo | tr '\n' ' '; }
+before=$(mounts)
+touch "$P/ready"
+wait_for "$P/step1" step1
+touch "$P/w1" && echo s1_project_write_ok
+[ -e '` + outer1 + `/outer1-file' ] && echo s1_outer_content_ok
+touch '` + outer1 + `/x' 2>&1 | grep -q 'Read-only file system' && echo s1_outer_write_refused
+unshare -rm sh -c 'echo s1_userns_ok; if mount -o remount,rw,bind "` + outer1 + `" 2>/dev/null; then echo s1_remount_ok; else echo s1_remount_refused; fi'
+touch '` + outer1 + `/x' 2>&1 | grep -q 'Read-only file system' && echo s1_outer_still_refused
+touch "$P/ack1"
+wait_for "$P/step2" step2
+touch "$P/w2" && echo s2_project_write_ok
+[ -e '` + outer2 + `/outer2-file' ] && echo s2_outer_content_ok
+touch '` + outer2 + `/x' 2>&1 | grep -q 'Read-only file system' && echo s2_outer_write_refused
+touch '` + outer1 + `/x' 2>&1 | grep -q 'Read-only file system' && echo s2_inner_write_refused
+touch "$P/ack2"
+wait_for "$P/step3" step3
+touch "$P/w3" && echo s3_project_write_ok
+[ -e '` + outer1 + `/outer1-file' ] || echo s3_outer_gone
+after=$(mounts)
+[ -n "$before" ] && [ "$before" = "$after" ] && echo s3_same_project_mount
+echo "project mounts before: $before after: $after"
+exit 0
+`
+	hostErr := make(chan error, 1)
+	h.started = func(logPath, sessionDir string) {
+		go func() { hostErr <- roOverProjectSteps(t, logPath, sessionDir, outer1, outer2) }()
+	}
+	defer func() { h.started = nil }()
+	out, logData, proj := h.run(t, fake, rules.Config{}, script)
+
+	select {
+	case err := <-hostErr:
+		if err != nil {
+			t.Fatalf("%v\ncontainer output:\n%s", err, out)
+		}
+	case <-time.After(90 * time.Second):
+		t.Fatal("the host steps did not end")
+	}
+	for _, want := range []string{
+		"s1_project_write_ok", "s1_outer_content_ok", "s1_outer_write_refused", "s1_userns_ok", "s1_remount_refused", "s1_outer_still_refused",
+		"s2_project_write_ok", "s2_outer_content_ok", "s2_outer_write_refused", "s2_inner_write_refused",
+		"s3_project_write_ok", "s3_outer_gone", "s3_same_project_mount",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "s1_remount_ok") {
+		t.Errorf("the remount worked:\n%s", out)
+	}
+	for _, name := range []string{"w1", "w2", "w3"} {
+		if _, err := os.Stat(filepath.Join(proj, name)); err != nil {
+			t.Errorf("file not created in the project dir: %v", err)
+		}
+	}
+	for _, dir := range []string{outer1, outer2} {
+		if _, err := os.Stat(filepath.Join(dir, "x")); err == nil {
+			t.Errorf("a file appeared in the ro dir %s", dir)
+		}
+	}
+	for _, dir := range []string{outer1, outer2, outer1} {
+		if !regexp.MustCompile(`(?m)^control: add dir ` + regexp.QuoteMeta(dir) + ` mode=ro mount=[1-9][0-9]*$`).MatchString(logData) {
+			t.Errorf("log has no add dir line for %s", dir)
+		}
+		if !regexp.MustCompile(`(?m)^control: remove dir ` + regexp.QuoteMeta(dir) + ` mount=[1-9][0-9]*$`).MatchString(logData) {
+			t.Errorf("log has no remove dir line for %s", dir)
+		}
+	}
+}
+
+// roOverProjectSteps is the host side of testAddRODirOverProject.
+func roOverProjectSteps(t *testing.T, logPath, sessionDir, outer1, outer2 string) error {
+	if err := waitRecorded(logPath); err != nil {
+		return err
+	}
+	apps, _ := filepath.Glob(filepath.Join(outer1, "app-*"))
+	if len(apps) != 1 {
+		return fmt.Errorf("project dirs %v", apps)
+	}
+	proj := apps[0]
+	c := &control.Client{Timeout: 20 * time.Second}
+	add := func(dir string) error {
+		res, err := c.Add(t.Context(), sessionDir, control.KindDir, DirAddArgs{Dirs: []DirArg{{Path: dir, Mode: DirRO}}})
+		if err != nil {
+			return fmt.Errorf("add dir %s: exit %d: %v", dir, control.ExitCode(err), err)
+		}
+		var r DirAddResult
+		if err := json.Unmarshal(res, &r); err != nil {
+			return err
+		}
+		if len(r.Dirs) != 1 || r.Dirs[0].Outcome != DirOutcomeMounted || r.Dirs[0].Mode != DirRO {
+			return fmt.Errorf("add dir result %s", res)
+		}
+		return nil
+	}
+	remove := func(dir string) error {
+		if _, err := c.Remove(t.Context(), sessionDir, control.KindDir, DirRemoveArgs{Paths: []string{dir}}); err != nil {
+			return fmt.Errorf("remove dir %s: exit %d: %v", dir, control.ExitCode(err), err)
+		}
+		return nil
+	}
+	turn := func(step, ack string) error {
+		if err := os.WriteFile(filepath.Join(proj, step), nil, 0o600); err != nil {
+			return err
+		}
+		if ack == "" {
+			return nil
+		}
+		return waitFile(filepath.Join(proj, ack))
+	}
+	if err := waitFile(filepath.Join(proj, "ready")); err != nil {
+		return err
+	}
+	if err := add(outer1); err != nil {
+		return err
+	}
+	if err := turn("step1", "ack1"); err != nil {
+		return err
+	}
+	// outer2 clones the project clone of outer1.
+	if err := add(outer2); err != nil {
+		return err
+	}
+	if err := turn("step2", "ack2"); err != nil {
+		return err
+	}
+	// The removes give the project dir its own mount back. A new add
+	// clones that mount, so the session has its id again.
+	for _, s := range []struct {
+		f   func(string) error
+		dir string
+	}{{remove, outer2}, {remove, outer1}, {add, outer1}, {remove, outer1}} {
+		if err := s.f(s.dir); err != nil {
+			return err
+		}
+	}
+	return turn("step3", "")
+}
+
+// waitFile waits up to 60 seconds for a file.
+func waitFile(p string) error {
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		if _, err := os.Stat(p); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("no %s", p)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// waitRecorded waits for the record lines in the session log.
+func waitRecorded(logPath string) error {
 	pidLine := regexp.MustCompile(`(?m)^dir record: pid=[1-9][0-9]* mnt_ns=[1-9][0-9]*$`)
 	mountLine := regexp.MustCompile(`(?m)^dir record: /\S+ mount=[1-9][0-9]*$`)
 	deadline := time.Now().Add(25 * time.Second)
 	for {
 		data, _ := os.ReadFile(logPath)
 		if pidLine.Match(data) && mountLine.Match(data) {
-			break
+			return nil
 		}
 		if strings.Contains(string(data), "dir record: failed") || time.Now().After(deadline) {
 			return fmt.Errorf("no record in the session log:\n%s", data)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// addDirWhenRecorded waits for the record lines in the session log, then
+// sends add dir for dir, read-only.
+func addDirWhenRecorded(t *testing.T, logPath, sessionDir, dir string) error {
+	if err := waitRecorded(logPath); err != nil {
+		return err
+	}
 	c := &control.Client{Timeout: 20 * time.Second}
-	res, err := c.Add(t.Context(), sessionDir, control.KindDir, DirAddArgs{Paths: []string{dir}})
+	res, err := c.Add(t.Context(), sessionDir, control.KindDir, DirAddArgs{Dirs: []DirArg{{Path: dir, Mode: DirRO}}})
 	if err != nil {
 		return fmt.Errorf("add dir: exit %d: %v", control.ExitCode(err), err)
 	}
