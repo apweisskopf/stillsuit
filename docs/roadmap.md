@@ -23,7 +23,6 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - A real mise tool download in an integration test. Today `TestMiseInstallStep` and `TestMiseGlobalTools` install from a host listener.
 - Integration tests for signals and the terminal: Ctrl-C during a turn, SIGTERM, SIGHUP, `kill -9` and the sweep at the next start, the `exec` terminal and the `list` menu.
 - An integration test with the home dir on NFS, on Linux.
-- Turn off what looks like gh telemetry. Some runs of `TestSessionIntegration/read` fail with `ghproxy: tunnel cafe.github.com:443` in the proxy log. gh comes unpinned from its apt repo, so a newer release may have added the call. Idea: set the opt-out in `gh-wrapper.sh`, as `glab-wrapper.sh` does with `GLAB_SEND_TELEMETRY=false`.
 - Integration tests on macOS. The integration job runs on Linux only. Not covered: `add dir` through the podman machine, also rootful and outside the machine shares, a `ro` dir at start and through `add dir` with a machine share below it, a project dir outside `$HOME`, a stopped podman machine in the preflight, and `NO_PROXY` kept by the podman machine.
 - A contributor rule on complexity, to discuss and place, for example in `AGENTS.md`. Agents tend to build code for every case instead of steering the feature. Draft:
   - Complexity is a cost. Weigh it like any other part of a feature.

@@ -125,9 +125,9 @@ func TestEnsureAndTrust(t *testing.T) {
 	// With it set, the wrapper hands the proxy and a dummy token to gh.
 	// Run a copy of it with env in place of the real gh, so env prints
 	// what gh would get.
-	o, err := run([]string{"-e", "STILLSUIT_GITHUB_PROXY=http://p:1", "-e", "GITHUB_TOKEN=real", "-e", "NO_PROXY=github.com"},
+	o, err := run([]string{"-e", "STILLSUIT_GITHUB_PROXY=http://p:1", "-e", "GITHUB_TOKEN=real", "-e", "NO_PROXY=github.com", "-e", "GH_TELEMETRY=enabled"},
 		"sh", "-c", "sed 's#/usr/bin/gh#/usr/bin/env#' /usr/local/bin/gh > /tmp/gh-test && sh /tmp/gh-test")
-	if err != nil || !strings.Contains(o, "HTTPS_PROXY=http://p:1\n") || !strings.Contains(o, "GH_TOKEN=stillsuit-dummy-token\n") ||
+	if err != nil || !strings.Contains(o, "HTTPS_PROXY=http://p:1\n") || !strings.Contains(o, "GH_TOKEN=stillsuit-dummy-token\n") || !strings.Contains(o, "GH_TELEMETRY=false\n") ||
 		strings.Contains(o, "GITHUB_TOKEN=") || strings.Contains(o, "NO_PROXY=") || strings.Contains(o, "no_proxy=") {
 		t.Errorf("wrapper: %v %q", err, o)
 	}

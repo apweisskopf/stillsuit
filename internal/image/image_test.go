@@ -578,7 +578,7 @@ func envMap(t *testing.T, path string) map[string]string {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("fake glab did not run: %v", err)
+		t.Fatalf("fake tool did not run: %v", err)
 	}
 	m := map[string]string{}
 	for _, l := range strings.Split(string(b), "\n") {
@@ -629,6 +629,34 @@ func TestGlabWrapperEnv(t *testing.T) {
 	}
 	if args, _ := os.ReadFile(filepath.Join(dir, "args")); string(args) != "mr\nview\n5\n" {
 		t.Errorf("args: %q", args)
+	}
+}
+
+// The gh wrapper turns off gh telemetry, also over an outer value.
+func TestGhWrapperTelemetry(t *testing.T) {
+	src, err := files.ReadFile("files/gh-wrapper.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	if !strings.Contains(s, "exec /usr/bin/gh ") {
+		t.Fatal("wrapper does not run the real gh")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "gh")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nenv > '"+dir+"/env'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(dir, "wrapper.sh")
+	if err := os.WriteFile(wrapper, []byte(strings.Replace(s, "exec /usr/bin/gh ", "exec "+fake+" ", 1)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"STILLSUIT_GITHUB_PROXY=http://p:1", "GH_TELEMETRY=enabled"}
+	if out, err := runWrapper(t, wrapper, env, "pr", "list"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := envMap(t, filepath.Join(dir, "env"))["GH_TELEMETRY"]; got != "false" {
+		t.Errorf("GH_TELEMETRY = %q, want false", got)
 	}
 }
 
