@@ -9,6 +9,7 @@ import (
 
 	"stillsuit/internal/control"
 	"stillsuit/internal/gitlab"
+	"stillsuit/internal/picker"
 )
 
 // gitlabSessionKind is the session side of gitlab in these tests. It lists
@@ -177,16 +178,13 @@ func TestListAllKindsAndMenus(t *testing.T) {
 	}
 
 	h.env.Interactive = true
-	if code := h.run("1\n", "add", "aws", "x"); code != 0 {
+	if code := h.run("x\n", "add", "aws"); code != 0 {
 		t.Fatal(h.errb.String())
 	}
-	h.run("\n", "add")
-	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  gitlab\n4  ssh\n5  dir\n") {
-		t.Errorf("add menu %q", menu)
-	}
-	h.run("\n", "remove")
-	menu := h.errb.String()
-	if !strings.Contains(menu, "ssh     h") || !strings.Contains(menu, "gitlab  gl") || !strings.Contains(menu, "dir     d") {
-		t.Errorf("remove menu %q", menu)
-	}
+	h.script(pickErr(picker.ErrAborted))
+	h.run("", "add")
+	h.wantMenu(0, "Add what?", "aws", "github", "gitlab", "ssh", "dir")
+	h.script(pickErr(picker.ErrAborted))
+	h.run("", "remove")
+	h.wantMenu(0, "Remove what?", "aws     dev", "aws     x", "github  r", "gitlab  gl", "ssh     h", "dir     d")
 }

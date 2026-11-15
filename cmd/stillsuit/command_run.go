@@ -13,6 +13,7 @@ import (
 	"stillsuit/internal/control"
 	"stillsuit/internal/currentrepo"
 	"stillsuit/internal/misevol"
+	"stillsuit/internal/picker"
 	"stillsuit/internal/session"
 )
 
@@ -42,8 +43,34 @@ type cmdEnv struct {
 	// Mise is the store of the mise volumes for prune. Nil means the real
 	// one under Home.
 	Mise *misevol.Store
+	// Picker shows a menu and returns the index of the chosen item. Tests
+	// replace it with a scripted one.
+	Picker func(ctx context.Context, cfg picker.Config) (int, error)
 
 	p *prompter
+}
+
+// errInterrupted is Ctrl-C, a cancel, SIGTERM or SIGHUP in a menu. The picker
+// has cleared itself, so nothing is printed.
+var errInterrupted = &cmdError{code: 130}
+
+// menu shows a menu through the picker and maps its errors to the exit codes
+// of the app. The caller has checked that there are several items and a
+// terminal.
+func (e *cmdEnv) menu(ctx context.Context, cfg picker.Config) (int, error) {
+	if e.Picker == nil {
+		return 0, failf("no picker")
+	}
+	n, err := e.Picker(ctx, cfg)
+	switch {
+	case err == nil:
+		return n, nil
+	case errors.Is(err, picker.ErrAborted):
+		return 0, errAborted
+	case errors.Is(err, picker.ErrInterrupted):
+		return 0, errInterrupted
+	}
+	return 0, err
 }
 
 func (e *cmdEnv) prompter() *prompter {
@@ -119,7 +146,9 @@ func (e *cmdEnv) report(name string, err error) int {
 		}
 		return 130
 	case errors.Is(err, context.Canceled):
-		// The terminal echoed ^C without a newline.
+		// The terminal echoed ^C without a newline. This includes the cancel
+		// that picker.Run returns when SIGINT came before it opened. Then the
+		// terminal is still in line mode and needs the line end.
 		fmt.Fprintln(e.Stderr)
 		return 130
 	}
@@ -141,7 +170,7 @@ func (e *cmdEnv) pick(ctx context.Context, noun, title string, items []string) (
 	if !e.Interactive {
 		return 0, usagef("several %ss, name one", noun)
 	}
-	return e.prompter().choose(ctx, title, items)
+	return e.menu(ctx, picker.Config{Title: title, Items: items})
 }
 
 // chooseSession picks the session to act on, see "Choosing a session" in
@@ -181,8 +210,14 @@ func (e *cmdEnv) chooseSession(ctx context.Context, id string) (control.Info, er
 	if !e.Interactive {
 		return control.Info{}, usagef("several sessions run, use -s ID to choose one:\n  %s\n  %s", header, strings.Join(lines, "\n  "))
 	}
-	title := "Several sessions run. Choose one.\n" + menuIndent(len(rows)) + header
-	n, err := e.prompter().choose(ctx, title, lines)
+	n, err := e.menu(ctx, picker.Config{
+		Title:  "Several sessions run. Choose one.",
+		Header: []string{header},
+		Items:  lines,
+		Collapsed: func(i int) string {
+			return e.sessionLine(rows[i].Info)
+		},
+	})
 	if err != nil {
 		return control.Info{}, err
 	}
@@ -191,8 +226,14 @@ func (e *cmdEnv) chooseSession(ctx context.Context, id string) (control.Info, er
 
 // useSession names the session that is taken without a menu.
 func (e *cmdEnv) useSession(i control.Info) control.Info {
-	fmt.Fprintf(e.Stderr, "Using session %s  %s\n", i.Record.ID, e.tilde(i.Record.Project))
+	fmt.Fprintln(e.Stderr, e.sessionLine(i))
 	return i
+}
+
+// sessionLine is the line that names the session that is taken. The picker
+// writes it as is, so control characters of the project path are replaced.
+func (e *cmdEnv) sessionLine(i control.Info) string {
+	return picker.Sanitize(fmt.Sprintf("Using session %s  %s", i.Record.ID, e.tilde(i.Record.Project)))
 }
 
 // sessionByID finds the session for -s. An exact id wins over a prefix.

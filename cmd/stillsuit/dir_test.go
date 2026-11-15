@@ -11,6 +11,7 @@ import (
 
 	"stillsuit/internal/app"
 	"stillsuit/internal/control"
+	"stillsuit/internal/picker"
 )
 
 func TestDirFormatList(t *testing.T) {
@@ -205,9 +206,11 @@ func TestDirAddPrompt(t *testing.T) {
 	}
 	// dir is the last kind in the menu. This session has no gitlab section.
 	e.k.adds = nil
-	if code := e.run("4\n../shared\n", "add"); code != 0 || !strings.Contains(e.errb.String(), "3  ssh\n4  dir\n") || len(e.k.adds) != 1 {
+	e.script(pickItem(3))
+	if code := e.run("../shared\n", "add"); code != 0 || len(e.k.adds) != 1 {
 		t.Errorf("code %d, %q", code, e.errb.String())
 	}
+	e.wantMenu(0, "Add what?", "aws", "github", "ssh", "dir")
 	// A bad answer sends nothing. No answer aborts.
 	e.k.adds = nil
 	if code := e.run("nope\n", "add", "dir"); code != 2 || len(e.k.adds) != 0 {
@@ -278,21 +281,24 @@ func TestDirRemoveMenu(t *testing.T) {
 		{Path: "~/shared", Mode: "ro", Role: app.DirAdded, Abs: e.shared},
 	}
 	e.k.removeRes = app.DirRemoveResult{Dirs: []app.DirRemoveItem{{Path: "~/a\\x20b"}}}
-	if code := e.run("1\n", "remove", "dir"); code != 0 {
+	e.script(pickItem(0))
+	if code := e.run("", "remove", "dir"); code != 0 {
 		t.Fatalf("code %d, %s", code, e.errb.String())
 	}
 	// No project dir in the menu, the mode of each dir. The raw path goes
 	// to the session, not the escaped one.
-	if m := e.errb.String(); !strings.Contains(m, "1  ~/a\\x20b  rw\n2  ~/shared  ro\n") || strings.Contains(m, "~/proj") {
-		t.Errorf("menu %q", m)
-	}
+	e.wantMenu(0, "Remove what?", "~/a\\x20b  rw", "~/shared  ro")
 	if !reflect.DeepEqual(e.k.removes, []app.DirRemoveArgs{{Paths: []string{"/h/a b"}}}) {
 		t.Errorf("sent %+v", e.k.removes)
 	}
 	// Across kinds, with the kind in front. Without added dirs the project
 	// dir is no choice, so there is nothing to choose.
-	if code := e.run("\n", "remove"); code != 1 || !strings.Contains(e.errb.String(), "dir     ~/shared  ro") {
+	e.script(pickErr(picker.ErrAborted))
+	if code := e.run("", "remove"); code != 1 {
 		t.Errorf("remove menu: code %d, %q", code, e.errb.String())
+	}
+	if m := e.menus[0].Items; len(m) != 2 || !strings.HasPrefix(m[1], "dir     ~/shared  ro") {
+		t.Errorf("remove menu %q", m)
 	}
 	e.k.items = e.k.items[:1]
 	if code := e.run("", "remove", "dir"); code != 1 || strings.Contains(e.errb.String(), "~/proj") {

@@ -15,6 +15,7 @@ import (
 	"stillsuit/internal/control"
 	"stillsuit/internal/dirmount"
 	"stillsuit/internal/ghproxy"
+	"stillsuit/internal/picker"
 )
 
 // version is set at release build time with -ldflags "-X main.version=...".
@@ -119,6 +120,9 @@ func runCommandMain(argv []string) int {
 		UID:         os.Getuid(),
 		GID:         os.Getgid(),
 		Getenv:      os.Getenv,
+		Picker: func(ctx context.Context, cfg picker.Config) (int, error) {
+			return picker.Run(ctx, os.Stdin, os.Stderr, cfg)
+		},
 	}
 	// Ctrl-C ends a wait or a prompt with exit code 130.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

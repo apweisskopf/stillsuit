@@ -84,16 +84,43 @@ Resume stays a claude argument, for example `stillsuit --resume` or `stillsuit -
 
 ### Prompts
 
-There is no full-screen interface. Prompts are plain lines and numbered menus.
+There is no full-screen interface. Prompts are plain lines and menus. A menu is an inline picker under the cursor on stderr.
 
 - stillsuit is interactive when stdin and stderr are both terminals.
-- A menu shows one numbered line per choice. The developer types a number and Enter. A bad entry asks again.
+- A menu is a picker. Arrow keys move, typing filters the list live and Enter picks. Esc aborts.
 - A menu with one choice is not shown. That choice is taken and the command names it on stderr. This holds for sessions, kinds and items.
 - A menu with no choice is not shown. The command says that there is nothing to choose and exits 1.
-- Empty input or end of input at a prompt aborts with exit code 1 and changes nothing. Ctrl-C aborts with exit code 130.
+- Empty input or end of input at a line prompt aborts with exit code 1 and changes nothing. In a menu, Esc, or Ctrl-D on an empty filter, aborts the same way. Ctrl-C aborts with exit code 130 at both.
 - Without a terminal there is no prompt. A missing kind or value is an error with exit code 2, also when there is only one choice. The message says which argument to give.
 - When all values are given, there is no prompt.
 - With some values given, the command asks only for what is missing in a terminal. For example `add github MATCH` asks for the permission. Without a terminal it exits with code 2.
+
+The picker:
+
+- It draws on stderr, under the cursor. It reads stdin. stdout stays free for the result.
+- From top to bottom it shows the title with the filter, header lines if the menu has any, the item rows and the counter `N of M`. A hint stands in for the filter while it is empty. Only the session menu has a header, the `ps` header.
+- It shows as many rows as the menu has items, up to 12. The current item has `> ` in front. The picker keeps its height while the filter changes. A terminal shorter than the picker shows fewer rows. Lines wider than the terminal are cut at its width, and a resize redraws the picker at the new width.
+- The filter is split on spaces. An item matches when it contains every word, ignoring case and order. The items keep their order, there is no ranking. The filter checks the full text of an item as shown, so the `remove` menu matches the kind word and the session menu matches every `ps` column.
+- An empty filter, or one of only spaces, matches all items.
+- The header is never filtered. It stays when no item matches.
+- When fewer items match than fit, the remaining rows stay empty.
+- Up and Down move by one item, PgUp and PgDn by 12. Both stop at the ends. Ctrl-P and Ctrl-N move like Up and Down. A change of the filter puts the cursor on the first match. The list scrolls so the current item stays visible, and a change of the filter also scrolls to the top.
+- The filter is edited as at a shell line. Ctrl-D on a non-empty filter deletes like Delete. Other keys do nothing.
+- Digits are filter text. There are no numbers to type.
+- Enter on an empty list does nothing. The picker stays open.
+- Pasted text goes into the filter. A line end in it counts as a space and does not pick.
+- Input typed or pasted before the picker opens is dropped when it opens, so a stray Enter never picks blind.
+- After a pick the picker is replaced by one line on stderr: the title and the chosen item. For the session menu the line is the one of the one-session case, `Using session ID  PROJECT`. The command goes on.
+- After Esc, or Ctrl-D on an empty filter, the picker is cleared. Only the error `aborted, nothing changed` stays. The exit code is 1.
+- After Ctrl-C the picker is cleared and nothing stays, not even an empty line. The exit code is 130. An interrupt from outside while the picker is open, such as `kill -INT`, does the same. SIGTERM and SIGHUP end the picker the same way and exit with 130. So does a cancel of the command while the picker is open.
+- On every exit the terminal is put back as it was, also after a cancel of the command. When the picker closes it sends one terminal query and waits up to 1 s for the reply. That way late replies to its start queries do not reach the next prompt or the shell. Keys typed in that window are dropped.
+- A command can show a picker and line prompts one after the other. For example `add` shows the kind menu, then asks for the match of `github`, then shows the permission menu. Each reads the keys meant for it.
+
+Accepted risks of the picker:
+
+- The filter matches every visible column. In the session menu a typed `2` also matches counts and dates. More words narrow it down.
+- A terminal without cursor movement draws the picker badly. There is no fallback to a numbered menu.
+- Keys typed after a pick but before the next line prompt may be lost. One reader for the picker and the line prompts is not worth it.
 
 A missing value is asked for in a terminal:
 
@@ -105,7 +132,7 @@ A missing value is asked for in a terminal:
 | `add gitlab` | the match, then a menu of the permission sets |
 | `add ssh` | one entry as a line |
 | `add dir` | one path as a line. It takes the mode suffix, as in `PATH:rw` |
-| `remove` | a menu of everything the session has, numbered across kinds |
+| `remove` | a menu of everything the session has, with the kind in front of each item |
 | `remove aws` | a menu of the session profiles |
 | `remove github` | a menu of the session rules |
 | `remove gitlab` | a menu of the session rules |
@@ -115,11 +142,11 @@ A missing value is asked for in a terminal:
 The kind menu shows `aws`, `github`, `gitlab`, `ssh` and `dir`, with one exception below. The `remove` menu shows the kind in front of each item:
 
 ```
-1  aws     dev
-2  github  myorg/app  write
-3  gitlab  team/**    write
-4  ssh     deploy@build.example.com
-5  dir     ~/src/shared  ro
+aws     dev
+github  myorg/app  write
+gitlab  team/**    write
+ssh     deploy@build.example.com
+dir     ~/src/shared  ro
 ```
 
 - Default grants are not in the `remove` menu. They cannot be removed, see [remove github](#remove-github).
@@ -138,7 +165,7 @@ Every command except `ps` and `prune` acts on one session. The session is chosen
 - Without `-s` and with several sessions, an interactive run shows the menu below. Without a terminal it is an error with exit code 2 that says to use `-s`.
 - With no running session, the command says so and exits 1. With `-s X` and no running session, it exits 2.
 
-The menu shows the same lines as `ps`, numbered. Scripts use `-s`, they never see a menu.
+The menu shows the same lines as `ps`, with the `ps` header above them. After a pick the line `Using session ID  PROJECT` stays, as with one session. Scripts use `-s`, they never see a menu.
 
 ## ps
 
@@ -724,9 +751,9 @@ control: fail add gitlab team/new reason=no-project
 | Code | Case |
 | --- | --- |
 | 0 | the command did what it was asked, `ps` with no session, `prune` with nothing to remove, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt or menu, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
 | 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
-| 130 | Ctrl-C at a prompt or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
+| 130 | Ctrl-C at a prompt or menu, a menu ended by SIGTERM or SIGHUP, or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |
 
 Errors start with `stillsuit:` and go to stderr.
@@ -745,4 +772,11 @@ The cleanup guarantee in [session.md](session.md#stop) also covers the control c
 | Writing changes back to the config file | Changes are for the running session. Saved setups come as per-project profiles, see [../roadmap.md](../roadmap.md). |
 | A profile or a config file in the project dir | The agent can write there. |
 | Changing the mode of a dir in place | Remove the dir and add it again with the new mode. |
-| A full-screen terminal interface or a TUI library | Plain prompts and numbered menus are enough. |
+| A full-screen terminal interface | Prompts and an inline picker are enough. |
+| huh | It filters on one substring only. |
+| go-fuzzyfinder | It treats the space as a character and is full screen. |
+| bubbles/list | It needs `/` before typing and brings extra chrome. |
+| Fuzzy matching or ranking in the picker | Words in any order are enough and keep the order of the items. |
+| A numbered line prompt with a filter | The picker replaces it. |
+| Typing a number to pick | Digits are filter text. |
+| Several choices in one menu | A menu takes one choice. Give several as arguments. |
