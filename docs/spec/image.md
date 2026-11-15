@@ -39,6 +39,7 @@ Claude Code, gh, glab and mise are the latest versions at build time, on purpose
 - Without `STILLSUIT_GITHUB_PROXY` it exits 1 with a message and never talks to GitHub directly.
 - It unsets `GITHUB_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `GH_ENTERPRISE_TOKEN`, `NO_PROXY` and `no_proxy`. A `NO_PROXY` with `github.com` would skip the proxy.
 - It sets `HTTPS_PROXY` and `https_proxy` to the GitHub proxy URL and a dummy `GH_TOKEN=stillsuit-dummy-token`, then runs the real `gh`. `gh` refuses to run when logged out, which is why the dummy exists.
+- It sets `GH_TELEMETRY=false`, also over an outer value. Otherwise gh sends usage events to `cafe.github.com` through a plain tunnel of the GitHub proxy.
 
 ## The glab wrapper
 

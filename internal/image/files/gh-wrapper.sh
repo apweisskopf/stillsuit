@@ -12,4 +12,6 @@ unset NO_PROXY no_proxy
 export HTTPS_PROXY="$STILLSUIT_GITHUB_PROXY"
 export https_proxy="$STILLSUIT_GITHUB_PROXY"
 export GH_TOKEN=stillsuit-dummy-token
+# gh sends usage telemetry to cafe.github.com. Turn it off. The outer value must not win.
+export GH_TELEMETRY=false
 exec /usr/bin/gh "$@"
