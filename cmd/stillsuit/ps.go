@@ -76,7 +76,7 @@ func (e *cmdEnv) sessionRows(ctx context.Context, infos []control.Info) []psRow 
 }
 
 // psLines formats the rows of ps. The header is separate, a menu needs it
-// apart from the numbered lines.
+// apart from the item lines.
 func (e *cmdEnv) psLines(rows []psRow) (string, []string) {
 	table := [][]string{{"ID", "STARTED", "PROJECT", "AWS", "GITHUB", "GITLAB", "SSH", "DIRS"}}
 	for _, r := range rows {

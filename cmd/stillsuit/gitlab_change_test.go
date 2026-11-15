@@ -10,6 +10,7 @@ import (
 
 	"stillsuit/internal/control"
 	"stillsuit/internal/gitlab"
+	"stillsuit/internal/picker"
 )
 
 var gitlabRules = gitlab.ListItems{Section: true, Rules: []gitlab.ListRule{
@@ -120,22 +121,25 @@ func TestGitLabAddAsks(t *testing.T) {
 	h.env.Interactive = true
 	k := &gitlabSessionKind{list: gitlabRules}
 	h.startKindSession(control.KindGitLab, k)
-	if code := h.run("g/p\n2\n", "add", "gitlab", "--last"); code != 0 {
+	h.script(pickItem(1))
+	if code := h.run("g/p\n", "add", "gitlab", "--last"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "Match (group/project): Permissions for g/p?\n1  read\n2  write\n") {
+	h.wantMenu(0, "Permissions for g/p?", "read", "write")
+	if !strings.Contains(h.errb.String(), "Match (group/project): ") {
 		t.Errorf("stderr %q", h.errb.String())
 	}
 	// Only the permission set is missing.
-	if code := h.run("1\n", "add", "gitlab", "x/**"); code != 0 {
+	h.script(pickItem(0))
+	if code := h.run("", "add", "gitlab", "x/**"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
 	if strings.Contains(h.errb.String(), "Match") {
 		t.Errorf("asked for the match: %q", h.errb.String())
 	}
-	// A bad entry at the menu is asked again.
-	if code := h.run("9\nx\n2\n", "add", "gitlab", "y/z"); code != 0 {
-		t.Fatalf("bad entry: code %d, %s", code, h.errb.String())
+	h.script(pickItem(1))
+	if code := h.run("", "add", "gitlab", "y/z"); code != 0 {
+		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
 	want := []gitlab.AddArgs{glAdd("g/p", "write", true), glAdd("x/**", "read", false), glAdd("y/z", "write", false)}
 	if !reflect.DeepEqual(k.adds, want) {
@@ -145,10 +149,15 @@ func TestGitLabAddAsks(t *testing.T) {
 	if code := h.run("bad\n", "add", "gitlab"); code != 2 {
 		t.Errorf("bad match: %d", code)
 	}
-	for _, in := range []string{"\n", "", "g/p\n", "g/p\n\n"} {
+	for _, in := range []string{"\n", ""} {
 		if code := h.run(in, "add", "gitlab"); code != 1 {
 			t.Errorf("%q: %d", in, code)
 		}
+	}
+	// Esc at the permission menu aborts.
+	h.script(pickErr(picker.ErrAborted))
+	if code := h.run("g/p\n", "add", "gitlab"); code != 1 {
+		t.Errorf("esc: %d", code)
 	}
 	if len(k.adds) != len(want) {
 		t.Errorf("sent %d adds", len(k.adds))
@@ -177,12 +186,11 @@ func TestGitLabRemove(t *testing.T) {
 	// The menu shows the rules and no default grant, a choice sends its match.
 	k.list.Defaults = []gitlab.ListDefault{{Path: "g/app", Permissions: "read", Remote: "origin"}}
 	h.env.Interactive = true
-	if code := h.run("2\n", "remove", "gitlab"); code != 0 {
+	h.script(pickItem(1))
+	if code := h.run("", "remove", "gitlab"); code != 0 {
 		t.Fatalf("menu: code %d, %s", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "1  team/app  write\n2  team/**   read\n") || strings.Contains(h.errb.String(), "g/app") {
-		t.Errorf("menu %q", h.errb.String())
-	}
+	h.wantMenu(0, "Remove what?", "team/app  write", "team/**   read")
 	wantRm := []gitlab.RemoveArgs{{Matches: []string{"team/app", "team/**"}}, {Matches: []string{"team/**"}}}
 	if !reflect.DeepEqual(k.removes, wantRm) {
 		t.Errorf("removes %+v", k.removes)
@@ -253,24 +261,22 @@ func TestGitLabMenus(t *testing.T) {
 	h.startKindsSession(map[string]control.Kind{
 		control.KindAWS: aws, control.KindGitHub: &sessionKind{}, control.KindGitLab: gl, control.KindSSH: &sessionKind{items: []string{"u@h"}}})
 
-	h.run("\n", "add")
-	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  gitlab\n4  ssh\n5  dir\n") {
-		t.Errorf("add menu with section %q", menu)
-	}
+	h.script(pickErr(picker.ErrAborted))
+	h.run("", "add")
+	h.wantMenu(0, "Add what?", "aws", "github", "gitlab", "ssh", "dir")
 	// gitlab is the third kind: the match, then the permission set.
-	if code := h.run("3\ng/p\n2\n", "add"); code != 0 {
+	h.script(pickItem(2), pickItem(1))
+	if code := h.run("g/p\n", "add"); code != 0 {
 		t.Fatalf("add through the menu: %d %s", code, h.errb.String())
 	}
 	if !reflect.DeepEqual(gl.adds, []gitlab.AddArgs{glAdd("g/p", "write", false)}) {
 		t.Errorf("adds %+v", gl.adds)
 	}
-	h.run("\n", "remove")
-	menu := h.errb.String()
-	want := "1  aws     dev\n2  gitlab  team/app  write\n3  gitlab  team/**   read\n4  ssh     u@h\n"
-	if !strings.Contains(menu, want) || strings.Contains(menu, "g/app") {
-		t.Errorf("remove menu %q", menu)
-	}
-	if code := h.run("3\n", "remove"); code != 0 {
+	h.script(pickErr(picker.ErrAborted))
+	h.run("", "remove")
+	h.wantMenu(0, "Remove what?", "aws     dev", "gitlab  team/app  write", "gitlab  team/**   read", "ssh     u@h")
+	h.script(pickItem(2))
+	if code := h.run("", "remove"); code != 0 {
 		t.Fatalf("remove through the menu: %d %s", code, h.errb.String())
 	}
 	if !reflect.DeepEqual(gl.removes, []gitlab.RemoveArgs{{Matches: []string{"team/**"}}}) {
@@ -279,10 +285,9 @@ func TestGitLabMenus(t *testing.T) {
 
 	// Without a section the kind menu has three kinds.
 	gl.list = gitlab.ListItems{}
-	h.run("\n", "add")
-	if menu := h.errb.String(); !strings.Contains(menu, "1  aws\n2  github\n3  ssh\n4  dir\n") || strings.Contains(menu, "gitlab") {
-		t.Errorf("add menu without section %q", menu)
-	}
+	h.script(pickErr(picker.ErrAborted))
+	h.run("", "add")
+	h.wantMenu(0, "Add what?", "aws", "github", "ssh", "dir")
 	// Without a terminal the missing kind is still exit 2.
 	h.env.Interactive = false
 	if code := h.run("", "add"); code != 2 {

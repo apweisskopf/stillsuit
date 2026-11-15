@@ -177,11 +177,12 @@ func TestSSHCmdPrompts(t *testing.T) {
 	}
 
 	// The remove menu shows the entries in list order.
-	if code := h.run("2\n", "remove", "ssh"); code != 0 {
+	h.script(pickItem(1))
+	if code := h.run("", "remove", "ssh"); code != 0 {
 		t.Fatalf("remove: code %d, stderr %q", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "1  deploy@build.example.com\n2  git@build.example.com\n3  web@web.example.com\n") ||
-		!strings.Contains(h.errb.String(), "Removed ssh git@build.example.com\n") {
+	h.wantMenu(0, "Remove what?", "deploy@build.example.com", "git@build.example.com", "web@web.example.com")
+	if !strings.Contains(h.errb.String(), "Removed ssh git@build.example.com\n") {
 		t.Errorf("stderr: %q", h.errb.String())
 	}
 }

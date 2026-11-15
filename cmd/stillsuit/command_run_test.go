@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"stillsuit/internal/control"
+	"stillsuit/internal/picker"
 	"stillsuit/internal/session"
 )
 
@@ -180,9 +181,11 @@ func TestSeveralSessionsMenu(t *testing.T) {
 	h := newHarness(t)
 	h.env.Interactive = true
 	old := h.startSession(sessionOpts{kinds: allKinds(), started: time.Now().Add(-time.Hour)})
-	newer := h.startSession(sessionOpts{kinds: allKinds()})
-	// A bad entry asks again. 1 is the newest session.
-	if code := h.run("x\n0\n3\n1\n", "add", "aws", "dev"); code != 0 {
+	project := t.TempDir()
+	newer := h.startSession(sessionOpts{kinds: allKinds(), project: project})
+	// 0 is the newest session.
+	h.script(pickItem(0))
+	if code := h.run("", "add", "aws", "dev"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
 	if got := newer.Kinds["aws"].Items(); len(got) != 1 || got[0] != "dev" {
@@ -191,18 +194,28 @@ func TestSeveralSessionsMenu(t *testing.T) {
 	if got := old.Kinds["aws"].Items(); len(got) != 0 {
 		t.Errorf("older session: %v", got)
 	}
-	e := h.errb.String()
-	if strings.Count(e, "is not a choice") != 3 {
-		t.Errorf("stderr %q", e)
+	// The header and both sessions, newest first.
+	cfg := h.menus[0]
+	if cfg.Title != "Several sessions run. Choose one." || len(cfg.Header) != 1 || !strings.HasPrefix(cfg.Header[0], "ID") || len(cfg.Items) != 2 ||
+		!strings.HasPrefix(cfg.Items[0], newer.ID) || !strings.HasPrefix(cfg.Items[1], old.ID) {
+		t.Errorf("menu: %+v", cfg)
 	}
-	// The header and both sessions, newest first, numbered.
-	i1 := strings.Index(e, "1  "+newer.ID)
-	i2 := strings.Index(e, "2  "+old.ID)
-	if !strings.Contains(e, "   ID") || i1 < 0 || i2 < i1 {
-		t.Errorf("menu: %q", e)
+	// The picked session is named as in the one-session case.
+	if want := "Using session " + newer.ID + "  " + h.env.tilde(project); !strings.Contains(h.errb.String(), want) {
+		t.Errorf("stderr %q, want %q", h.errb.String(), want)
 	}
-	// 2 is the older one.
-	if code := h.run("2\n", "add", "aws", "prod"); code != 0 {
+	// Esc and Ctrl-D abort, Ctrl-C prints nothing.
+	h.script(pickErr(picker.ErrAborted))
+	if code := h.run("", "add", "aws", "x"); code != 1 || !strings.Contains(h.errb.String(), "aborted, nothing changed") {
+		t.Errorf("esc: %d, %q", code, h.errb.String())
+	}
+	h.script(pickErr(picker.ErrInterrupted))
+	if code := h.run("", "add", "aws", "x"); code != 130 || h.errb.Len() != 0 {
+		t.Errorf("ctrl-c: %d, %q", code, h.errb.String())
+	}
+	// 1 is the older one.
+	h.script(pickItem(1))
+	if code := h.run("", "add", "aws", "prod"); code != 0 {
 		t.Fatal(h.errb.String())
 	}
 	if got := old.Kinds["aws"].Items(); len(got) != 1 || got[0] != "prod" {
@@ -404,4 +417,13 @@ func TestSessionRefusalsKeepTheirCode(t *testing.T) {
 		t.Errorf("stderr %q", h.errb.String())
 	}
 	_ = s
+}
+
+func TestSessionLineSanitizesTheProject(t *testing.T) {
+	h := newHarness(t)
+	i := control.Info{Record: control.Record{ID: "abc", Project: "/p/a\x1b[2Jb\nc"}}
+	got := h.env.sessionLine(i)
+	if want := "Using session abc  /p/a [2Jb c"; got != want {
+		t.Errorf("sessionLine = %q, want %q", got, want)
+	}
 }

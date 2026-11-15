@@ -10,6 +10,7 @@ import (
 
 	"stillsuit/internal/control"
 	"stillsuit/internal/ghproxy"
+	"stillsuit/internal/picker"
 )
 
 // githubSessionKind is the session side of github in these tests. It
@@ -175,14 +176,17 @@ func TestGitHubAddAsks(t *testing.T) {
 	h.env.Interactive = true
 	k := &githubSessionKind{list: twoRules}
 	h.startGitHubSession(k)
-	if code := h.run("o/r\n2\n", "add", "github", "--last"); code != 0 {
+	h.script(pickItem(1))
+	if code := h.run("o/r\n", "add", "github", "--last"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "Match (owner/repo): Permissions for o/r?\n1  read\n2  write\n") {
+	h.wantMenu(0, "Permissions for o/r?", "read", "write")
+	if !strings.Contains(h.errb.String(), "Match (owner/repo): ") {
 		t.Errorf("stderr %q", h.errb.String())
 	}
 	// Only the permission set is missing.
-	if code := h.run("1\n", "add", "github", "x/*"); code != 0 {
+	h.script(pickItem(0))
+	if code := h.run("", "add", "github", "x/*"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
 	if strings.Contains(h.errb.String(), "Match") {
@@ -198,6 +202,11 @@ func TestGitHubAddAsks(t *testing.T) {
 	}
 	if code := h.run("\n", "add", "github"); code != 1 {
 		t.Errorf("empty: %d", code)
+	}
+	// Esc at the permission menu aborts.
+	h.script(pickErr(picker.ErrAborted))
+	if code := h.run("o/r\n", "add", "github"); code != 1 || !strings.Contains(h.errb.String(), "aborted, nothing changed") {
+		t.Errorf("esc: %d, %q", code, h.errb.String())
 	}
 }
 
@@ -238,12 +247,11 @@ func TestGitHubRemove(t *testing.T) {
 
 	// The menu shows the rules, a choice sends its match.
 	h.env.Interactive = true
-	if code := h.run("2\n", "remove", "github"); code != 0 {
+	h.script(pickItem(1))
+	if code := h.run("", "remove", "github"); code != 0 {
 		t.Fatalf("menu: code %d, %s", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "1  myorg/app  write\n2  myorg/*    read\n") {
-		t.Errorf("menu %q", h.errb.String())
-	}
+	h.wantMenu(0, "Remove what?", "myorg/app  write", "myorg/*    read")
 	want := []ghproxy.RemoveArgs{{Matches: []string{"myorg/app", "myorg/*"}}, {Matches: []string{"myorg/*"}}}
 	if !reflect.DeepEqual(k.removes, want) {
 		t.Errorf("removes %+v", k.removes)

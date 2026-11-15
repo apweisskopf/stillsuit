@@ -291,12 +291,11 @@ func TestAddAWSMenu(t *testing.T) {
 	h := newHarness(t)
 	h.env.Interactive = true
 	s := startAWSSession(h, profile("dev", "dev"))
-	if code := h.run("2\n", "add", "aws"); code != 0 {
+	h.script(pickItem(1))
+	if code := h.run("", "add", "aws"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "Add which AWS profile?\n1  dev (refresh)\n2  prod\n3  stage\n") {
-		t.Errorf("menu:\n%s", h.errb.String())
-	}
+	h.wantMenu(0, "Add which AWS profile?", "dev (refresh)", "prod", "stage")
 	if s.fakeFile("exports") != "prod\n" {
 		t.Errorf("exports %q", s.fakeFile("exports"))
 	}
@@ -342,11 +341,13 @@ func TestRemoveAWSMenu(t *testing.T) {
 	h := newHarness(t)
 	h.env.Interactive = true
 	s := startAWSSession(h, profile("dev", "dev"), profile("prod", "prod"))
-	if code := h.run("2\n", "remove", "aws"); code != 0 {
+	h.script(pickItem(1))
+	if code := h.run("", "remove", "aws"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "1  dev\n2  prod\n") || strings.Contains(s.files(t), "prod") {
-		t.Errorf("stderr %s\nfiles %s", h.errb.String(), s.files(t))
+	h.wantMenu(0, "Remove what?", "dev", "prod")
+	if strings.Contains(s.files(t), "prod") {
+		t.Errorf("files %s", s.files(t))
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"stillsuit/internal/control"
+	"stillsuit/internal/picker"
 )
 
 func TestList(t *testing.T) {
@@ -92,14 +93,16 @@ func TestAddAsksForWhatIsMissing(t *testing.T) {
 	h.env.Interactive = true
 	s := h.startSession(sessionOpts{kinds: allKinds()})
 	// The kind menu, then the value.
-	if code := h.run("2\nmyvalue\n", "add"); code != 0 {
+	h.script(pickItem(1))
+	if code := h.run("myvalue\n", "add"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
 	if got := s.Kinds["github"].Items(); strings.Join(got, ",") != "myvalue" {
 		t.Errorf("github: %v", got)
 	}
+	h.wantMenu(0, "Add what?", "aws", "github", "gitlab", "ssh", "dir")
 	e := h.errb.String()
-	if !strings.Contains(e, "Add what?\n1  aws\n2  github\n3  gitlab\n4  ssh\n5  dir\n") || !strings.Contains(e, "Value: ") {
+	if !strings.Contains(e, "Add what? github\n") || !strings.Contains(e, "Value: ") {
 		t.Errorf("stderr %q", e)
 	}
 	// The kind is given, the value is asked.
@@ -119,12 +122,30 @@ func TestAddAborted(t *testing.T) {
 	h := newHarness(t)
 	h.env.Interactive = true
 	s := h.startSession(sessionOpts{kinds: allKinds()})
-	for _, in := range []string{"", "\n", "1\n", "1\n\n"} {
-		if code := h.run(in, "add"); code != 1 {
-			t.Errorf("%q: code %d", in, code)
+	// Esc and Ctrl-D in the menu, then an empty value at the line prompt.
+	// -s keeps the line that names the one session out of stderr.
+	for _, tc := range []struct {
+		name  string
+		steps []pickStep
+		in    string
+		code  int
+		msg   string
+	}{
+		{"esc", []pickStep{pickErr(picker.ErrAborted)}, "", 1, "aborted, nothing changed"},
+		{"ctrl-d", []pickStep{pickErr(picker.ErrAborted)}, "", 1, "aborted, nothing changed"},
+		{"ctrl-c", []pickStep{pickErr(picker.ErrInterrupted)}, "", 130, ""},
+		{"empty value", []pickStep{pickItem(0)}, "\n", 1, "aborted, nothing changed"},
+		{"no value", []pickStep{pickItem(0)}, "", 1, "aborted, nothing changed"},
+	} {
+		h.script(tc.steps...)
+		if code := h.run(tc.in, "add", "-s", s.ID); code != tc.code {
+			t.Errorf("%s: code %d", tc.name, code)
 		}
-		if !strings.Contains(h.errb.String(), "aborted") {
-			t.Errorf("%q: stderr %q", in, h.errb.String())
+		if !strings.Contains(h.errb.String(), tc.msg) {
+			t.Errorf("%s: stderr %q", tc.name, h.errb.String())
+		}
+		if tc.msg == "" && h.errb.Len() != 0 {
+			t.Errorf("%s: printed %q", tc.name, h.errb.String())
 		}
 	}
 	for k, sk := range s.Kinds {
@@ -181,22 +202,23 @@ func TestRemoveMenuAcrossKinds(t *testing.T) {
 	kinds["github"].items = []string{"myorg/app"}
 	kinds["ssh"].items = []string{"deploy@build.example.com"}
 	s := h.startSession(sessionOpts{kinds: kinds})
-	if code := h.run("2\n", "remove"); code != 0 {
+	h.script(pickItem(1))
+	if code := h.run("", "remove"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
-	want := "1  aws     dev\n2  github  myorg/app\n3  ssh     deploy@build.example.com\n"
-	if !strings.Contains(h.errb.String(), want) {
-		t.Errorf("menu: %q", h.errb.String())
-	}
+	h.wantMenu(0, "Remove what?", "aws     dev", "github  myorg/app", "ssh     deploy@build.example.com")
 	if len(s.Kinds["github"].Items()) != 0 || len(s.Kinds["aws"].Items()) != 1 || len(s.Kinds["ssh"].Items()) != 1 {
 		t.Errorf("wrong item removed")
 	}
 	// A kind is given: the menu has its items only, without the kind.
-	if code := h.run("1\n", "remove", "ssh"); code != 0 {
+	s.Kinds["ssh"].items = append(s.Kinds["ssh"].items, "a@b")
+	h.script(pickItem(1))
+	if code := h.run("", "remove", "ssh"); code != 0 {
 		t.Fatal(h.errb.String())
 	}
-	if strings.Contains(h.errb.String(), "ssh     ") || len(s.Kinds["ssh"].Items()) != 0 {
-		t.Errorf("remove ssh: %q %v", h.errb.String(), s.Kinds["ssh"].Items())
+	h.wantMenu(0, "Remove what?", "deploy@build.example.com", "a@b")
+	if len(s.Kinds["ssh"].Items()) != 1 {
+		t.Errorf("remove ssh: %v", s.Kinds["ssh"].Items())
 	}
 }
 
@@ -210,7 +232,7 @@ func TestRemoveOneChoiceIsTaken(t *testing.T) {
 	if code := h.run("", "remove"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "Using item aws     dev\n") || strings.Contains(h.errb.String(), "Choose 1-") {
+	if !strings.Contains(h.errb.String(), "Using item aws     dev\n") || len(h.menus) != 0 {
 		t.Errorf("stderr %q", h.errb.String())
 	}
 	if len(s.Kinds["aws"].Items()) != 0 {
@@ -227,7 +249,7 @@ func TestRemoveNothingToChoose(t *testing.T) {
 		if code := h.run("1\n", args...); code != 1 {
 			t.Errorf("%v: code %d", args, code)
 		}
-		if !strings.Contains(h.errb.String(), "no item to choose") || strings.Contains(h.errb.String(), "Choose 1-") {
+		if !strings.Contains(h.errb.String(), "no item to choose") || len(h.menus) != 0 {
 			t.Errorf("%v: stderr %q", args, h.errb.String())
 		}
 	}

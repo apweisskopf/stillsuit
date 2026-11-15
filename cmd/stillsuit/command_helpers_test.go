@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"stillsuit/internal/control"
+	"stillsuit/internal/picker"
 	"stillsuit/internal/session"
 )
 
@@ -187,6 +188,10 @@ type harness struct {
 	env  *cmdEnv
 	out  *bytes.Buffer
 	errb *bytes.Buffer
+	// steps are the scripted answers left for the picker. menus are the
+	// configs of the menus shown.
+	steps []pickStep
+	menus []picker.Config
 }
 
 func newHarness(t *testing.T) *harness {
@@ -219,6 +224,7 @@ func newHarnessIn(t *testing.T, sub string) *harness {
 	}
 	h := &harness{t: t, home: home, out: &bytes.Buffer{}, errb: &bytes.Buffer{}}
 	h.env = &cmdEnv{
+		Picker:    h.scriptedPicker,
 		Stdin:     strings.NewReader(""),
 		Stdout:    h.out,
 		Stderr:    h.errb,
@@ -231,6 +237,59 @@ func newHarnessIn(t *testing.T, sub string) *harness {
 		PSTimeout: 2 * time.Second,
 	}
 	return h
+}
+
+// pickStep is one scripted answer of the picker: the index of the item, or an
+// error such as picker.ErrAborted.
+type pickStep struct {
+	index int
+	err   error
+}
+
+// pickItem is the answer that picks item i.
+func pickItem(i int) pickStep { return pickStep{index: i} }
+
+// pickErr is the answer that ends the picker with err.
+func pickErr(err error) pickStep { return pickStep{err: err} }
+
+// script sets the answers of the next pickers, one per menu.
+func (h *harness) script(steps ...pickStep) {
+	h.steps = steps
+	h.menus = nil
+}
+
+// scriptedPicker stands in for the picker. It records the config of each menu
+// and answers from the script. After a pick it writes the collapsed line as
+// the real picker does.
+func (h *harness) scriptedPicker(_ context.Context, cfg picker.Config) (int, error) {
+	h.t.Helper()
+	h.menus = append(h.menus, cfg)
+	if len(h.steps) == 0 {
+		h.t.Fatalf("unexpected menu %q", cfg.Title)
+	}
+	st := h.steps[0]
+	h.steps = h.steps[1:]
+	if st.err != nil {
+		return -1, st.err
+	}
+	if line := picker.CollapsedLine(cfg, st.index); line != "" {
+		fmt.Fprintln(h.errb, line)
+	}
+	return st.index, nil
+}
+
+// wantMenu checks the title and the items of the menu shown as number n
+// (from 0).
+func (h *harness) wantMenu(n int, title string, items ...string) picker.Config {
+	h.t.Helper()
+	if n >= len(h.menus) {
+		h.t.Fatalf("menu %d not shown, %d menus shown", n, len(h.menus))
+	}
+	cfg := h.menus[n]
+	if cfg.Title != title || strings.Join(cfg.Items, "\n") != strings.Join(items, "\n") {
+		h.t.Errorf("menu %d: title %q items %q, want %q %q", n, cfg.Title, cfg.Items, title, items)
+	}
+	return cfg
 }
 
 // run runs a command line. stdin is the scripted input.

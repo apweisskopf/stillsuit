@@ -9,71 +9,15 @@ import (
 	"time"
 
 	"stillsuit/internal/control"
+	"stillsuit/internal/picker"
 )
-
-func TestChoose(t *testing.T) {
-	items := []string{"alpha", "beta", "gamma"}
-	tests := []struct {
-		name  string
-		in    string
-		want  int
-		err   error
-		bad   int
-		lines string
-	}{
-		{name: "first", in: "1\n", want: 0},
-		{name: "last", in: "3\n", want: 2},
-		{name: "spaces", in: "  2  \n", want: 1},
-		{name: "bad then good", in: "x\n0\n4\n-1\n2\n", want: 1, bad: 4},
-		{name: "empty aborts", in: "\n", err: errAborted},
-		{name: "spaces abort", in: "  \n", err: errAborted},
-		{name: "eof aborts", in: "", err: errAborted},
-		{name: "eof after bad entry", in: "x\n", err: errAborted, bad: 1},
-		{name: "no line end", in: "2", want: 1},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			var w bytes.Buffer
-			p := newPrompter(strings.NewReader(tc.in), &w)
-			got, err := p.choose(context.Background(), "Pick one.", items)
-			if err != tc.err || (err == nil && got != tc.want) {
-				t.Errorf("got %d, %v, want %d, %v", got, err, tc.want, tc.err)
-			}
-			out := w.String()
-			if !strings.HasPrefix(out, "Pick one.\n1  alpha\n2  beta\n3  gamma\nChoose 1-3: ") {
-				t.Errorf("menu: %q", out)
-			}
-			if n := strings.Count(out, "is not a choice"); n != tc.bad {
-				t.Errorf("%d bad entries shown, want %d: %q", n, tc.bad, out)
-			}
-		})
-	}
-}
-
-func TestChooseNumbersAlign(t *testing.T) {
-	items := make([]string, 10)
-	for i := range items {
-		items[i] = "x"
-	}
-	var w bytes.Buffer
-	p := newPrompter(strings.NewReader("10\n"), &w)
-	if n, err := p.choose(context.Background(), "", items); err != nil || n != 9 {
-		t.Fatal(n, err)
-	}
-	if !strings.Contains(w.String(), " 1  x\n") || !strings.Contains(w.String(), "10  x\n") {
-		t.Errorf("menu: %q", w.String())
-	}
-	if menuIndent(10) != "    " || menuIndent(9) != "   " {
-		t.Errorf("indent %q %q", menuIndent(10), menuIndent(9))
-	}
-}
 
 // Input read ahead for one prompt stays for the next.
 func TestPrompterKeepsInputBetweenPrompts(t *testing.T) {
 	var w bytes.Buffer
-	p := newPrompter(strings.NewReader("2\nvalue\n"), &w)
-	if n, err := p.choose(context.Background(), "", []string{"a", "b"}); err != nil || n != 1 {
-		t.Fatal(n, err)
+	p := newPrompter(strings.NewReader("first\nvalue\n"), &w)
+	if s, err := p.ask(context.Background(), "One: "); err != nil || s != "first" {
+		t.Fatal(s, err)
 	}
 	if s, err := p.ask(context.Background(), "Value: "); err != nil || s != "value" {
 		t.Fatal(s, err)
@@ -90,7 +34,7 @@ func TestPrompterCtrlC(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		cancel()
 	}()
-	_, err := p.choose(ctx, "", []string{"a", "b"})
+	_, err := p.ask(ctx, "Value: ")
 	if err != context.Canceled {
 		t.Errorf("got %v", err)
 	}
@@ -120,13 +64,39 @@ func TestPick(t *testing.T) {
 	t.Run("several", func(t *testing.T) {
 		h := newHarness(t)
 		h.env.Interactive = true
-		h.env.Stdin = strings.NewReader("2\n")
+		h.script(pickItem(1))
 		n, err := h.env.pick(ctx, "kind", "Title", []string{"aws", "ssh"})
 		if err != nil || n != 1 {
 			t.Errorf("got %d, %v", n, err)
 		}
-		if !strings.Contains(h.errb.String(), "Title\n1  aws\n2  ssh\n") {
-			t.Errorf("menu: %q", h.errb.String())
+		h.wantMenu(0, "Title", "aws", "ssh")
+		if h.errb.String() != "Title ssh\n" {
+			t.Errorf("collapsed line: %q", h.errb.String())
+		}
+	})
+	t.Run("errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+			code int
+			msg  string
+		}{
+			{"esc and ctrl-d", picker.ErrAborted, 1, "aborted, nothing changed"},
+			{"ctrl-c", picker.ErrInterrupted, 130, ""},
+		} {
+			h := newHarness(t)
+			h.env.Interactive = true
+			h.script(pickErr(tc.err))
+			_, err := h.env.pick(ctx, "kind", "Title", []string{"aws", "ssh"})
+			ce, ok := err.(*cmdError)
+			if !ok || ce.code != tc.code || ce.msg != tc.msg {
+				t.Errorf("%s: got %#v", tc.name, err)
+			}
+			// report prints the message only when there is one.
+			code := h.env.report("add", err)
+			if code != tc.code || (tc.msg == "") != (h.errb.Len() == 0) {
+				t.Errorf("%s: report gave %d, %q", tc.name, code, h.errb.String())
+			}
 		}
 	})
 	t.Run("several without terminal", func(t *testing.T) {
