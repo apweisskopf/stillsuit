@@ -14,12 +14,11 @@ stillsuit builds its image locally from an embedded Containerfile. The first run
   - python3, python3-venv and python3-pip. Claude Code hooks and small scripts expect a system `python3`. Debian blocks `pip install` into the system Python, so pip is used inside a venv.
   - build-essential and pkg-config. Native npm and pip packages and some mise tools compile from source.
   - vim-tiny, as the editor for git and gh. `EDITOR=vi` is set, because gh does not use the `vi` alternative and would fall back to nano, which is not in the image.
-- mise, from the official mise apt repo. The agent uses it to install tools. Its data dir is `/opt/mise` (`MISE_DATA_DIR`), empty in the image, root-owned and mode 0777, so any run user can write to it. `HOME` has a host-specific path, so it cannot hold a fixed `PATH` entry. `/opt/mise/shims` is first in `PATH`, so installed tools work without a login shell. With a mise config in the project dir or with host global tools, a mise volume of the project is mounted there, see [container.md](container.md#mise-tool-cache). It keeps the tools of the project config across sessions. Tools and shims that the session adds are lost when the container ends. At start the start script runs `mise install` for the project and the global tools, see [container.md](container.md#mise-install). mise self-update is disabled by the empty marker file `/usr/lib/mise/.disable-self-update`. The image does not update tools by itself. `MISE_DISABLE_UPDATE_WARNING=1` hides new version warnings. mise connects directly and does not use the GitHub proxy. So it is not subject to the proxy rules and has anonymous GitHub rate limits.
+- mise, from the official mise apt repo. The agent uses it to install tools. Its data dir is `/opt/mise` (`MISE_DATA_DIR`), empty in the image, root-owned and mode 0777, so any run user can write to it. `HOME` has a host-specific path, so it cannot hold a fixed `PATH` entry. `/opt/mise/shims` is in `PATH` right after the wrapper dir, so installed tools work without a login shell. With a mise config in the project dir or with host global tools, a mise volume of the project is mounted there, see [container.md](container.md#mise-tool-cache). It keeps the tools of the project config across sessions. Tools and shims that the session adds are lost when the container ends. At start the start script runs `mise install` for the project and the global tools, see [container.md](container.md#mise-install). mise self-update is disabled by the empty marker file `/usr/lib/mise/.disable-self-update`. The image does not update tools by itself. `MISE_DISABLE_UPDATE_WARNING=1` hides new version warnings. mise connects directly and does not use the GitHub proxy. So it is not subject to the proxy rules and has anonymous GitHub rate limits.
 - AWS CLI v2 in `/usr/local`. The zip is picked by `uname -m` (x86_64 or aarch64).
 - The stillsuit CA certificate in the system trust store.
 - The upstream proxy CA in the system trust store, if `proxy_ca_file` is set.
-- A `gh` wrapper at `/usr/local/bin/gh`, ahead of the real `/usr/bin/gh` in `PATH`.
-- A `glab` wrapper at `/usr/local/bin/glab`, ahead of the real `/usr/bin/glab` in `PATH`.
+- A `gh` wrapper at `/usr/local/lib/stillsuit/bin/gh` and a `glab` wrapper at `/usr/local/lib/stillsuit/bin/glab`. That dir is first in `PATH`, ahead of the mise shims and of the real `/usr/bin/gh` and `/usr/bin/glab`. The wrappers always win over mise shims, so a project that installs `gh` or `glab` with mise still gets the dummy token and the proxy. `aws` and `stillsuit-ssh-start` stay in `/usr/local/bin`, behind the shims, so a project can still pin `aws` with mise.
 - The SSH relay and its start script, see [The SSH relay](#the-ssh-relay).
 - `DISABLE_AUTOUPDATER=1`. Claude Code never updates itself. Use `stillsuit --rebuild-image`.
 - `LANG=C.UTF-8` and `EDITOR=vi`.
@@ -49,6 +48,14 @@ Claude Code, gh, glab and mise are the latest versions at build time, on purpose
 - It sets `GITLAB_TOKEN` from the token file, `GITLAB_HOST` from `STILLSUIT_GITLAB_HOST`, `GITLAB_SUBFOLDER` from `STILLSUIT_GITLAB_ROOT` when that is set, and a few `GLAB_*` settings, then runs the real `glab`.
 
 The details are in [gitlab.md](gitlab.md#glab).
+
+## Wrappers and mise
+
+The wrapper dir is before the mise shims in `PATH`, so the `gh` and `glab` wrappers win over a shim of the same name. This holds in every command stillsuit starts and in commands that mise starts, because mise puts the tool dirs at the shims position. Both wrappers run the real binary from `/usr/bin`.
+
+Login shells are not supported, see [overview.md](overview.md#rejected-ideas).
+
+A `gh` or `glab` version pinned with mise is ignored, see [overview.md](overview.md#accepted-risks).
 
 ## The SSH relay
 

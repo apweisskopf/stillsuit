@@ -96,15 +96,18 @@ RUN install -d -m 0777 /opt/mise
 ENV MISE_DATA_DIR=/opt/mise
 # No "new version available" warnings. The image is rebuilt to update mise.
 ENV MISE_DISABLE_UPDATE_WARNING=1
-ENV PATH=/opt/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# The wrapper dir comes first, before the mise shims. A mise shim for gh or
+# glab then cannot replace a wrapper. aws and the other tools in
+# /usr/local/bin stay behind the shims, so a project can pin them with mise.
+ENV PATH=/usr/local/lib/stillsuit/bin:/opt/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# gh wrapper. /usr/local/bin comes before /usr/bin in PATH.
-COPY gh-wrapper.sh /usr/local/bin/gh
-RUN chmod 0755 /usr/local/bin/gh
+# gh wrapper, in the wrapper dir at the front of PATH.
+COPY gh-wrapper.sh /usr/local/lib/stillsuit/bin/gh
+RUN chmod 0755 /usr/local/lib/stillsuit/bin/gh
 
 # glab wrapper, same place.
-COPY glab-wrapper.sh /usr/local/bin/glab
-RUN chmod 0755 /usr/local/bin/glab
+COPY glab-wrapper.sh /usr/local/lib/stillsuit/bin/glab
+RUN chmod 0755 /usr/local/lib/stillsuit/bin/glab
 
 # SSH relay and its start script. Used in every session. The relay runs
 # with /usr/bin/python3, so a python3 from mise cannot replace it.

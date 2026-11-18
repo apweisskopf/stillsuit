@@ -332,7 +332,7 @@ Other rules:
 
 ### glab
 
-The image has `glab` and a wrapper at `/usr/local/bin/glab`, ahead of the real `glab` in `PATH`, see [image.md](image.md#the-glab-wrapper). The wrapper runs the real `glab` with the session token for the GitLab host.
+The image has `glab` and a wrapper at `/usr/local/lib/stillsuit/bin/glab`, ahead of the real `glab` and of a mise shim in `PATH`, see [image.md](image.md#the-glab-wrapper) and [image.md](image.md#wrappers-and-mise). The wrapper runs the real `glab` with the session token for the GitLab host.
 
 - Without the token file, with an empty token file or without `STILLSUIT_GITLAB_HOST`, it exits 1 with a message and does not run `glab`. Without a token the message says that the session has no GitLab token and to run `stillsuit add gitlab` on the host.
 - It unsets `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN`.

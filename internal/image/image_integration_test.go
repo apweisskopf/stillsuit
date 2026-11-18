@@ -126,7 +126,7 @@ func TestEnsureAndTrust(t *testing.T) {
 	// Run a copy of it with env in place of the real gh, so env prints
 	// what gh would get.
 	o, err := run([]string{"-e", "STILLSUIT_GITHUB_PROXY=http://p:1", "-e", "GITHUB_TOKEN=real", "-e", "NO_PROXY=github.com", "-e", "GH_TELEMETRY=enabled"},
-		"sh", "-c", "sed 's#/usr/bin/gh#/usr/bin/env#' /usr/local/bin/gh > /tmp/gh-test && sh /tmp/gh-test")
+		"sh", "-c", "sed 's#/usr/bin/gh#/usr/bin/env#' /usr/local/lib/stillsuit/bin/gh > /tmp/gh-test && sh /tmp/gh-test")
 	if err != nil || !strings.Contains(o, "HTTPS_PROXY=http://p:1\n") || !strings.Contains(o, "GH_TOKEN=stillsuit-dummy-token\n") || !strings.Contains(o, "GH_TELEMETRY=false\n") ||
 		strings.Contains(o, "GITHUB_TOKEN=") || strings.Contains(o, "NO_PROXY=") || strings.Contains(o, "no_proxy=") {
 		t.Errorf("wrapper: %v %q", err, o)
@@ -140,7 +140,7 @@ func TestEnsureAndTrust(t *testing.T) {
 	// with env in place of the real glab.
 	o, err = run([]string{"-e", "STILLSUIT_GITLAB_HOST=gitlab.example.com", "-e", "GITLAB_TOKEN=outer", "-e", "GITLAB_ACCESS_TOKEN=outer", "-e", "OAUTH_TOKEN=outer", "-e", "GITLAB_SUBFOLDER=outer"},
 		"sh", "-c", "mkdir -p /tmp/gl && echo session-token > /tmp/gl/token && "+
-			"sed 's#/usr/bin/glab#/usr/bin/env#; s#/etc/stillsuit/gitlab/token#/tmp/gl/token#' /usr/local/bin/glab > /tmp/glab-test && sh /tmp/glab-test")
+			"sed 's#/usr/bin/glab#/usr/bin/env#; s#/etc/stillsuit/gitlab/token#/tmp/gl/token#' /usr/local/lib/stillsuit/bin/glab > /tmp/glab-test && sh /tmp/glab-test")
 	if err != nil || !strings.Contains(o, "GITLAB_TOKEN=session-token\n") || !strings.Contains(o, "GITLAB_HOST=gitlab.example.com\n") ||
 		!strings.Contains(o, "GLAB_API_PROTOCOL=https\n") || !strings.Contains(o, "GLAB_GIT_PROTOCOL=https\n") ||
 		!strings.Contains(o, "GLAB_NO_PROMPT=1\n") || !strings.Contains(o, "GLAB_CHECK_UPDATE=false\n") ||
@@ -152,18 +152,40 @@ func TestEnsureAndTrust(t *testing.T) {
 	o, err = run([]string{"-e", "STILLSUIT_GITLAB_HOST=gitlab.example.com", "-e", "STILLSUIT_GITLAB_ROOT=git/Sub",
 		"-e", "GITLAB_API_HOST=other.example.com", "-e", "GITLAB_URI=https://other.example.com", "-e", "GL_HOST=other.example.com", "-e", "GITLAB_SUBFOLDER=outer"},
 		"sh", "-c", "mkdir -p /tmp/gl && echo session-token > /tmp/gl/token && "+
-			"sed 's#/usr/bin/glab#/usr/bin/env#; s#/etc/stillsuit/gitlab/token#/tmp/gl/token#' /usr/local/bin/glab > /tmp/glab-test && sh /tmp/glab-test")
+			"sed 's#/usr/bin/glab#/usr/bin/env#; s#/etc/stillsuit/gitlab/token#/tmp/gl/token#' /usr/local/lib/stillsuit/bin/glab > /tmp/glab-test && sh /tmp/glab-test")
 	if err != nil || !strings.Contains(o, "GITLAB_SUBFOLDER=git/Sub\n") || !strings.Contains(o, "GITLAB_HOST=gitlab.example.com\n") ||
 		strings.Contains(o, "GITLAB_API_HOST=") || strings.Contains(o, "GITLAB_URI=") || strings.Contains(o, "GL_HOST=") || strings.Contains(o, "outer") {
 		t.Errorf("glab wrapper with root: %v %q", err, o)
 	}
-	o, err = run(nil, "sh", "-c", "command -v glab")
-	if err != nil || o != "/usr/local/bin/glab\n" {
-		t.Errorf("glab path: %v %q", err, o)
+	// A mise shim of the same name does not replace a wrapper, in sh and bash,
+	// and for a command started without a shell.
+	shims := "mkdir -p /opt/mise/shims && for t in gh glab; do printf '#!/bin/sh\\necho MISE-SHIM\\n' > /opt/mise/shims/$t && chmod 0755 /opt/mise/shims/$t; done && "
+	for _, sh := range []string{"sh", "bash"} {
+		for _, tool := range []string{"gh", "glab"} {
+			o, err = run(nil, sh, "-c", shims+"command -v "+tool)
+			if err != nil || o != "/usr/local/lib/stillsuit/bin/"+tool+"\n" {
+				t.Errorf("%s: %s with a mise shim: %v %q", sh, tool, err, o)
+			}
+		}
 	}
-	o, err = run(nil, "sh", "-c", "command -v gh; echo $DISABLE_AUTOUPDATER")
-	if err != nil || !strings.HasPrefix(o, "/usr/local/bin/gh\n") || !strings.HasSuffix(strings.TrimSpace(o), "1") {
-		t.Errorf("gh path: %v %q", err, o)
+	for _, tool := range []string{"gh", "glab"} {
+		o, err = run(nil, "sh", "-c", shims+"exec env "+tool+" --version")
+		if err == nil || !strings.Contains(o, tool+": STILLSUIT_") || strings.Contains(o, "MISE-SHIM") {
+			t.Errorf("%s with a mise shim did not refuse: %v %q", tool, err, o)
+		}
+	}
+	o, err = run(nil, "sh", "-c", "echo $DISABLE_AUTOUPDATER")
+	if err != nil || strings.TrimSpace(o) != "1" {
+		t.Errorf("DISABLE_AUTOUPDATER: %v %q", err, o)
+	}
+	// A project that installs gh and glab with mise. mise puts the tool bin
+	// dir at the shims position in PATH, so the wrapper must still win.
+	proj := "set -e; mkdir -p /tmp/tools/bin /tmp/proj; " +
+		"for t in gh glab; do printf '#!/bin/sh\\necho MISE-TOOL\\n' > /tmp/tools/bin/$t; chmod 0755 /tmp/tools/bin/$t; done; " +
+		"cd /tmp/proj; printf '[tools]\\nnode = \"path:/tmp/tools\"\\n' > mise.toml; "
+	o, err = run([]string{"-e", "MISE_TRUSTED_CONFIG_PATHS=/tmp/proj"}, "sh", "-c", proj+"mise x -- sh -c 'command -v gh; command -v glab'")
+	if err != nil || o != "/usr/local/lib/stillsuit/bin/gh\n/usr/local/lib/stillsuit/bin/glab\n" {
+		t.Errorf("mise x with a mise gh and glab: %v %q", err, o)
 	}
 }
 

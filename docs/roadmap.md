@@ -8,12 +8,12 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - Pin the apt key fingerprints and verify the AWS CLI signature.
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.
+- Install `gh`, `glab` and maybe `claude` through mise, so the wrappers run the version that mise resolves and project pins work. Today a pin is ignored, see [spec/overview.md](spec/overview.md#accepted-risks).
 - Filter the options of the global mise tools, for example drop `postinstall` and `install_env`. Today the whole `[tools]` table of the host file reaches the install step, see [spec/container.md](spec/container.md#host-global-tools).
 - Read the full global mise file set and merge it as mise does, `conf.d/*.toml` and `config.local.toml` included. Today only one host file is read.
 - Prune mise volumes automatically at start. Today only an image build and `stillsuit prune` remove them, see [spec/image.md](spec/image.md#mise-volumes).
 - An option to override refused dirs, for example to work on a dotfiles repo that holds the host global mise config, see [spec/cli.md](spec/cli.md#host-global-mise-dirs).
 - Give the implicit parent dirs of a project dir or added dir under `HOME` their own anonymous volumes, owned by the developer with `U=true` and removed with `rm -v` like `HOME`. Today podman creates them as root, so a project under `~/.local` or `~/.cache` fails the start in `mise install`, see [spec/container.md](spec/container.md#home-dir).
-- Keep the mise shims on PATH in a login shell. Debian's `/etc/profile` resets PATH, so `bash -l`, `bash -lc` and `sh -l` in the session drop `/opt/mise/shims`, and tools resolve to the image binaries. No stillsuit entry point starts a login shell, only one run by hand is affected. Idea: an `/etc/profile.d` script that puts the shims back.
 - Reorder a runtime `add dir` of a dir that contains an added dir with the other mode, instead of refusing it: remove the inner dir, add the outer dir and add the inner dir again, as one step. Cost: an undo when the add again fails, and a short moment where the inner dir is gone in the container. See [spec/control.md](spec/control.md#add-dir).
 - CLI tests that run the built binary: flags, exit codes and messages. Build it once in `TestMain`, then run it with a temp `HOME` and a fake `podman` on PATH. Today the session tests go through `internal/app`, and the CLI checks were manual.
 - A fake `aws` with one profile in `TestSessionIntegration`. Today a real profile is tested only by the manual `TestRealProfile`.
