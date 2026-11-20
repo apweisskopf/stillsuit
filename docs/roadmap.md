@@ -84,6 +84,13 @@ Containment:
 - snapshot `.git/config`, `.git/hooks`, `.claude/settings*.json` and `.mcp.json` at start and warn on change at exit
 - a retention rule for session logs
 
+MCP servers, see [spec/mcp.md](spec/mcp.md):
+
+- Tool filtering in the proxy, for example an allowlist of tool names per server.
+- Import remote HTTP servers from the host claude config. Its `~/.claude.json` has user, local and project scopes in an undocumented format.
+- Keep the tokens in the OS keychain instead of a file.
+- A logout command. Deleting the local token file is the easy part. Better is a real logout at the server: revoke the grant through the provider's revocation endpoint (RFC 7009) where one exists, then delete the file.
+
 Other:
 
 - per-project profiles: a saved set of AWS profiles, GitHub rules, SSH hosts and dirs for a project, picked at start. A profile never lives in the project dir, because the agent can write there.

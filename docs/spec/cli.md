@@ -106,6 +106,7 @@ What claude gets:
 | `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS or a GitLab host with a private CA. A leading `~/` is expanded to the home dir. The GitHub proxy, the GitLab calls on the host, the image and the image build all trust it, see [image.md](image.md). |
 | `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied, the current repo included. See below. |
 | `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
+| `mcp_servers` | none | List of remote MCP servers with an OAuth login, each with `name` and `url`. There is no flag. See [mcp.md](mcp.md#config). |
 
 The file is read strictly. These are errors, and the message names the file:
 
@@ -118,6 +119,7 @@ The file is read strictly. These are errors, and the message names the file:
 - a `github` match that is not `owner/repo`, that has an empty part, that has a character other than letters, digits, `-`, `_`, `.` and `*`, or that has a `.` in the owner part. GitHub owner names have no dots.
 - a `gitlab` value that is not an object, unknown keys in it, a missing `host`, or a rule that breaks the [GitLab rules](#the-gitlab-section)
 - an `ssh_hosts` value that is not a list of strings, an entry that breaks the [SSH host rules](#ssh-hosts), or a duplicate entry. A duplicate `--ssh-host` flag is not an error, it counts once. This is the same as for AWS profiles.
+- an `mcp_servers` value that is not a list of objects, an entry with unknown keys or a missing `name` or `url`, a `name` or `url` that breaks the [MCP config rules](mcp.md#config), or two entries with the same `name`
 
 ### The `github` section
 

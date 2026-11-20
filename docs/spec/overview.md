@@ -30,7 +30,7 @@ One Go binary on the host does everything. It starts the container and serves it
 
 The host needs podman, gh, the `claude` CLI, for AWS profiles AWS CLI v2 and, with a `gitlab` section, glab.
 
-Details are in [cli.md](cli.md), [current-repo.md](current-repo.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [gitlab.md](gitlab.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
+Details are in [cli.md](cli.md), [current-repo.md](current-repo.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [gitlab.md](gitlab.md), [mcp.md](mcp.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
 
 ## Threat model
 
@@ -140,7 +140,7 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Token minting tools and secret engines | None fits: no per-token scoping, CI-only, an OIDC identity needed, or a server needed. |
 | Pins in the config file, implicit access to the current repo next to the rules, a `--repin` flag | See [current-repo.md](current-repo.md#rejected-ideas). |
 | GitLab classic tokens, project and group tokens, impersonation tokens, a proxy that injects the GitLab token, a request-parsing GitLab proxy, GitLab issue support, `read_user` at the instance boundary | See [gitlab.md](gitlab.md#rejected-ideas). |
-| GitHub MCP server on the host | No repo scoping, no `git fetch`, and the agent would use MCP tools instead of `gh` and `git`. |
+| A GitHub MCP server instead of the GitHub proxy | No repo scoping, no `git fetch`, and the agent would use MCP tools instead of `gh` and `git`. A user can still add one as a remote MCP server. That is an accepted risk, see [mcp.md](mcp.md#config). |
 | Route all container traffic through the GitHub proxy | If the proxy breaks, everything breaks. Behind an upstream proxy it adds a second proxy to every request. |
 | Bind the GitHub proxy to `0.0.0.0` or another non-loopback address | It would expose the proxy to the LAN. |
 | Reach the proxy through the bridge gateway IP or `--add-host ...:host-gateway` | Both fail on podman machine. |
