@@ -15,6 +15,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Image build | Builds the image from an embedded Containerfile. Bakes in the stillsuit CA, the optional upstream proxy CA, the `gh` wrapper and the `glab` wrapper. Installs `glab` from its release `.deb` with a checksum check. See [image.md](spec/image.md). | host (podman build) |
 | Claude dir prep | Builds the Claude config the container sees: read-only mounts of shared config, a generated `claude.json` and managed settings. See [container.md](spec/container.md). | host |
 | MCP tokens | Reads and writes the token file of each remote MCP server, takes its refresh lock and refreshes the access token. Builds the HTTP client for the server and its authorization server. See [mcp.md](spec/mcp.md). | host |
+| MCP proxy | One reverse proxy per session for every offered remote MCP server. Checks the session key, adds the access token and streams each request to the server. Never passes a 401, a redirect or an auth challenge to the container. See [mcp.md](spec/mcp.md#mcp-proxy). | host |
 | Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. See [credentials.md](spec/credentials.md). | host |
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the ordered mount list of the project dir and the added dirs (planned by `internal/app`, `ro` dirs as plain `ro` binds) and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
@@ -166,6 +167,41 @@ send one request (version, op, kind) -> check the version
 - The command waits at most 30 seconds, its wait for the turn included.
 - A record with no listener is a session that is starting, or ending when `stopping` exists. A free lock means the session is not running.
 
+### A proxied MCP request
+
+claude in the container sends each MCP request to the MCP proxy on the host. See [mcp.md](spec/mcp.md#mcp-proxy).
+
+```
+claude (container)
+   |  http://host.containers.internal:<port>/mcp/<name>
+   |  X-Stillsuit-Key: <session key>
+   v
+MCP proxy (host, 127.0.0.1)
+   |-- missing or wrong key ------------> 403
+   |-- not exactly /mcp/<name> ---------> 404
+   |-- not POST, GET or DELETE ---------> 405
+   v
+token source of the server (see "An MCP token refresh")
+   |-- logged out, refresh failed,
+   |   lock wait ran out ---------------> 502
+   v
+drop client auth, cookie, forwarding, proxy and hop-by-hop headers
+set Authorization: Bearer <access token> and Host
+   |
+   |  HTTPS_PROXY / NO_PROXY of the host
+   |  TLS verified against the system store plus proxy_ca_file
+   v
+configured url of the server
+   |-- 401 ----> drop the token, 502 (the next request refreshes)
+   |-- 3xx ----> 502, no follow
+   |-- other --> drop WWW-Authenticate and Set-Cookie,
+   v             stream the answer, flush each write
+claude
+```
+
+- One log line per request with the server name, the method and the upstream status or the deny reason.
+- A failure answer is `text/plain` and starts with `stillsuit: MCP proxy`. It holds no token, no key and no error text of the server.
+
 ### An MCP token refresh
 
 Each remote MCP server has a token file in the state dir. A session hands out the access token from memory and refreshes it under a file lock. See [mcp.md](spec/mcp.md#refresh).
@@ -278,6 +314,7 @@ control channel, session.json
 session log                             shared Claude config (ro mounts)
 mise stamps and locks (state dir)       transcripts of this project (rw)
 MCP token files (state dir)
+MCP proxy and the access tokens
                                         mise volume of this project (overlay, writes end with the container)
 ```
 
@@ -313,6 +350,15 @@ The MCP token file has its own boundary, the state dir:
 - A session keeps the access token in memory. The refresh sends the refresh token and the secret only to the `token_endpoint` of the file, over TLS verified against the system store plus `proxy_ca_file`. The client follows no redirect.
 - No token, code or secret reaches an error text or the log. The log writer scrubs them too.
 - Accepted risk: every process of the developer's user on the host can read the file, also code the agent planted in the project dir. See [mcp.md](spec/mcp.md#accepted-risks).
+
+The MCP proxy has its own boundary, the session key:
+
+- The proxy listens on `127.0.0.1` only. The container reaches it through the host loopback, like the GitHub proxy.
+- Each request needs the session key, 32 random bytes, compared in constant time. The key keeps out other host processes and other containers.
+- The access token never enters the container. The proxy adds it on the way out and sends it only to the origin of the configured `url`, over verified TLS. It follows no redirect.
+- The container never sees a 401 or an auth challenge, so Claude Code never starts its own OAuth flow.
+- The key goes to the log scrubber. No token or key reaches an answer body or the log.
+- Accepted risk: any process in the container can use the proxy with the key for the length of the session. See [mcp.md](spec/mcp.md#accepted-risks).
 
 The mise install step is a second container, before the session container:
 
@@ -350,6 +396,8 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/filelock` | the `flock` lock file with its wait and the no-lock fallback, shared by the pins file and the MCP token files |
 | `internal/mcptoken` | MCP tokens: the token file, the refresh lock, the token source of a session with the refresh, and the HTTP client for the MCP server and its authorization server |
 | `internal/mcptoken/fakeoauth` | fake OAuth authorization server for tests: metadata, registration, authorize redirect and token endpoint, with switches for the error cases |
+| `internal/mcpproxy` | MCP proxy: the listener, the session key, paths and methods, header handling, streaming and the failure answers |
+| `internal/mcpproxy/fakemcp` | fake remote MCP server for tests: streamable HTTP with server-sent events, bearer check against the fake authorization server, switches for 401, 3xx, 101, other statuses, echo, delay, a trailer and a broken stream |
 | `internal/awscreds` | AWS credential writer and the `aws` kind of the control channel |
 | `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint, the start lines of the current repo projects, revoke, the `gitlab/` dir and the git config, the `gitlab` kind that swaps the token on `add` and `remove` |
 | `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
@@ -378,6 +426,8 @@ Import rules:
 - `internal/filelock` imports no other stillsuit package. `internal/currentrepo` and `internal/mcptoken` use it for their locks.
 - `internal/mcptoken` imports `internal/session` for the state dir, `internal/proxyenv` for the upstream proxy lookup and `internal/filelock` for the refresh lock. It does not import `internal/config`. The caller passes the server name, the url and `proxy_ca_file`. It hands each token to a callback, so it does not import `internal/logscrub` either. It uses `golang.org/x/oauth2` for the refresh.
 - `internal/mcptoken/fakeoauth` imports no other stillsuit package. Tests of other packages use it as is.
+- `internal/mcpproxy` imports `internal/mcptoken` for the HTTP transport and the errors of the token source. It takes each token source through a small interface that `*mcptoken.Source` implements. It does not import `internal/config` or `internal/logscrub`. The caller passes the servers and hands the session key to the scrubber through a callback.
+- `internal/mcpproxy/fakemcp` imports no other stillsuit package. It takes the bearer check as a function, for example `fakeoauth.Server.Valid`.
 - `internal/picker` imports no other stillsuit package. It is the only user of `charm.land/bubbletea/v2` and `charm.land/bubbles/v2`. Their import sends no terminal query. The v1 package asked for the background color in its `init`, which would have hit every command on a terminal, so stillsuit uses v2. While a picker runs, `bubbletea` sends a few mode and keyboard queries at start and never waits for the replies. When the picker closes, it sends one DA1 query and waits up to 1 s for the reply. Terminals reply in order, so the late replies are then in and do not leak into the shell. Keys typed in that window are dropped.
 - `internal/miseglobal` imports no other stillsuit package. It takes the host env as a function and the home dir as a value, so tests pass fakes and never read the real host config. Its warning holds only the file name and the line, never the error text of the TOML library. `internal/app` calls it for the refused dir check at start and at `add dir`, and at step 10 to read the host file and write the session dir files.
 - `internal/dirmount` imports no other stillsuit package. The mount calls are Linux only, behind a build tag. Other builds compile, and their helper mode fails. Under the `integration` build tag its tests import `internal/image` for the shared test image. `cmd/stillsuit` imports it to switch into helper mode on `STILLSUIT_DIR_HELPER`, before any argument parsing.

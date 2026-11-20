@@ -98,23 +98,120 @@ Logged out:
 - On each later request it reads the file again. It goes on only when the file has a newer `login_at`. So a `stillsuit login mcp NAME` in another terminal repairs a running session.
 - An access token with at least 5 minutes left in that file is used as is, without a refresh. Otherwise the session refreshes as above.
 
+## MCP proxy
+
+One proxy per session serves every offered server.
+
+### Listener and access
+
+- Listens on `127.0.0.1` on a random port. Never on another address.
+- The container reaches it as `http://host.containers.internal:<port>`, like the GitHub proxy, see [container.md](container.md#network).
+- When the host has an upstream proxy, the container's `NO_PROXY` holds `host.containers.internal`, see [container.md](container.md#upstream-proxy-env). So claude reaches the MCP proxy directly, not through the upstream proxy.
+- Plain HTTP between the container and the proxy. TLS starts at the proxy.
+- Each request needs the session key in the header `X-Stillsuit-Key`: 32 random bytes as 64 lowercase hex characters. It is compared in constant time.
+- A missing or wrong key gets 403. Never 401, see [Header handling](#header-handling). The header twice counts as a wrong key.
+- The key is checked before the path and the method. A request without the key learns nothing about the paths.
+- The key keeps out other host processes and other containers. Any process in the container can read it and use the proxy for the length of the session.
+
+### Paths and methods
+
+- Each server has the path `/mcp/<name>`. A request goes to the configured `url`, path and all.
+- Only that exact path counts. A trailing slash, a deeper path, a query or any other path gets 404. So `/.well-known/` paths get 404 too. The same holds for an absolute URL as the request target and for a percent-encoded name.
+- `POST`, `GET` and `DELETE` are forwarded. Other methods get 405.
+
+### Header handling
+
+Request to the server:
+
+- The proxy drops the client `Authorization`, `X-Stillsuit-Key`, `Cookie`, `Forwarded`, `X-Forwarded-*` and `Proxy-*` headers and the hop-by-hop headers. Hop-by-hop are `Connection`, the headers it names, `Keep-Alive`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade`.
+- It sets `Authorization: Bearer <access token>` and the `Host` of the server.
+- Other headers pass as they are, also `Mcp-Session-Id`, `Mcp-Protocol-Version`, `Accept` and `Last-Event-ID`.
+- Without a client `User-Agent` the proxy sends none.
+
+Response to the container:
+
+- `WWW-Authenticate` and `Set-Cookie` are dropped. Claude Code starts its own OAuth flow on an auth challenge, so it must never see one.
+- The hop-by-hop headers, `Proxy-*` headers and trailers are dropped too.
+- An upstream 401 is never passed on. The proxy answers 502, see [Refresh](#refresh).
+- The proxy never follows redirects. An upstream 3xx is not passed on either, 304 included. The proxy answers 502. So neither the access token nor the session key goes anywhere but the configured server.
+- The proxy never asks for a protocol upgrade. An upstream 101 gets 502.
+- Every other status passes as it is, 403 included.
+- Each upstream answer other than 401 counts as a pass for the token, see [Refresh](#refresh).
+
+### Streaming
+
+- Request and response bodies are streamed, with no size limit.
+- Each response write is flushed at once, so server-sent events arrive as they come. The response headers are flushed before the first body byte.
+- The request body may still stream while the response comes.
+- A `GET` stream stays open as long as both sides keep it.
+- When the server breaks a stream, the proxy breaks the connection to the container. The container never sees a short body as a complete one.
+
 ### Upstream proxy and CA
 
 - Requests to the server, discovery, registration and refresh use `HTTPS_PROXY` and `NO_PROXY` of the host, like the GitHub proxy, see [github-proxy.md](github-proxy.md#upstream-proxy). The same scheme rules apply.
 - TLS to the server and the authorization server is verified against the host system store plus `proxy_ca_file`.
 - The access token goes only to the origin of the configured `url`, over verified TLS.
 
+### Proxy failures
+
+The proxy answers with `text/plain` and a body that starts with `stillsuit: MCP proxy`:
+
+| Status | Case |
+| --- | --- |
+| 403 | missing or wrong session key |
+| 404 | unknown path |
+| 405 | other method |
+| 502 | the server is logged out in this session. The body says to run `stillsuit login mcp <name>` on the host |
+| 502 | refresh failed for another reason, the lock wait ran out, the server cannot be reached, upstream TLS failed, the server answered 401, or the server answered with a redirect |
+| 503 | the proxy is shutting down at the end of the session |
+
+The body never holds a token or the key. It holds no error text of the server or the network either, only the server name and a short reason. The agent sees the text in the failed tool call and can pass it on.
+
+### Timeouts
+
+| Case | Limit |
+| --- | --- |
+| Dials and TLS handshake | 15 s |
+| Request headers from the container | 30 s |
+| Upstream response headers | 5 min |
+| Refresh request | 30 s |
+| Lock wait | 60 s |
+| Close, wait for handlers | 5 s |
+
+An open `GET` stream has no idle limit. Close ends all open connections, which also ends a request that waits for the lock or the server.
+
 ## Logging
 
-The session log gets one line per refresh: server name, result, new expiry time.
+The session log gets:
+
+- one line per proxy request: server name, method, upstream status, or the deny reason
+- one line per refresh: server name, result, new expiry time
 
 ```
+mcp: allow POST atlassian 200
+mcp: deny GET atlassian bad-key
+mcp: deny POST - not-found
+mcp: deny POST atlassian upstream-401
 mcp: refresh atlassian ok expires 2026-11-19T02:00:00Z
 mcp: refresh atlassian ok no-expiry
 mcp: refresh atlassian fail invalid_grant
 ```
 
-The reason of a failure is one word:
+A request line names the server of the path, or `-` for an unknown path. A method other than the standard HTTP methods is logged as `other`. A request that got no upstream answer, or whose answer the proxy did not pass on, gets a deny line. The reason is one word:
+
+- `no-key` and `bad-key` for a missing and a wrong session key
+- `not-found` for an unknown path
+- `method` for another method
+- `logged-out` when the server is logged out in this session
+- `refresh-` and the reason of the refresh line, such as `refresh-http-500`
+- `lock-timeout` after the lock wait
+- `token-error` when the token file or its lock cannot be used for another reason
+- `upstream-` and the status for an upstream 401, 3xx or 101
+- `upstream-tls`, `upstream-timeout` and `upstream-network` when the server cannot be reached
+- `canceled` when the container or the end of the session ended the request first
+- `shutting-down` for a request that comes after the proxy started to close
+
+The reason of a refresh failure is one word:
 
 - the OAuth error code of the token endpoint, such as `invalid_grant`
 - `http-` and the status, when the answer has no error code
@@ -126,7 +223,7 @@ The reason of a failure is one word:
 
 A refresh that cannot write the file adds a `mcp: write NAME fail` line. The session still uses the new token. The next refresh of every session reads the old refresh token from the file. A provider that rotates refresh tokens rejects it, and the sessions count the server as logged out. See [Accepted risks](#accepted-risks).
 
-Tokens, codes and the client secret are never logged. The log writer scrubs them.
+Tokens, codes, the client secret and the session key are never logged. The log writer scrubs them.
 
 ## Logout
 
@@ -143,6 +240,7 @@ A running session keeps its access token in memory until it expires or the serve
 | --- | --- |
 | The refresh token and the access token are at rest in a 0600 file in the state dir. Every process of the developer on the host can read it, also code the agent planted in the project dir. | The container cannot reach the state dir. Code on the host can do more harm directly. An OS keychain may come later. |
 | The refresh token is long-lived. Its lifetime is set by the provider. | Logout at the provider ends it, see [Logout](#logout). |
+| Any process in the container can use the MCP proxy with the session key. The key is readable in `~/.claude.json`. | The key ends with the session and keeps out host processes and other containers. The consent page is the limit, as the rules are for the GitHub proxy. |
 | All sessions share one login per server. The provider sees them as one app. | One login per server keeps it simple. |
 | A running session keeps using its access token after the developer deletes the token file, until it expires or the provider rejects it. | Revoke at the provider, see [Logout](#logout). |
 | A refresh whose file write fails loses the new refresh token. A provider that rotates refresh tokens then rejects the next refresh of every session, and they count the server as logged out. | The state dir belongs to the developer, so a failed write is rare. A new login repairs every running session. |
@@ -157,4 +255,6 @@ A running session keeps its access token in memory until it expires or the serve
 | Claude Code permission allow and deny rules as the boundary | Enforced inside the container, the agent can bypass them. |
 | Reusing host claude's MCP OAuth tokens | Providers rotate refresh tokens, so stillsuit and host claude would log each other out. The token store is undocumented. |
 | `headersHelper` handing the access token to the container | The access token enters the container. Claude Code falls into its own OAuth flow after a 401. |
+| Passing an upstream 401 or an auth challenge to the container | Claude Code would start its own OAuth flow. The proxy answers 502 and drops `WWW-Authenticate`. |
 | Ready-made gateways such as agentgateway, tbxark/mcp-proxy, mcpproxy-go, ContextForge, Docker MCP Gateway and mcp-remote | No upstream user OAuth, too heavy, or extra runtimes on the host. |
+| Binding the MCP proxy to a non-loopback address | It would expose the proxy to the LAN, as for the GitHub proxy. |
