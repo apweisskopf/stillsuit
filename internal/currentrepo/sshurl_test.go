@@ -129,9 +129,10 @@ func TestSSHWarningsContainerURLs(t *testing.T) {
 	}
 }
 
-func TestSSHWarningsNoLevel(t *testing.T) {
+// The levels play no part in the warning.
+func TestSSHWarningsAllLevelsNo(t *testing.T) {
 	no := levelsConfig("no", "no", "no", "no", nil)
-	if got := SSHWarnings([]Remote{sshRemote("origin", "me@github.com:me/app.git")}, no, nil); len(got) != 0 {
+	if got := SSHWarnings([]Remote{sshRemote("origin", "me@github.com:me/app.git")}, no, nil); len(got) != 1 {
 		t.Errorf("got %+v", got)
 	}
 }

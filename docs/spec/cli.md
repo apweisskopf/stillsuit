@@ -282,7 +282,7 @@ Before any side effect or slow step, stillsuit checks the host. It prints one li
 - `aws` is missing while AWS profiles are set
 - `claude` is missing while no Claude token file exists
 - `proxy_ca_file` does not exist
-- a remote of the current repo that gets a default grant changed since its dir was pinned, or `pins.json` cannot be read or parsed, see [current-repo.md](current-repo.md#pins)
+- a remote of the current repo on GitHub or the configured GitLab host changed since its dir was pinned, or `pins.json` cannot be read or parsed, see [current-repo.md](current-repo.md#pins)
 - SSH hosts are set and `SSH_AUTH_SOCK` is unset or empty, or the agent does not answer, see [ssh.md](ssh.md#host-agent)
 - SSH hosts are set and `ssh` is missing, `ssh -G` fails for an entry, or a known_hosts path is not allowed or cannot be read, see [ssh.md](ssh.md#known-hosts-files)
 - an SSH host has no usable key and no usable CA key in its known_hosts files, one line per entry, see [ssh.md](ssh.md#known-hosts-files)

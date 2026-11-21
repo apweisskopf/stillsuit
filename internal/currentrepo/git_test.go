@@ -60,7 +60,7 @@ func newRepo(t *testing.T) string {
 
 func readRepo(t *testing.T, dir string) Repo {
 	t.Helper()
-	r, err := Read(context.Background(), dir, nil, true)
+	r, err := Read(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestReadNotRepo(t *testing.T) {
 
 func TestReadGitMissing(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	_, err := Read(context.Background(), t.TempDir(), nil, true)
+	_, err := Read(context.Background(), t.TempDir(), nil)
 	if !errors.Is(err, ErrGitMissing) {
 		t.Fatalf("err = %v", err)
 	}
@@ -209,7 +209,7 @@ case "$*" in
 *) printf 'warning: x\nfatal: detected dubious ownership in \033]0;repo\n' >&2; exit 128 ;;
 esac
 `)
-	_, err := Read(context.Background(), t.TempDir(), nil, true)
+	_, err := Read(context.Background(), t.TempDir(), nil)
 	var ge *GitError
 	if !errors.As(err, &ge) {
 		t.Fatalf("err = %v", err)
@@ -231,7 +231,7 @@ case "$*" in
 *) printf "fatal: bad remote 'x\033[31m'\n" >&2; exit 128 ;;
 esac
 `)
-	_, err := Read(context.Background(), t.TempDir(), nil, true)
+	_, err := Read(context.Background(), t.TempDir(), nil)
 	var ge *GitError
 	if !errors.As(err, &ge) || strings.ContainsRune(err.Error(), 0x1b) {
 		t.Fatalf("err = %q", err)
@@ -276,7 +276,7 @@ case "$*" in
 *) echo u ;;
 esac
 `)
-	r, err := Read(context.Background(), t.TempDir(), nil, true)
+	r, err := Read(context.Background(), t.TempDir(), nil)
 	want := []Remote{same("o", "u")}
 	if err != nil || !reflect.DeepEqual(r.Remotes, want) {
 		t.Fatalf("got %+v, %v", r, err)
@@ -290,7 +290,7 @@ case "$*" in
 *) echo "error: No such remote 'gone'" >&2; exit 128 ;;
 esac
 `)
-	if _, err := Read(context.Background(), t.TempDir(), nil, true); err == nil {
+	if _, err := Read(context.Background(), t.TempDir(), nil); err == nil {
 		t.Fatal("exit 128: no error")
 	}
 }
@@ -305,7 +305,7 @@ case "$*" in
 *) exit 3 ;;
 esac
 `)
-	r, err := Read(context.Background(), t.TempDir(), nil, true)
+	r, err := Read(context.Background(), t.TempDir(), nil)
 	if err != nil || r.Kind != TopLevel || len(r.Remotes) != 0 {
 		t.Fatalf("got %+v, %v", r, err)
 	}
@@ -337,7 +337,7 @@ esac
 	for k, v := range set {
 		t.Setenv(k, v)
 	}
-	if _, err := Read(context.Background(), t.TempDir(), nil, true); err != nil {
+	if _, err := Read(context.Background(), t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	env := readEnv(t, dump)
@@ -488,7 +488,7 @@ case "$*" in
 *) printf "fatal: detected dubious ownership in repository at '/x/fatal: not a git repository (or any'\n" >&2; exit 128 ;;
 esac
 `)
-	_, err := Read(context.Background(), t.TempDir(), nil, true)
+	_, err := Read(context.Background(), t.TempDir(), nil)
 	var ge *GitError
 	if !errors.As(err, &ge) {
 		t.Fatalf("err = %v", err)
@@ -515,13 +515,13 @@ func TestReadContainerURLs(t *testing.T) {
 		same("d", "ssh://git@git.example.test/g/q.git"),
 		same("e", "gitlab@git.example.test:g/p.git"),
 	}
-	r, err := Read(context.Background(), dir, nil, true)
+	r, err := Read(context.Background(), dir, nil)
 	if err != nil || r.ContainerErr != nil || !reflect.DeepEqual(r.Remotes, want) {
 		t.Errorf("no gitlab: %v %v remotes =\n%q\nwant\n%q", err, r.ContainerErr, r.Remotes, want)
 	}
 	want[2].ContainerURLs = []string{"https://git.example.test/git/g/p.git"}
 	want[3].ContainerURLs = []string{"https://git.example.test/git/g/q.git"}
-	r, err = Read(context.Background(), dir, &config.GitLab{Host: "git.example.test", Root: "git"}, true)
+	r, err = Read(context.Background(), dir, &config.GitLab{Host: "git.example.test", Root: "git"})
 	if err != nil || r.ContainerErr != nil || !reflect.DeepEqual(r.Remotes, want) {
 		t.Errorf("gitlab: %v %v remotes =\n%q\nwant\n%q", err, r.ContainerErr, r.Remotes, want)
 	}
@@ -569,7 +569,7 @@ esac
 `)
 	t.Setenv("GIT_CONFIG_KEY_7", "x.y")
 	t.Setenv("GIT_CONFIG_SYSTEM", "/etc/other")
-	r, err := Read(context.Background(), t.TempDir(), &config.GitLab{Host: "git.example.test"}, true)
+	r, err := Read(context.Background(), t.TempDir(), &config.GitLab{Host: "git.example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,24 +607,12 @@ func TestReadContainerURLsSafeDirectory(t *testing.T) {
 	dir := newRepo(t)
 	gitT(t, dir, "remote", "add", "o", "gh:x")
 	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-	if _, err := Read(context.Background(), dir, nil, true); err == nil {
+	if _, err := Read(context.Background(), dir, nil); err == nil {
 		t.Skip("this git ignores GIT_TEST_ASSUME_DIFFERENT_OWNER")
 	}
 	gitT(t, dir, "config", "--file", global, "safe.directory", "*")
-	r, err := Read(context.Background(), dir, nil, true)
+	r, err := Read(context.Background(), dir, nil)
 	if err != nil || r.ContainerErr != nil || !reflect.DeepEqual(r.Remotes, []Remote{same("o", "gh:x")}) {
-		t.Errorf("got %+v, %v", r, err)
-	}
-}
-
-// Without the container view, Read runs no second get-url call.
-func TestReadNoContainerView(t *testing.T) {
-	isolate(t)
-	dir := newRepo(t)
-	gitT(t, dir, "remote", "add", "o", "git@github.com:me/app")
-	r, err := Read(context.Background(), dir, nil, false)
-	want := []Remote{{Name: "o", URLs: []string{"git@github.com:me/app"}}}
-	if err != nil || r.ContainerErr != nil || !reflect.DeepEqual(r.Remotes, want) {
 		t.Errorf("got %+v, %v", r, err)
 	}
 }

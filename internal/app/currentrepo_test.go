@@ -259,11 +259,24 @@ func gitRepo(t *testing.T, remotes map[string]string) string {
 	return dir
 }
 
+// allLevelsNo sets every level to "no".
+var allLevelsNo = config.CurrentRepo{
+	GitHub: config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo},
+	GitLab: config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo},
+}
+
+// The levels play no part in the pins.
 func TestRealRepoCheck(t *testing.T) {
+	for name, levels := range map[string]config.CurrentRepo{"default levels": {}, "all levels no": allLevelsNo} {
+		t.Run(name, func(t *testing.T) { testRealRepoCheck(t, levels) })
+	}
+}
+
+func testRealRepoCheck(t *testing.T, levels config.CurrentRepo) {
 	gitIsolated(t)
 	dir := gitRepo(t, map[string]string{"origin": "https://github.com/me/app.git"})
 	cfgDir := t.TempDir()
-	o := Options{ConfigDir: cfgDir, Home: t.TempDir(), ProjectDir: dir, Stderr: &bytes.Buffer{}}
+	o := Options{ConfigDir: cfgDir, Home: t.TempDir(), ProjectDir: dir, Stderr: &bytes.Buffer{}, CurrentRepo: levels}
 
 	res, err := realRepoCheck(t.Context(), o)
 	if err != nil || res.gitErr != nil || res.write == nil {
@@ -297,48 +310,30 @@ func TestRealRepoCheck(t *testing.T) {
 	}
 }
 
-func TestRealRepoCheckAllLevelsNoReadsNothing(t *testing.T) {
-	gitIsolated(t)
-	dir := gitRepo(t, map[string]string{"origin": "https://github.com/me/app"})
-	cfgDir := t.TempDir()
-	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
-	o := Options{ConfigDir: cfgDir, Home: t.TempDir(), ProjectDir: dir, Stderr: &bytes.Buffer{},
-		CurrentRepo: config.CurrentRepo{GitHub: no, GitLab: no}}
-	res, err := realRepoCheck(t.Context(), o)
-	if err != nil || res.write != nil || len(res.remotes) != 0 || res.gitErr != nil {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if ents, _ := os.ReadDir(cfgDir); len(ents) != 0 {
-		t.Errorf("files in the config dir: %v", ents)
-	}
-}
-
-func TestRealRepoCheckBothGitHubNoReadsRemotesForHint(t *testing.T) {
+func TestRealRepoCheckBothGitHubNoGivesHint(t *testing.T) {
 	gitIsolated(t)
 	dir := gitRepo(t, map[string]string{"origin": "https://git.example.test/g/p"})
-	cfgDir := t.TempDir()
 	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
-	o := Options{ConfigDir: cfgDir, Home: t.TempDir(), ProjectDir: dir, Stderr: &bytes.Buffer{},
+	o := Options{ConfigDir: t.TempDir(), Home: t.TempDir(), ProjectDir: dir, Stderr: &bytes.Buffer{},
 		CurrentRepo: config.CurrentRepo{GitHub: no}}
 	res, err := realRepoCheck(t.Context(), o)
-	if err != nil || res.write != nil || res.gitErr != nil || len(res.remotes) != 1 {
+	if err != nil || res.write == nil || res.gitErr != nil || len(res.remotes) != 1 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if got := gitlabHints(res.remotes, o); len(got) != 1 || !strings.Contains(got[0], "git.example.test") {
 		t.Errorf("hints = %q", got)
-	}
-	if ents, _ := os.ReadDir(cfgDir); len(ents) != 0 {
-		t.Errorf("files in the config dir: %v", ents)
 	}
 }
 
 func TestRealRepoCheckGitErrorGivesWarningNotFailure(t *testing.T) {
 	gitIsolated(t)
 	t.Setenv("PATH", t.TempDir())
-	o := Options{ConfigDir: t.TempDir(), Home: t.TempDir(), ProjectDir: t.TempDir(), Stderr: &bytes.Buffer{}}
-	res, err := realRepoCheck(t.Context(), o)
-	if err != nil || !errors.Is(res.gitErr, currentrepo.ErrGitMissing) || res.write != nil {
-		t.Fatalf("%+v %v", res, err)
+	for _, levels := range []config.CurrentRepo{{}, allLevelsNo} {
+		o := Options{ConfigDir: t.TempDir(), Home: t.TempDir(), ProjectDir: t.TempDir(), Stderr: &bytes.Buffer{}, CurrentRepo: levels}
+		res, err := realRepoCheck(t.Context(), o)
+		if err != nil || !errors.Is(res.gitErr, currentrepo.ErrGitMissing) || res.write != nil {
+			t.Fatalf("%+v %v", res, err)
+		}
 	}
 }
 
@@ -511,5 +506,30 @@ func TestSSHRemoteCheckSkipped(t *testing.T) {
 	}
 	if len(res.proxy.Rules.Defaults) != 1 {
 		t.Errorf("defaults: %+v", res.proxy.Rules.Defaults)
+	}
+}
+
+// The levels play no part in the SSH warnings and the git error line.
+func TestSSHWarningsAndGitErrorWithAllLevelsNo(t *testing.T) {
+	r := &recorder{}
+	r.repo = repoResult{remotes: []currentrepo.Remote{{Name: "origin", URLs: []string{"me@github.com:me/app.git"}, ContainerURLs: []string{"me@github.com:me/app.git"}}}}
+	res := runWithRepo(t, r, Options{CurrentRepo: allLevelsNo})
+	want := "stillsuit: warning: remote origin uses the SSH URL github.com:me/app.git, which git in the session cannot use. Switch the remote to HTTPS with `git remote set-url`.\n"
+	if res.err != nil || res.stderr != want {
+		t.Errorf("err %v, stderr:\n got %q\nwant %q", res.err, res.stderr, want)
+	}
+
+	r = &recorder{}
+	r.repo = repoResult{sshCheckErr: errors.New("git remote get-url: fatal: x")}
+	res = runWithRepo(t, r, Options{CurrentRepo: allLevelsNo})
+	if want := "stillsuit: warning: current repo: git remote get-url: fatal: x, SSH remote check skipped\n"; res.err != nil || res.stderr != want {
+		t.Errorf("err %v, stderr:\n got %q\nwant %q", res.err, res.stderr, want)
+	}
+
+	r = &recorder{}
+	r.repo = repoResult{gitErr: currentrepo.ErrGitMissing}
+	res = runWithRepo(t, r, Options{CurrentRepo: allLevelsNo})
+	if want := "stillsuit: warning: current repo: git not found on the host, no default grant\n"; res.err != nil || res.stderr != want {
+		t.Errorf("err %v, stderr:\n got %q\nwant %q", res.err, res.stderr, want)
 	}
 }

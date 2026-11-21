@@ -125,16 +125,15 @@ func (e *GitError) Unwrap() error { return e.Err }
 //	git remote get-url --all -- <name>
 //	git remote get-url --push --all -- <name>
 //
-// With containerView, the two get-url calls run a second time like git in
+// Then the two get-url calls run a second time like git in
 // the container, for Remote.ContainerURLs, see containerEnv. gl is the
 // gitlab section, nil without one. A failure there never fails Read. It
 // sets Repo.ContainerErr and leaves every ContainerURLs empty.
-func Read(ctx context.Context, dir string, gl *config.GitLab, containerView bool) (Repo, error) {
+func Read(ctx context.Context, dir string, gl *config.GitLab) (Repo, error) {
 	g, err := newGit(dir, os.Environ())
 	if err != nil {
 		return Repo{}, err
 	}
-	g.containerView = containerView
 	g.rewrites = session.GitHubRewrites()
 	if gl != nil {
 		g.rewrites = append(g.rewrites, session.GitLabRewrites(session.GitLabBase(gl.Host, gl.Root), gl.Host)...)
@@ -149,8 +148,6 @@ type git struct {
 	// rewrites are the insteadOf entries of the container, for the
 	// container view of the URLs.
 	rewrites []session.GitConfigEntry
-	// containerView turns on the container view of the URLs.
-	containerView bool
 }
 
 func newGit(dir string, env []string) (*git, error) {
@@ -208,9 +205,7 @@ func (g *git) read(ctx context.Context) (Repo, error) {
 		}
 		repo.Remotes = append(repo.Remotes, Remote{Name: name, URLs: urlLines(fetch, push)})
 	}
-	if g.containerView {
-		repo.ContainerErr = g.containerURLs(ctx, repo.Remotes)
-	}
+	repo.ContainerErr = g.containerURLs(ctx, repo.Remotes)
 	return repo, nil
 }
 

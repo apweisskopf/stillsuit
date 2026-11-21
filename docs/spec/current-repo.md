@@ -35,8 +35,8 @@ stillsuit asks the host `git` about the current dir at start, before the slow st
 - The current dir counts only when it is the top level of a git work tree. A subdir of a repo gets no default grant. The container sees only the current dir, so git in the container cannot use a repo above it anyway. Walking up could also find an unrelated repo, for example one in a parent of the project.
 - A linked worktree counts. Its top level is the worktree dir, and its remotes come from the shared repo config.
 - A dir that is not in a git repo gets no default grant. Nothing is printed.
-- `git` missing on the host: no default grant. One stderr line says so. The start goes on. Exception: when no level can grant anything and remotes are read only for the GitLab hint, a git error prints nothing.
-- Any other git error, for example a repo that git refuses because of its owner: no default grant. One stderr line holds the git error. The start goes on. Exception: when no level can grant anything and remotes are read only for the GitLab hint, a git error prints nothing.
+- `git` missing on the host: no default grant. One stderr line says so. The start goes on.
+- Any other git error, for example a repo that git refuses because of its owner: no default grant. One stderr line holds the git error. The start goes on.
 
 How git runs:
 
@@ -51,7 +51,7 @@ How git runs:
   - `git rev-parse --show-toplevel`, to find the top level
   - `git config -z --get-regexp` on the `remote.` keys, to list the remote names. `-z` reads names with spaces, quotes and other odd bytes right.
   - `git remote get-url --all <name>` and `git remote get-url --push --all <name>`, for the URLs of each remote
-  - the same two `get-url` calls again, like git in the container, for the SSH check, see [SSH remotes](#ssh-remotes). Not when the remotes are read for the GitLab hint only.
+  - the same two `get-url` calls again, like git in the container, for the SSH check, see [SSH remotes](#ssh-remotes).
 - The `remote.` keys come from every config level, but `git remote get-url` knows only remotes in the repo config. A name that `get-url` reports as no such remote is skipped, for example from `remote.origin.prune` in the global config. It is not an error.
 
 ## Remotes
@@ -118,7 +118,7 @@ Other rules:
 - One warning line per URL, on stderr and in the log, after the default lines and the GitLab hint: ``stillsuit: warning: remote origin uses the SSH URL git.example.com:g/p.git, which git in the session cannot use. Switch the remote to HTTPS with `git remote set-url`.``
 - The remote name and URL are escaped, and the URL has no user or password, see [Output](#output).
 - Without a `gitlab` section, an SSH URL on a host that gets the GitLab hint gets no warning. The hint covers that host. An SSH URL that gets no hint warns, for example a `git+ssh` URL or a URL with `%`.
-- No warning when no level can grant anything. The remotes are then read for the GitLab hint only, see [First start](#first-start).
+- The levels play no part. The check also runs when all levels are `no`.
 - The default grants and the pins still use the URLs as the host git resolves them, see [Remotes](#remotes).
 - When a second `get-url` call fails, the check is skipped with one warning line that holds the git error: `stillsuit: warning: current repo: <git error>, SSH remote check skipped`. The default grants and the pins do not change, and the start goes on.
 
@@ -133,7 +133,7 @@ The default grant is the last step of the access decision. It applies only when 
 
 ## Pins
 
-The pins file records the remotes of each dir at its first start. Later starts compare. If a remote that gets a default grant changed, the start fails.
+The pins file records the remotes of each dir at its first start. Later starts compare. If a remote on GitHub or the configured GitLab host changed, the start fails. The levels play no part.
 
 ### File
 
@@ -160,7 +160,7 @@ The pins file records the remotes of each dir at its first start. Later starts c
 - `remotes` holds every remote of the repo with all its fetch and push URLs, on any host. The remote name is stored as git has it.
 - The user part and password are removed from every URL before it is stored or printed. This holds for all forms: `https://me:secret@github.com/me/app.git` becomes `https://github.com/me/app.git`, `git@github.com:up/app.git` becomes `github.com:up/app.git`.
 - `pinned_at` is the UTC time of the write. It is for the reader only.
-- JSON cannot hold bytes that are not valid UTF-8. When the dir path, a remote name or a remote URL is not valid UTF-8, the start fails with exit code 1 before the pins file is read. The message names the bad value, escaped. It says to rename the dir or remote or to fix the URL, or to start from another dir. Nothing is written. When no level can grant anything, the pins file is not read and nothing fails.
+- JSON cannot hold bytes that are not valid UTF-8. When the dir path, a remote name or a remote URL is not valid UTF-8, the start fails with exit code 1 before the pins file is read. The message names the bad value, escaped. It says to rename the dir or remote or to fix the URL, or to start from another dir. Nothing is written. This holds for every start, whatever the levels.
 
 ### First start
 
@@ -168,13 +168,12 @@ The first start in a dir is a start with no entry for that dir.
 
 - stillsuit adds an entry for the dir with its current remotes.
 - It also adds an entry when the dir is not a git repo, is not the top level of a work tree or has no remotes. Not the top level means a subdir of a repo, a bare repo or a dir inside `.git`. `remotes` is then empty. So a remote that the agent adds later is caught at the next start. The cost is one hand delete after the developer runs `git init` and a first `git remote add`.
-- When no level can grant anything, stillsuit reads no pins and writes no entry. That is when all levels are `no`, counting the GitLab levels as `no` without a `gitlab` section. Git still runs for the hint when there is no `gitlab` section and a GitLab level is not `no`. See [Output](#output).
+- It also adds an entry when all levels are `no`.
 - When git is missing or fails, no entry is written.
 - stillsuit prints the pinned remotes, see [Output](#output).
 
 A first start trusts the remotes as they are. This also holds when earlier sessions ran in that dir without a pin, and the agent could edit the remotes there. Cases:
 
-- all levels were `no` at the earlier starts, and the developer raised a level later
 - host git was missing or failed at the earlier starts
 - the dir was moved or renamed, so its key changed
 - the developer deleted the whole pins file
@@ -182,7 +181,7 @@ A first start trusts the remotes as they are. This also holds when earlier sessi
 
 ### Later starts
 
-At every later start, stillsuit checks each remote URL that gets a default grant: a URL on GitHub or the configured GitLab host, of a remote whose level is `read` or `write`.
+At every later start, stillsuit checks each remote URL on GitHub or, with a `gitlab` section, on the configured GitLab host. The levels play no part.
 
 - The pinned URLs and the current URLs are both parsed with the current config, as in [Remotes](#remotes).
 - The URL passes when the entry holds the same remote name, compared exactly, with a URL for the same repo. Same repo means the same forge and the same repo path, compared without case, whatever the URL form. For GitLab the context root is not part of the repo path. So a switch from HTTPS to ssh passes.
@@ -190,7 +189,7 @@ At every later start, stillsuit checks each remote URL that gets a default grant
 - A remote missing from the entry fails the check.
 - A remote with a URL for another repo fails the check.
 - Explicit rules do not matter here. A URL fails even when a rule matches its repo. The rules of a running session can change, so the start cannot know which repos they will cover.
-- Remotes with the level `no`, remotes on other hosts and removed remotes never fail.
+- Remotes on other hosts and removed remotes never fail. Without a `gitlab` section, every GitLab host counts as another host. The entry still holds those URLs.
 - The check never changes the entry. There are no prompts and no merging.
 
 A failed check ends the start with exit code 1, before any side effect. The one exception is the second of two first starts, see [Concurrent starts](#concurrent-starts). All failing remotes are listed in one message:
@@ -241,7 +240,7 @@ Deleting the whole file is not the same. It trusts the current remotes of every 
   - Only hosts of URLs in the forms of [Remotes](#remotes) count, with a host other than `github.com`. Local paths, other schemes and URLs with no host give no hint.
   - The host is lowercase, with no user, password or port. It is escaped like a URL. Two remotes or URLs on one host give one line.
   - No hint when both GitLab levels are `no`.
-  - The hint also shows when both GitHub levels are `no`. The start then reads the remotes for the hint only. There is no default grant, so the pins file is neither read nor written, see [Pins](#pins).
+  - The hint also shows when both GitHub levels are `no`.
   - No hint when git is missing or fails, and none for a dir that is not the top level of a repo.
 - The first start prints the pinned remotes. One line names the file, then one line per remote URL, ignored remotes included. A dir with no remotes gets `stillsuit: pinned /work/app with no remotes in ~/.config/stillsuit/pins.json`.
 - The session log gets the same lines, plus one line per remote that was ignored, with the reason.

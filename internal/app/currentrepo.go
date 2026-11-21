@@ -91,7 +91,7 @@ func buildDefaults(remotes []currentrepo.Remote, sshCheckErr error, o Options) d
 		}
 	}
 	d.lines = append(d.lines, gitlabHints(remotes, o)...)
-	if sshCheckErr != nil && currentrepo.AnyLevel(repoConfig(o)) {
+	if sshCheckErr != nil {
 		d.warnings = append(d.warnings, fmt.Sprintf("current repo: %v, SSH remote check skipped", sshCheckErr))
 	}
 	for _, w := range currentrepo.SSHWarnings(remotes, repoConfig(o), o.SSHHosts) {
