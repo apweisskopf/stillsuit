@@ -72,7 +72,7 @@ func TestSessionIntegration(t *testing.T) {
 			}
 		}
 	})
-	// The proxy CA from the host config, as in a real run.
+	// The proxy CA from STILLSUIT_TEST_PROXY_CA_FILE, if set.
 	proxyCAFile, _, err := image.HostProxyCA()
 	if err != nil {
 		t.Fatal(err)

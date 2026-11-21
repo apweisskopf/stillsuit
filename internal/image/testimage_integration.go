@@ -58,8 +58,8 @@ func TestProxyCA() (*ca.CA, error) {
 }
 
 // TestImage returns the shared test image and its stillsuit CA, with the
-// proxy CA from the host config as in a real run. It builds the image if
-// the tag does not exist, once per test binary. The tag is a hash of the
+// proxy CA from STILLSUIT_TEST_PROXY_CA_FILE, if set. It builds the image
+// if the tag does not exist, once per test binary. The tag is a hash of the
 // embedded files and the CAs, so an image built from other files is never
 // reused. The image stays after the run, so the next package and the next
 // run reuse it.

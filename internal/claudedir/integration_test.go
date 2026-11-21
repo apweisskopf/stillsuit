@@ -227,7 +227,7 @@ echo done
 }
 
 // ensureImage returns the shared internal/image test image, with the proxy
-// CA from the host config as in a real run.
+// CA from STILLSUIT_TEST_PROXY_CA_FILE, if set.
 func ensureImage(t *testing.T) string {
 	t.Helper()
 	tag, _, err := image.TestImage(context.Background())

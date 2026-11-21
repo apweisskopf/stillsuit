@@ -87,15 +87,15 @@ Known gaps in the automated tests are follow-ups in [roadmap.md](roadmap.md).
 
 ### Integration
 
-`go test -p 1 -timeout 30m -tags integration ./...`. Needs podman. It builds the image, so it needs network access for the base image and the package repos. Behind a TLS-inspecting upstream proxy, set `proxy_ca_file` in the default config file, as for a real run. The image build in the tests reads it from there. Packages run one at a time. On a cold cache the first package builds the full image, so the default `go test` timeout of 10 minutes per package is too short. The task sets 30 minutes. The tests build the image as `stillsuit-test:<hash>` and run the session start with the image cleanup off, see [spec/image.md](spec/image.md#old-images). So they never replace or remove an image of a real run.
+`go test -p 1 -timeout 30m -tags integration ./...`. Needs podman. It builds the image, so it needs network access for the base image and the package repos. Behind a TLS-inspecting upstream proxy, export `STILLSUIT_TEST_PROXY_CA_FILE` with the absolute path of the PEM file, the same file as `proxy_ca_file` of a real run. The tests never read the config file of the user. Packages run one at a time. On a cold cache the first package builds the full image, so the default `go test` timeout of 10 minutes per package is too short. The task sets 30 minutes. The tests build the image as `stillsuit-test:<hash>` and run the session start with the image cleanup off, see [spec/image.md](spec/image.md#old-images). So they never replace or remove an image of a real run.
 
 Tests never touch a real mise volume or a real lock or stamp file. Their volumes use the prefix `stillsuit-test-mise-` and the label `stillsuit-test.mise.project`, and their lock and stamp files live in a state dir of the test. Prune in tests sees only these volumes, and its stale rule looks at `stillsuit-test:` images. See [spec/container.md](spec/container.md#mise-volume).
 
 All packages share one test image, see `image.TestImage`:
 
-- It has the proxy CA from the host config, as in a real run. Without `proxy_ca_file` it has none.
+- It has the proxy CA from `STILLSUIT_TEST_PROXY_CA_FILE`. Without the var it has none.
 - The test CAs live in `stillsuit-test/ca` in the user cache dir, or in the dir that `STILLSUIT_TEST_CA_DIR` sets. That dir must be an absolute path. It holds the stillsuit CA of all test images and a fixed test proxy CA. So every package and every later run gets the same tag. The first package that needs the image builds it.
-- `TestProxyCATrust` builds a second image with the test proxy CA, plus the proxy CA from the host config if set. The CAs are fixed, so the next run reuses this image too.
+- `TestProxyCATrust` builds a second image with the test proxy CA, plus the proxy CA from `STILLSUIT_TEST_PROXY_CA_FILE` if set. The CAs are fixed, so the next run reuses this image too.
 - The tag is a hash of the embedded files and the CAs. A change to the Containerfile or another image file gives a new tag and a new build.
 - The images stay after the run. Nothing in the tests removes them, so a run never removes an image another run in another checkout still uses. Old test images stay until `mise run test-clean`.
 - Test builds pass a fixed refresh value, so the refresh layer comes from the layer cache like the others. gh, Claude Code, mise and glab keep the versions of the first build. For new versions, run `mise run test-clean` before the run. The next run then builds the images from scratch, the refresh layer too. The task leaves the `stillsuit` images of a real run and all other images alone. It also runs `go clean -testcache`, which clears the Go test cache of the user for all projects.
@@ -302,7 +302,7 @@ If the first run fails on the runner, add these steps before the tests, each onl
 The home dir on the runner:
 
 - The integration tests use the real `os.UserHomeDir()`. On the runner `~/.claude` and `~/.config/stillsuit` do not exist.
-- This needs no setup. The `internal/claudedir` tests build a fake home under the real one. The `internal/app` tests read the config from a temp dir, and the start creates `~/.claude/projects/<project>/memory` itself. With no host `settings.json`, the settings copy check is skipped. A missing config file gives the defaults, also for `proxy_ca_file`.
+- This needs no setup. The `internal/claudedir` tests build a fake home under the real one. The `internal/app` tests write their config to a temp dir and never read the config of the user, and the start creates `~/.claude/projects/<project>/memory` itself. With no host `settings.json`, the settings copy check is skipped.
 - The runner is thrown away after the job, so what the tests leave in the home dir does not matter.
 
 All Linux jobs run on `ubuntu-26.04`, also `check` and `lint workflows`. So CI uses one Linux image.
