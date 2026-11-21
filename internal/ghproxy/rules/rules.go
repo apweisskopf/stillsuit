@@ -58,32 +58,21 @@ func (p Permission) grants(need Permission) bool {
 // Rule is one entry of the github section of the config.
 type Rule struct {
 	// Match is "owner/repo". A "*" stands for any run of characters,
-	// also none, inside one name.
+	// also none, inside one name. A match that starts with "@" is a
+	// placeholder, see Config.Sets.
 	Match      string
 	Permission Permission
 }
 
-// DefaultGrant is the level of one repo behind a remote of the current
-// dir. It applies only when no rule matches the repo.
-type DefaultGrant struct {
-	// Repo is "owner/repo". It is compared without case.
-	Repo string
-	// Permission is PermRead or PermWrite. Any other value, for example
-	// "no", grants nothing, and the repo counts as one with no default.
-	Permission Permission
-	// Remote is the remote name for deny texts, already escaped.
-	Remote string
-}
-
-// Config is the github section of the config plus the default grants.
+// Config is the github section of the config plus the placeholder sets.
 type Config struct {
 	// HasSection is false when the config has no github section.
 	HasSection bool
 	// Rules are checked in order, the first match wins.
 	Rules []Rule
-	// Defaults are checked after the rules. They hold one entry per
-	// repo. Should a repo appear twice, the first entry decides.
-	Defaults []DefaultGrant
+	// Sets holds the repos of each placeholder, keyed by the placeholder,
+	// for example "@origin". They are fixed at start.
+	Sets map[string][]string
 }
 
 // Request is what the proxy knows about one request.
@@ -147,11 +136,9 @@ type Decision struct {
 	// Cfg is the number of the matching config rule, counted from 1.
 	// It is 0 when no rule matched or none was looked at.
 	Cfg int
-	// Default is true when the default grant decided. Cfg is then 0.
-	Default bool
 	// Cfgs holds the config rule number of each root of an allowed
-	// GraphQL query tied to repos, in document order. 0 stands for the
-	// default grant. Cfg and Default are those of the first.
+	// GraphQL query tied to repos, in document order. Cfg is that of the
+	// first.
 	Cfgs []int
 	// Need is the missing permission when that caused the deny.
 	Need Permission
@@ -189,7 +176,7 @@ type target struct {
 //  2. never allowed
 //  3. the table lookup
 //  4. the node lookup of a GraphQL mutation or query
-//  5. the config rule, then the default grant
+//  5. the config rule
 //  6. the permission
 //  7. the body checks of a push
 func Decide(req Request, cfg Config) Decision {
@@ -217,7 +204,7 @@ func Decide(req Request, cfg Config) Decision {
 func decideTarget(req Request, cfg Config, t target) Decision {
 	// 4. node lookup
 	if t.mut != nil {
-		if !cfg.anyGrants(PermWrite) && !cfg.anyDefaultGrants(PermWrite) {
+		if !cfg.anyGrants(PermWrite) {
 			d := denyText(t.rule, t.what+" needs permission write, no rule grants write")
 			d.Need = PermWrite
 			return d
@@ -236,7 +223,7 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 	if len(t.roots) > 0 {
 		if ids := t.nodeIDs(); len(ids) > 0 {
 			// Same text as a repo-less read with nothing to match.
-			if (!cfg.HasSection || len(cfg.Rules) == 0) && !cfg.anyDefaultGrants(PermRead) {
+			if !cfg.HasSection || len(cfg.Rules) == 0 {
 				if !cfg.HasSection {
 					return denyText(t.rule, t.what+", no github section in the config")
 				}
@@ -250,13 +237,13 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 		return decideRoots(req, cfg, t)
 	}
 
-	// 5. config rule, then the default grant
+	// 5. config rule
 	if t.repo == "" {
 		// Only reads can be repo-less.
 		if t.need != PermRead {
 			return denyNoRule(t.rule, t.what, "")
 		}
-		if (cfg.HasSection && len(cfg.Rules) > 0) || cfg.anyDefaultGrants(PermRead) {
+		if cfg.HasSection && len(cfg.Rules) > 0 {
 			return Decision{Allow: true, Rule: t.rule}
 		}
 		if !cfg.HasSection {
@@ -269,15 +256,11 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 	var by string
 	n, rule, ok := 0, Rule{}, false
 	if cfg.HasSection {
-		n, rule, ok = cfg.find(t.repo)
+		n, rule, ok = cfg.Find(t.repo)
 	}
-	def, hasDef := DefaultGrant{}, false
 	if ok {
 		grant = rule.Permission
 		by = "rule " + strconv.Itoa(n) + " (" + sanitize(rule.Match) + ")"
-	} else if def, hasDef = cfg.findDefault(t.repo); hasDef {
-		grant = def.Permission
-		by = "the default for remote " + ToPrintable(def.Remote)
 	} else {
 		text := t.what + ", no github rule matches " + t.repo
 		if t.node != "" {
@@ -291,7 +274,7 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 		return d
 	}
 	mark := func(d Decision) Decision {
-		d.Repo, d.Cfg, d.Default = t.repo, n, hasDef
+		d.Repo, d.Cfg = t.repo, n
 		return d
 	}
 

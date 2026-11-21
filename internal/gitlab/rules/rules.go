@@ -3,7 +3,10 @@
 // It is pure and imports nothing from stillsuit.
 package rules
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Rule is one access rule. The config checks the pattern, see
 // docs/spec/cli.md.
@@ -15,10 +18,16 @@ type Rule struct {
 }
 
 // Find returns the index of the first rule that matches path. The bool is
-// false when no rule matches, which means no access.
-func Find(rules []Rule, path string) (int, bool) {
+// false when no rule matches, which means no access. A placeholder rule, a
+// match that starts with "@", matches the paths in its entry of sets,
+// compared without case. A placeholder with no entry matches nothing.
+func Find(rules []Rule, sets map[string][]string, path string) (int, bool) {
 	for i, r := range rules {
-		if Match(r.Match, path) {
+		if strings.HasPrefix(r.Match, "@") {
+			if slices.ContainsFunc(sets[r.Match], func(s string) bool { return strings.EqualFold(s, path) }) {
+				return i, true
+			}
+		} else if Match(r.Match, path) {
 			return i, true
 		}
 	}

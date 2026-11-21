@@ -72,7 +72,6 @@ func run(argv []string) int {
 		SSHHosts:     resolveSSHHosts(cfg.SSHHosts, args.SSHHosts),
 		ProxyCAFile:  cfg.ProxyCAFile,
 		GitHubRules:  ghproxy.RulesFromConfig(cfg),
-		CurrentRepo:  cfg.CurrentRepo,
 		GitLab:       cfg.GitLab,
 		RebuildImage: args.RebuildImage,
 		RebuildMise:  args.RebuildMise,

@@ -23,8 +23,6 @@ type psRow struct {
 	// are valid.
 	State  string
 	Counts map[string]*int
-	// Defaults is the number of default grants per kind.
-	Defaults map[string]int
 }
 
 // sessionRows asks all sessions for their counts in parallel. A session
@@ -44,9 +42,8 @@ func (e *cmdEnv) sessionRows(ctx context.Context, infos []control.Info) []psRow 
 		go func() {
 			defer wg.Done()
 			rows[i].Info = info
-			res, err := client.CountsAll(ctx, info.Dir)
-			rows[i].Counts = res.Counts
-			rows[i].Defaults = res.Defaults
+			counts, err := client.Counts(ctx, info.Dir)
+			rows[i].Counts = counts
 			switch {
 			case err == nil:
 			case errors.Is(err, control.ErrNotRunning):
@@ -89,7 +86,7 @@ func (e *cmdEnv) psLines(rows []psRow) (string, []string) {
 			cells = append(cells, r.State)
 		} else {
 			for _, k := range listKinds {
-				cells = append(cells, countWithDefaults(r.Counts[k], r.Defaults[k]))
+				cells = append(cells, count(r.Counts[k]))
 			}
 		}
 		table = append(table, cells)
@@ -117,19 +114,6 @@ func (e *cmdEnv) psLines(rows []psRow) (string, []string) {
 		lines = append(lines, b.String())
 	}
 	return lines[0], lines[1:]
-}
-
-// countWithDefaults shows N+D when the kind has D default grants, so 0+1
-// is a session with a default grant and no rule.
-func countWithDefaults(n *int, d int) string {
-	if d == 0 {
-		return count(n)
-	}
-	rules := 0
-	if n != nil {
-		rules = *n
-	}
-	return strconv.Itoa(rules) + "+" + strconv.Itoa(d)
 }
 
 func count(n *int) string {

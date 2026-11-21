@@ -89,8 +89,6 @@ type KindList struct {
 // CountsResult is the result of OpCounts. A nil count is shown as "-".
 type CountsResult struct {
 	Counts map[string]*int `json:"counts"`
-	// Defaults is the number of default grants per kind that has any.
-	Defaults map[string]int `json:"defaults,omitempty"`
 }
 
 // ExecArgs is the payload of OpExec. Command is the first word of the
@@ -159,12 +157,6 @@ type Kind interface {
 	List() (json.RawMessage, error)
 	// Count returns the number of items for ps. ok false shows "-".
 	Count() (n int, ok bool)
-}
-
-// Defaulter is an optional part of a Kind. A kind with default grants that
-// are not items returns their number, ps shows it next to the count.
-type Defaulter interface {
-	DefaultCount() int
 }
 
 // Registry holds the kinds of a session in the order they were added.

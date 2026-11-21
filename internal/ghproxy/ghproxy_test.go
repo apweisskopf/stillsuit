@@ -541,33 +541,6 @@ func TestGraphQLQueryLogsCfgPerRoot(t *testing.T) {
 	)
 }
 
-// TestGraphQLQueryLogsDefaultPerRoot checks that a root the default
-// grant covers logs default in place of a rule number.
-func TestGraphQLQueryLogsDefaultPerRoot(t *testing.T) {
-	h := newHarness(t, withRules(rules.Config{HasSection: true,
-		Rules:    []rules.Rule{{Match: "x/*", Permission: rules.PermRead}, {Match: "o/*", Permission: rules.PermRead}},
-		Defaults: []rules.DefaultGrant{{Repo: "me/app", Permission: rules.PermWrite, Remote: "origin"}},
-	}))
-	one := `{"query":"{ repository(owner: \"me\", name: \"app\") { name } }"}`
-	if code, body := h.send("POST", gqlURL, "application/json", one); code != 200 {
-		t.Fatalf("default: got %d %q", code, body)
-	}
-	mixed := `{"query":"{ a: repository(owner: \"o\", name: \"r\") { name } b: repository(owner: \"me\", name: \"app\") { name } }"}`
-	if code, body := h.send("POST", gqlURL, "application/json", mixed); code != 200 {
-		t.Fatalf("mixed: got %d %q", code, body)
-	}
-	other := `{"query":"{ a: repository(owner: \"me\", name: \"app\") { name } b: repository(owner: \"me\", name: \"other\") { name } }"}`
-	code, body := h.send("POST", gqlURL, "application/json", other)
-	if code != 403 || body != "stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches me/other\n" {
-		t.Errorf("other repo: got %d %q", code, body)
-	}
-	h.wantLog(
-		"ghproxy: allow POST api.github.com /graphql rule=graphql-query cfg=default",
-		"ghproxy: allow POST api.github.com /graphql rule=graphql-query cfg=2,default",
-		"ghproxy: deny POST api.github.com /graphql rule=graphql-query cfg=none",
-	)
-}
-
 // TestGraphQLProjectDenyIsJSON checks that a query denied for a project
 // field gets a JSON 403 with a message gh ignores, and that any other
 // deny stays plain text.

@@ -86,15 +86,12 @@ func (githubCmd) FormatList(items json.RawMessage) ([]string, error) {
 	if err := json.Unmarshal(items, &l); err != nil {
 		return nil, err
 	}
-	if !l.Section && len(l.Defaults) == 0 {
+	if !l.Section {
 		return []string{"no github section"}, nil
 	}
 	var rows [][]string
 	for i, r := range l.Rules {
 		rows = append(rows, []string{strconv.Itoa(i + 1), r.Match, r.Permissions, r.Source})
-	}
-	for _, d := range l.Defaults {
-		rows = append(rows, []string{"-", d.Repo, d.Permissions, "default for remote " + d.Remote})
 	}
 	return columns(rows), nil
 }
@@ -121,12 +118,7 @@ func (githubCmd) Done(w io.Writer, op string, result json.RawMessage) error {
 		for _, old := range r.Removed {
 			fmt.Fprintf(w, "Removed github %s %s source=%s\n", old.Match, old.Permissions, old.Source)
 		}
-		switch {
-		case r.Left == 0 && r.Defaults == 1:
-			fmt.Fprintln(w, "No github rule is left, all GitHub access is denied except the default grant for the current repo")
-		case r.Left == 0 && r.Defaults > 1:
-			fmt.Fprintln(w, "No github rule is left, all GitHub access is denied except the default grants for the current repo")
-		case r.Left == 0:
+		if r.Left == 0 {
 			fmt.Fprintln(w, "No github rule is left, all GitHub access is denied")
 		}
 	}

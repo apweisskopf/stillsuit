@@ -16,7 +16,7 @@ import (
 )
 
 // Live is the GitLab state of a running session: the client with the
-// host token, the rules, the default grants, the project list of the
+// host token, the rules, the placeholder sets, the project list of the
 // start or of the last kept add, the current token and the records of old
 // tokens whose revoke failed. It is the gitlab kind of the control
 // channel, see change.go. Close revokes every token of the session that
@@ -61,8 +61,8 @@ func TokenFile(sessionDir string) string {
 }
 
 // Open revokes the tokens of dead sessions, lists the projects the
-// developer is a member of, matches them against the rules and the
-// default grants and mints the session token. See docs/spec/gitlab.md.
+// developer is a member of, matches them against the rules and mints the
+// session token. See docs/spec/gitlab.md.
 //
 // A non-nil Live, also one returned with an error, may have a token
 // record, and the caller must call its Close in the stop step. A nil Live
@@ -111,7 +111,9 @@ func Open(ctx context.Context, cfg Config) (*Live, error) {
 
 	rs := ruleList(l.rules)
 	var projects []project
-	if len(rs) > 0 || hasDefault(cfg.Defaults) {
+	// A placeholder with an empty set cannot match, so it needs no list.
+	active := anyResolved(rs, cfg.Sets)
+	if active {
 		if projects, err = listProjects(ctx, c); err != nil {
 			return nil, withHint(err, host)
 		}
@@ -119,27 +121,23 @@ func Open(ctx context.Context, cfg Config) (*Live, error) {
 	l.projects = projects
 	warnf := func(msg string) { warn(cfg, msg) }
 	logf := func(line string) { fmt.Fprintln(cfg.Log, line) }
-	sets, err := matchProjects(rs, projects, func(n int, match string) {
-		warnf(fmt.Sprintf("gitlab: rule %d (%s) matches no project", n, clean(match)))
+	for _, line := range repoLines(cfg.Repos, rs, cfg.Sets, projects) {
+		fmt.Fprintf(cfg.Stderr, "stillsuit: %s\n", line)
+		logf(line)
+	}
+	sets, err := matchProjects(rs, cfg.Sets, projects, func(n int, match string, quiet bool) {
+		if !quiet {
+			warnf(fmt.Sprintf("gitlab: rule %d (%s) matches no project", n, clean(match)))
+		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	granted, err := applyDefaults(cfg.Defaults, rs, projects, sets, warnf, logf)
-	if err != nil {
-		return nil, err
-	}
-	if cfg.OnDefaults != nil {
-		cfg.OnDefaults(listDefaults(cfg.Defaults, projects))
-	}
 	if len(sets[rules.Read]) == 0 && len(sets[rules.Write]) == 0 {
-		if len(rs) > 0 || hasDefault(cfg.Defaults) {
-			warnf("gitlab: no project matches any rule or default grant, no token minted")
+		if active {
+			warnf("gitlab: no project matches any rule, no token minted")
 		}
 		return l, nil
-	}
-	for _, g := range granted {
-		fmt.Fprintf(cfg.Stderr, "stillsuit: default gitlab %s for %s (remote %s)\n", g.Level, clean(g.Path), g.Remote)
 	}
 	logProjects(sets, logf)
 

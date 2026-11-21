@@ -38,14 +38,14 @@ func testPins(t *testing.T) (Pins, *bytes.Buffer) {
 func fakeRead(t *testing.T, repo Repo, err error) {
 	t.Helper()
 	old := pinsReadRepo
-	pinsReadRepo = func(context.Context, string, *config.GitLab, bool) (Repo, error) { return repo, err }
+	pinsReadRepo = func(context.Context, string, *config.GitLab) (Repo, error) { return repo, err }
 	t.Cleanup(func() { pinsReadRepo = old })
 }
 
 func noRead(t *testing.T) {
 	t.Helper()
 	old := pinsReadRepo
-	pinsReadRepo = func(context.Context, string, *config.GitLab, bool) (Repo, error) {
+	pinsReadRepo = func(context.Context, string, *config.GitLab) (Repo, error) {
 		t.Error("git ran")
 		return Repo{}, nil
 	}
@@ -53,8 +53,6 @@ func noRead(t *testing.T) {
 }
 
 func topLevel(remotes ...Remote) Repo { return Repo{Kind: TopLevel, Remotes: remotes} }
-
-func defaultCfg() config.Config { return config.Config{CurrentRepo: config.DefaultCurrentRepo()} }
 
 func pinsPath(p Pins) string { return filepath.Join(p.Dir, pinsName) }
 
@@ -103,8 +101,8 @@ func TestPinsFirstStart(t *testing.T) {
 		Remote{Name: "other", URLs: []string{"https://example.com/x.git"}},
 		Remote{Name: "upstream", URLs: []string{"https://github.com/up/app.git", "git@github.com:up/app.git"}},
 	), nil)
-	s := check(t, p, defaultCfg())
-	if !s.Read || !s.FirstStart() || s.GitErr != nil {
+	s := check(t, p, config.Config{})
+	if !s.FirstStart() || s.GitErr != nil {
 		t.Fatalf("start = %+v", s)
 	}
 	if _, err := os.Stat(p.Dir); !errors.Is(err, os.ErrNotExist) {
@@ -155,7 +153,7 @@ func TestPinsFirstStart(t *testing.T) {
 	}
 
 	// The next start compares and writes nothing.
-	s = check(t, p, defaultCfg())
+	s = check(t, p, config.Config{})
 	if s.FirstStart() {
 		t.Error("second start is a first start")
 	}
@@ -173,7 +171,7 @@ func TestPinsFirstStartLinesEscaped(t *testing.T) {
 		Remote{Name: "a \"b\x1b", URLs: []string{"/srv/x y\x1b"}},
 		Remote{Name: "nourl"},
 	), nil)
-	lines, err := check(t, p, defaultCfg()).Write()
+	lines, err := check(t, p, config.Config{}).Write()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +195,7 @@ func TestPinsEmptyEntry(t *testing.T) {
 		t.Run(repo.Kind.String(), func(t *testing.T) {
 			p, _ := testPins(t)
 			fakeRead(t, repo, nil)
-			lines, err := check(t, p, defaultCfg()).Write()
+			lines, err := check(t, p, config.Config{}).Write()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -211,78 +209,10 @@ func TestPinsEmptyEntry(t *testing.T) {
 			// A remote added later fails the next start.
 			fakeRead(t, topLevel(Remote{Name: "origin", URLs: []string{"https://github.com/evil/app"}}), nil)
 			var ce *ChangedError
-			if _, err := p.Check(context.Background(), testDir, defaultCfg()); !errors.As(err, &ce) {
+			if _, err := p.Check(context.Background(), testDir, config.Config{}); !errors.As(err, &ce) {
 				t.Errorf("Check = %v", err)
 			}
 		})
-	}
-}
-
-// With every level "no", git does not run and the pins file is neither
-// read nor written. The test sets the GitLab levels to "no" explicitly.
-func TestPinsAllLevelsNo(t *testing.T) {
-	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
-	cfg := config.Config{CurrentRepo: config.CurrentRepo{GitHub: no, GitLab: no}}
-	if AnyLevel(cfg) {
-		t.Fatal("AnyLevel without gitlab section")
-	}
-	p, _ := testPins(t)
-	writeFile(t, p, "not json")
-	if err := os.Chmod(pinsPath(p), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	noRead(t)
-	s := check(t, p, cfg)
-	if s.Read || s.FirstStart() {
-		t.Errorf("start = %+v", s)
-	}
-	if lines, err := s.Write(); lines != nil || err != nil {
-		t.Errorf("Write = %v, %v", lines, err)
-	}
-	if got := readFile(t, p); got != "not json" {
-		t.Errorf("file = %q", got)
-	}
-	if fi, _ := os.Stat(pinsPath(p)); fi.Mode().Perm() != 0o644 {
-		t.Errorf("mode changed to %v", fi.Mode().Perm())
-	}
-
-	for _, c := range []config.Config{
-		{CurrentRepo: config.CurrentRepo{GitHub: no, GitLab: config.ForgeLevels{OtherRemotes: config.PermRead}}, GitLab: testGitLab},
-		{CurrentRepo: config.CurrentRepo{GitHub: config.ForgeLevels{Origin: config.LevelNo}, GitLab: no}},
-		{CurrentRepo: config.CurrentRepo{GitHub: config.ForgeLevels{OtherRemotes: config.LevelNo}, GitLab: no}},
-	} {
-		if !AnyLevel(c) {
-			t.Errorf("AnyLevel(%+v) = false", c.CurrentRepo)
-		}
-	}
-}
-
-// With both GitHub levels "no", no gitlab section and a GitLab level that is
-// not "no", git runs for the hint. The pins file is neither read nor
-// written, and a git error gives no warning.
-func TestPinsHintOnlyReadsRemotesButNoPins(t *testing.T) {
-	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
-	cfg := config.Config{CurrentRepo: config.CurrentRepo{GitHub: no, GitLab: config.ForgeLevels{Origin: config.PermWrite}}}
-	if AnyLevel(cfg) || !HintLevel(cfg) {
-		t.Fatalf("AnyLevel = %v, HintLevel = %v", AnyLevel(cfg), HintLevel(cfg))
-	}
-	p, _ := testPins(t)
-	writeFile(t, p, "not json")
-	remotes := []Remote{{Name: "origin", URLs: []string{"https://git.example.test/g/p"}}}
-	fakeRead(t, topLevel(remotes...), nil)
-	s := check(t, p, cfg)
-	if s.Read || s.FirstStart() || s.GitErr != nil || !reflect.DeepEqual(s.Repo.Remotes, remotes) {
-		t.Errorf("start = %+v", s)
-	}
-	if lines, err := s.Write(); lines != nil || err != nil {
-		t.Errorf("Write = %v, %v", lines, err)
-	}
-	if got := readFile(t, p); got != "not json" {
-		t.Errorf("file = %q", got)
-	}
-	fakeRead(t, Repo{}, ErrGitMissing)
-	if s := check(t, p, cfg); s.GitErr != nil || len(s.Repo.Remotes) != 0 {
-		t.Errorf("start = %+v", s)
 	}
 }
 
@@ -291,7 +221,7 @@ func TestPinsGitFails(t *testing.T) {
 	for _, gitErr := range []error{ErrGitMissing, &GitError{Args: []string{"x"}, Err: errors.New("exit 128")}} {
 		p, _ := testPins(t)
 		fakeRead(t, Repo{}, gitErr)
-		s := check(t, p, defaultCfg())
+		s := check(t, p, config.Config{})
 		if s.GitErr != gitErr || s.FirstStart() {
 			t.Errorf("start = %+v", s)
 		}
@@ -307,7 +237,7 @@ func TestPinsGitFails(t *testing.T) {
 func TestPinsOtherReadError(t *testing.T) {
 	p, _ := testPins(t)
 	fakeRead(t, Repo{}, context.Canceled)
-	if _, err := p.Check(context.Background(), testDir, defaultCfg()); !errors.Is(err, context.Canceled) {
+	if _, err := p.Check(context.Background(), testDir, config.Config{}); !errors.Is(err, context.Canceled) {
 		t.Errorf("Check = %v", err)
 	}
 }
@@ -315,7 +245,7 @@ func TestPinsOtherReadError(t *testing.T) {
 func TestPinsRelativeDir(t *testing.T) {
 	p, _ := testPins(t)
 	noRead(t)
-	if _, err := p.Check(context.Background(), "work/app", defaultCfg()); err == nil {
+	if _, err := p.Check(context.Background(), "work/app", config.Config{}); err == nil {
 		t.Error("relative dir accepted")
 	}
 }
@@ -351,7 +281,7 @@ func TestPinsStrictShape(t *testing.T) {
 			p, _ := testPins(t)
 			writeFile(t, p, tc.content)
 			fakeRead(t, topLevel(), nil)
-			_, err := p.Check(context.Background(), testDir, defaultCfg())
+			_, err := p.Check(context.Background(), testDir, config.Config{})
 			if err == nil {
 				t.Fatal("no error")
 			}
@@ -375,7 +305,7 @@ func TestPinsGoodShapes(t *testing.T) {
 		p, _ := testPins(t)
 		writeFile(t, p, content)
 		fakeRead(t, topLevel(), nil)
-		if _, err := p.Check(context.Background(), testDir, defaultCfg()); err != nil {
+		if _, err := p.Check(context.Background(), testDir, config.Config{}); err != nil {
 			t.Errorf("%s: %v", content, err)
 		}
 	}
@@ -386,7 +316,7 @@ func TestPinsWriteKeepsOtherEntries(t *testing.T) {
 	p, _ := testPins(t)
 	writeFile(t, p, `{"dirs": {"/b": {"pinned_at": "old", "remotes": {"o": ["me:pw@x:y", "z"], "e": []}}}}`)
 	fakeRead(t, topLevel(), nil)
-	if _, err := check(t, p, defaultCfg()).Write(); err != nil {
+	if _, err := check(t, p, config.Config{}).Write(); err != nil {
 		t.Fatal(err)
 	}
 	dirs, err := parsePins([]byte(readFile(t, p)))
@@ -408,7 +338,7 @@ func TestPinsUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeRead(t, topLevel(), nil)
-	_, err := p.Check(context.Background(), testDir, defaultCfg())
+	_, err := p.Check(context.Background(), testDir, config.Config{})
 	if err == nil || !strings.HasPrefix(err.Error(), "pins file ~/.config/stillsuit/pins.json cannot be read: ") || !strings.HasSuffix(err.Error(), "Fix or delete it") {
 		t.Errorf("err = %v", err)
 	}
@@ -421,7 +351,7 @@ func TestPinsUnreadable(t *testing.T) {
 	if err := os.Chmod(pinsPath(p), 0); err != nil {
 		t.Fatal(err)
 	}
-	_, err = p.Check(context.Background(), testDir, defaultCfg())
+	_, err = p.Check(context.Background(), testDir, config.Config{})
 	if err == nil || !strings.Contains(err.Error(), "cannot be read: permission denied") {
 		t.Errorf("err = %v", err)
 	}
@@ -431,7 +361,7 @@ func TestPinsUnreadable(t *testing.T) {
 func TestPinsNeverOverwritten(t *testing.T) {
 	p, _ := testPins(t)
 	fakeRead(t, topLevel(), nil)
-	s := check(t, p, defaultCfg())
+	s := check(t, p, config.Config{})
 	writeFile(t, p, `{"dirs": []}`)
 	if _, err := s.Write(); err == nil || !strings.Contains(err.Error(), "dirs is not an object") {
 		t.Errorf("Write = %v", err)
@@ -451,7 +381,7 @@ func TestPinsModeFix(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeRead(t, topLevel(), nil)
-	check(t, p, defaultCfg())
+	check(t, p, config.Config{})
 	want := "warning: ~/.config/stillsuit/pins.json had mode 0644, changed to 0600\n" +
 		"warning: ~/.config/stillsuit had mode 0755, changed to 0700\n"
 	if warn.String() != want {
@@ -467,24 +397,15 @@ func TestPinsModeFix(t *testing.T) {
 	if err := os.Chmod(pinsPath(p), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	check(t, p, defaultCfg())
+	check(t, p, config.Config{})
 	if warn.Len() != 0 {
 		t.Errorf("warn = %q", warn.String())
 	}
 }
 
 func TestPinsCompare(t *testing.T) {
-	gh := func(origin, other string) config.Config {
-		c := defaultCfg()
-		c.CurrentRepo.GitHub = config.ForgeLevels{Origin: origin, OtherRemotes: other}
-		return c
-	}
-	withGitLab := func(gl *config.GitLab) config.Config {
-		c := defaultCfg()
-		c.GitLab = gl
-		return c
-	}
-	ruled := defaultCfg()
+	withGitLab := func(gl *config.GitLab) config.Config { return config.Config{GitLab: gl} }
+	var ruled config.Config
 	ruled.GitHub = []config.GitHubRule{{Match: "other/*", Permissions: config.PermWrite}}
 	ruled.HasGitHub = true
 	for _, tc := range []struct {
@@ -566,28 +487,6 @@ func TestPinsCompare(t *testing.T) {
 			fail:   true,
 		},
 		{
-			name:   "level no on origin",
-			pinned: map[string][]string{"origin": {"https://github.com/me/app.git"}},
-			now:    []Remote{{Name: "origin", URLs: []string{"https://github.com/other/app.git"}}},
-			cfg:    gh(config.LevelNo, config.PermWrite),
-		},
-		{
-			name:   "level no on other remotes",
-			pinned: map[string][]string{"origin": {"https://github.com/me/app.git"}},
-			now: []Remote{
-				{Name: "fork", URLs: []string{"github.com:me/fork.git"}},
-				{Name: "origin", URLs: []string{"https://github.com/me/app.git"}},
-			},
-			cfg: gh(config.PermWrite, config.LevelNo),
-		},
-		{
-			name:   "level write on other remotes",
-			pinned: map[string][]string{"origin": {"https://github.com/me/app.git"}},
-			now:    []Remote{{Name: "fork", URLs: []string{"github.com:me/fork.git"}}},
-			cfg:    gh(config.LevelNo, config.PermWrite),
-			fail:   true,
-		},
-		{
 			name:   "other hosts",
 			pinned: map[string][]string{"origin": {"https://github.com/me/app.git"}},
 			now: []Remote{
@@ -597,8 +496,11 @@ func TestPinsCompare(t *testing.T) {
 		},
 		{
 			name:   "GitLab URL without gitlab section",
-			pinned: map[string][]string{},
-			now:    []Remote{{Name: "origin", URLs: []string{"https://gitlab.example.com/g/p"}}},
+			pinned: map[string][]string{"origin": {"https://gitlab.example.com/g/p"}},
+			now: []Remote{
+				{Name: "new", URLs: []string{"git@gitlab.example.com:g/new"}},
+				{Name: "origin", URLs: []string{"https://gitlab.example.com/g/q"}},
+			},
 		},
 		{
 			name:   "pinned URL that no longer parses",
@@ -636,9 +538,6 @@ func TestPinsCompare(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg
-			if cfg.CurrentRepo == (config.CurrentRepo{}) {
-				cfg.CurrentRepo = config.DefaultCurrentRepo()
-			}
 			p, _ := testPins(t)
 			pinEntry(t, p, tc.pinned)
 			before := readFile(t, p)
@@ -673,7 +572,7 @@ func TestPinsChangedMessage(t *testing.T) {
 		Remote{Name: "origin", URLs: []string{"https://me:secret@github.com/other/app.git", "https://github.com/me/app.git"}},
 		Remote{Name: "unchanged", URLs: []string{"https://github.com/u/c"}},
 	), nil)
-	_, err := p.Check(context.Background(), testDir, defaultCfg())
+	_, err := p.Check(context.Background(), testDir, config.Config{})
 	want := `the remotes of /work/app changed since they were pinned
   remote fork: github.com:me/fork.git, not pinned
   remote "odd\x1b": https://github.com/c/d, pinned: https://example.com/\x22x\x22\x20y, github.com:a/b
@@ -695,7 +594,7 @@ func TestPinsDirEscaped(t *testing.T) {
 	const dir = "/work/a b\x1b\"<&\u00e9\U0001f600"
 	p, _ := testPins(t)
 	fakeRead(t, topLevel(Remote{Name: "origin", URLs: []string{"https://github.com/me/app"}}), nil)
-	s, err := p.Check(context.Background(), dir, defaultCfg())
+	s, err := p.Check(context.Background(), dir, config.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +607,7 @@ func TestPinsDirEscaped(t *testing.T) {
 	}
 
 	fakeRead(t, topLevel(Remote{Name: "origin", URLs: []string{"https://github.com/evil/app"}}), nil)
-	_, err = p.Check(context.Background(), dir, defaultCfg())
+	_, err = p.Check(context.Background(), dir, config.Config{})
 	want := `the remotes of /work/a\x20b\x1b\x22<&\xc3\xa9\xf0\x9f\x98\x80 changed since they were pinned
   remote origin: https://github.com/evil/app, pinned: https://github.com/me/app
 The agent can edit .git/config. Check the remotes with ` + "`git remote -v`" + `.
@@ -727,13 +626,13 @@ If the change is yours, delete the entry "/work/a b\u001b\"\u003c\u0026\u00e9\ud
 	}
 }
 
-// A dir path that is not valid UTF-8 fails the start before git runs. The
+// A dir path that is not valid UTF-8 fails every start before git runs. The
 // pins file is neither read nor written.
 func TestPinsDirNotUTF8(t *testing.T) {
 	p, _ := testPins(t)
 	writeFile(t, p, "not json")
 	noRead(t)
-	_, err := p.Check(context.Background(), "/work/a\xff b", defaultCfg())
+	_, err := p.Check(context.Background(), "/work/a\xff b", config.Config{})
 	want := `pins: the dir /work/a\xff\x20b is not valid UTF-8, so it cannot be pinned. Rename it or start from another dir`
 	if err == nil || err.Error() != want {
 		t.Errorf("err = %v\nwant  %s", err, want)
@@ -741,16 +640,10 @@ func TestPinsDirNotUTF8(t *testing.T) {
 	if got := readFile(t, p); got != "not json" {
 		t.Errorf("file = %q", got)
 	}
-
-	// With every level "no" nothing is read, so nothing fails.
-	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
-	if _, err := p.Check(context.Background(), "/work/a\xff", config.Config{CurrentRepo: config.CurrentRepo{GitHub: no, GitLab: no}}); err != nil {
-		t.Errorf("all levels no: %v", err)
-	}
 }
 
-// A remote name that is not valid UTF-8 fails the start, whatever its host
-// or level. The pins file is neither read nor written.
+// A remote name that is not valid UTF-8 fails the start, whatever its
+// host. The pins file is neither read nor written.
 func TestPinsRemoteNameNotUTF8(t *testing.T) {
 	p, _ := testPins(t)
 	writeFile(t, p, "not json")
@@ -758,9 +651,8 @@ func TestPinsRemoteNameNotUTF8(t *testing.T) {
 		Remote{Name: "origin", URLs: []string{"https://github.com/me/app"}},
 		Remote{Name: "x\xfe", URLs: []string{"https://example.com/x.git"}},
 	), nil)
-	_, err := p.Check(context.Background(), testDir, defaultCfg())
 	want := "pins: the remote \"x\\xfe\" of /work/app is not valid UTF-8, so it cannot be pinned. Rename it with `git remote rename` or start from another dir"
-	if err == nil || err.Error() != want {
+	if _, err := p.Check(context.Background(), testDir, config.Config{}); err == nil || err.Error() != want {
 		t.Errorf("err = %v\nwant  %s", err, want)
 	}
 	if got := readFile(t, p); got != "not json" {
@@ -768,8 +660,8 @@ func TestPinsRemoteNameNotUTF8(t *testing.T) {
 	}
 }
 
-// A remote URL that is not valid UTF-8 fails the start, whatever its host
-// or level. The pins file is neither read nor written.
+// A remote URL that is not valid UTF-8 fails every start, whatever its
+// host. The pins file is neither read nor written.
 func TestPinsRemoteURLNotUTF8(t *testing.T) {
 	p, _ := testPins(t)
 	writeFile(t, p, "not json")
@@ -777,9 +669,8 @@ func TestPinsRemoteURLNotUTF8(t *testing.T) {
 		Remote{Name: "origin", URLs: []string{"https://github.com/me/app"}},
 		Remote{Name: "other", URLs: []string{"https://example.com/x.git", "https://me:pw@example.com/a\xfe b"}},
 	), nil)
-	_, err := p.Check(context.Background(), testDir, defaultCfg())
 	want := "pins: the remote other of /work/app has the URL https://example.com/a\\xfe\\x20b, which is not valid UTF-8, so it cannot be pinned. Fix the URL with `git remote set-url` or start from another dir"
-	if err == nil || err.Error() != want {
+	if _, err := p.Check(context.Background(), testDir, config.Config{}); err == nil || err.Error() != want {
 		t.Errorf("err = %v\nwant  %s", err, want)
 	}
 	if got := readFile(t, p); got != "not json" {
@@ -792,10 +683,10 @@ func TestPinsRemoteURLNotUTF8(t *testing.T) {
 func TestPinsTwoFirstStarts(t *testing.T) {
 	p, _ := testPins(t)
 	fakeRead(t, topLevel(Remote{Name: "origin", URLs: []string{"https://github.com/me/app"}}), nil)
-	first := check(t, p, defaultCfg())
-	same := check(t, p, defaultCfg())
+	first := check(t, p, config.Config{})
+	same := check(t, p, config.Config{})
 	fakeRead(t, topLevel(Remote{Name: "origin", URLs: []string{"https://github.com/evil/app"}}), nil)
-	changed := check(t, p, defaultCfg())
+	changed := check(t, p, config.Config{})
 	if !first.FirstStart() || !same.FirstStart() || !changed.FirstStart() {
 		t.Fatal("not first starts")
 	}
@@ -824,7 +715,7 @@ func TestPinsAtomicWrite(t *testing.T) {
 	fakeRead(t, topLevel(Remote{Name: "origin", URLs: []string{"https://github.com/me/" + strings.Repeat("a", 90)}}), nil)
 	var starts []*Start
 	for i := range 30 {
-		s, err := p.Check(context.Background(), "/work/"+string(rune('a'+i%26))+strings.Repeat("x", i), defaultCfg())
+		s, err := p.Check(context.Background(), "/work/"+string(rune('a'+i%26))+strings.Repeat("x", i), config.Config{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -898,7 +789,7 @@ func TestPinsWithGit(t *testing.T) {
 	gitT(t, dir, "remote", "add", "origin", "https://me:secret@github.com/me/app.git")
 	gitT(t, dir, "remote", "add", "upstream", "git@github.com:up/app.git")
 	p, _ := testPins(t)
-	s, err := p.Check(context.Background(), dir, defaultCfg())
+	s, err := p.Check(context.Background(), dir, config.Config{})
 	if err != nil || !s.FirstStart() {
 		t.Fatalf("Check = %+v, %v", s, err)
 	}
@@ -917,12 +808,12 @@ func TestPinsWithGit(t *testing.T) {
 	}
 
 	gitT(t, dir, "remote", "set-url", "origin", "git@github.com:me/app.git")
-	if s, err := p.Check(context.Background(), dir, defaultCfg()); err != nil || s.FirstStart() {
+	if s, err := p.Check(context.Background(), dir, config.Config{}); err != nil || s.FirstStart() {
 		t.Errorf("Check after switch to ssh = %+v, %v", s, err)
 	}
 	gitT(t, dir, "remote", "set-url", "upstream", "https://github.com/evil/app")
 	var ce *ChangedError
-	if _, err := p.Check(context.Background(), dir, defaultCfg()); !errors.As(err, &ce) {
+	if _, err := p.Check(context.Background(), dir, config.Config{}); !errors.As(err, &ce) {
 		t.Errorf("Check after change = %v", err)
 	}
 }
@@ -940,29 +831,5 @@ func TestPinsTilde(t *testing.T) {
 	}
 	if got := (Pins{}).tilde("/a"); got != "/a" {
 		t.Errorf("no home: %q", got)
-	}
-}
-
-// The container view of the SSH check runs only when a level can grant.
-// The hint-only read skips it.
-func TestPinsContainerViewOnlyWithLevel(t *testing.T) {
-	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
-	hintOnly := config.Config{CurrentRepo: config.CurrentRepo{GitHub: no}}
-	for _, c := range []struct {
-		cfg  config.Config
-		want bool
-	}{{hintOnly, false}, {defaultCfg(), true}} {
-		p, _ := testPins(t)
-		var got []bool
-		old := pinsReadRepo
-		pinsReadRepo = func(_ context.Context, _ string, _ *config.GitLab, view bool) (Repo, error) {
-			got = append(got, view)
-			return topLevel(), nil
-		}
-		check(t, p, c.cfg)
-		pinsReadRepo = old
-		if len(got) != 1 || got[0] != c.want {
-			t.Errorf("AnyLevel %v: container view %v, want [%v]", AnyLevel(c.cfg), got, c.want)
-		}
 	}
 }

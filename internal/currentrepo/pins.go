@@ -71,14 +71,11 @@ type pinsDoc struct {
 
 // Start is the result of Check.
 type Start struct {
-	// Read is false when no level can grant anything. Then the pins file was
-	// not read. Git runs only when HintLevel is true.
-	Read bool
 	// Repo is what git reported. It is zero when git did not run or failed.
-	// Grants takes Repo.Remotes.
+	// Repos takes Repo.Remotes.
 	Repo Repo
-	// GitErr is ErrGitMissing or a *GitError. The start goes on with no
-	// default grant and nothing is pinned. The caller prints one line.
+	// GitErr is ErrGitMissing or a *GitError. The start goes on with empty
+	// placeholder sets and nothing is pinned. The caller prints one line.
 	GitErr error
 
 	pins Pins
@@ -86,22 +83,6 @@ type Start struct {
 	cfg  config.Config
 	// pending is the entry to write on a first start, else nil.
 	pending *entry
-}
-
-// AnyLevel tells whether a level in cfg can grant something. The GitLab
-// levels count only with a gitlab section.
-func AnyLevel(cfg config.Config) bool {
-	can := func(l config.ForgeLevels) bool {
-		return Level(l, originRemote) != config.LevelNo || Level(l, "") != config.LevelNo
-	}
-	return can(cfg.CurrentRepo.GitHub) || (cfg.GitLab != nil && can(cfg.CurrentRepo.GitLab))
-}
-
-// HintLevel tells whether the GitLab hint can show: there is no gitlab
-// section and a GitLab level is not "no".
-func HintLevel(cfg config.Config) bool {
-	l := cfg.CurrentRepo.GitLab
-	return cfg.GitLab == nil && (Level(l, originRemote) != config.LevelNo || Level(l, "") != config.LevelNo)
 }
 
 // Check reads the remotes of dir with the host git and compares them with
@@ -114,17 +95,6 @@ func HintLevel(cfg config.Config) bool {
 // loose file or dir mode.
 func (p Pins) Check(ctx context.Context, dir string, cfg config.Config) (*Start, error) {
 	s := &Start{pins: p, key: dir, cfg: cfg}
-	if !AnyLevel(cfg) {
-		// No default grant, so no pins and no warning. The remotes are read
-		// for the hint only, so without the container view of the SSH
-		// check. An error gives no hint.
-		if HintLevel(cfg) {
-			if repo, err := pinsReadRepo(ctx, dir, cfg.GitLab, false); err == nil {
-				s.Repo = repo
-			}
-		}
-		return s, nil
-	}
 	if !filepath.IsAbs(dir) {
 		return nil, fmt.Errorf("pins: the dir %s is not an absolute path", escapeBytes(dir))
 	}
@@ -133,8 +103,7 @@ func (p Pins) Check(ctx context.Context, dir string, cfg config.Config) (*Start,
 	if !utf8.ValidString(dir) {
 		return nil, fmt.Errorf("pins: the dir %s is not valid UTF-8, so it cannot be pinned. Rename it or start from another dir", escapeBytes(dir))
 	}
-	s.Read = true
-	repo, err := pinsReadRepo(ctx, dir, cfg.GitLab, true)
+	repo, err := pinsReadRepo(ctx, dir, cfg.GitLab)
 	var ge *GitError
 	if errors.Is(err, ErrGitMissing) || errors.As(err, &ge) {
 		s.GitErr = err
@@ -269,8 +238,8 @@ type mismatch struct {
 	pinned []string
 }
 
-// ChangedError means a remote that gets a default grant changed since the
-// dir was pinned. Error is the message for the developer, with every
+// ChangedError means a remote URL on a forge changed since the dir was
+// pinned. Error is the message for the developer, with every
 // failing remote.
 type ChangedError struct {
 	Dir  string
@@ -321,17 +290,16 @@ func jsonKey(dir string) string {
 	return out.String()
 }
 
-// compare checks each remote URL that gets a default grant against the
-// entry: a URL on a forge, of a remote whose level is read or write. It
-// passes when the entry has the same remote name with a URL for the same
-// repo. Both sides are parsed with cfg. Remotes with level "no", on other
-// hosts or missing now never fail.
+// compare checks each remote URL on a forge against the entry. It passes
+// when the entry has the same remote name with a URL for the same repo.
+// Both sides are parsed with cfg. Remotes on other hosts or missing now
+// never fail. Without a gitlab section, that includes every GitLab host.
 func (p Pins) compare(dir string, e entry, remotes []Remote, cfg config.Config) error {
 	var bad []mismatch
 	for _, r := range remotes {
 		for _, u := range r.URLs {
 			fr, err := ParseURL(u, cfg.GitLab)
-			if err != nil || Level(ForgeLevels(cfg, fr.Forge), r.Name) == config.LevelNo {
+			if err != nil {
 				continue
 			}
 			pinned, ok := e.Remotes[r.Name]

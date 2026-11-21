@@ -91,8 +91,6 @@ func (k *gitlabSessionKind) List() (json.RawMessage, error) {
 
 func (k *gitlabSessionKind) Count() (int, bool) { return len(k.list.Rules), k.list.Section }
 
-func (k *gitlabSessionKind) DefaultCount() int { return len(k.list.Defaults) }
-
 // startKindSession starts a session whose only kind is k.
 func (h *harness) startKindSession(name string, k control.Kind) {
 	h.t.Helper()
@@ -106,8 +104,7 @@ func (h *harness) startKindSession(name string, k control.Kind) {
 	h.t.Cleanup(func() { srv.Close() })
 }
 
-// Rules come numbered, default lines after them with a dash. ps counts the
-// rules as N and the default lines as D.
+// Rules come numbered. ps counts the rules.
 func TestGitLabListAndPS(t *testing.T) {
 	h := newHarness(t)
 	k := &gitlabSessionKind{}
@@ -116,22 +113,12 @@ func TestGitLabListAndPS(t *testing.T) {
 		{Match: "team/**", Permissions: "write", Source: "config"},
 		{Match: "x/y", Permissions: "read", Source: "config"},
 	}
-	def := gitlab.ListDefault{Path: "g/app", Permissions: "read", Remote: "origin"}
-	up := gitlab.ListDefault{Path: "up/app", Permissions: "write", Remote: `"a\x20b"`}
 	cases := []struct {
 		name, list, ps string
 		items          gitlab.ListItems
 	}{
-		{"rules and default",
-			"gitlab\n  1  team/**  write  config\n  2  x/y      read   config\n  -  g/app    read   default for remote origin\n", "2+1",
-			gitlab.ListItems{Section: true, Rules: rules, Defaults: []gitlab.ListDefault{def}}},
 		{"rules only", "gitlab\n  1  team/**  write  config\n  2  x/y      read   config\n", "2",
 			gitlab.ListItems{Section: true, Rules: rules}},
-		{"default only", "gitlab\n  -  g/app  read  default for remote origin\n", "0+1",
-			gitlab.ListItems{Section: true, Defaults: []gitlab.ListDefault{def}}},
-		{"two defaults, escaped remote",
-			"gitlab\n  -  g/app   read   default for remote origin\n  -  up/app  write  default for remote \"a\\x20b\"\n", "0+2",
-			gitlab.ListItems{Section: true, Defaults: []gitlab.ListDefault{def, up}}},
 		{"section, nothing else", "gitlab\n  none\n", "0", gitlab.ListItems{Section: true}},
 		{"no section", "gitlab\n  no gitlab section\n", "-", gitlab.ListItems{}},
 	}

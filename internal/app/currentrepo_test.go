@@ -65,11 +65,11 @@ func TestRepoCheckThenPreflightThenPinWrite(t *testing.T) {
 	}
 	want := "stillsuit: pinned the remotes of /work/app in ~/x\n" +
 		"stillsuit:   origin https://github.com/me/app.git\n" +
-		"stillsuit: default github read for me/app (remote origin)\n"
+		"stillsuit: github no access for me/app (remote origin), no github section\n"
 	if res.stderr != want {
 		t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
 	}
-	if !strings.Contains(r.log.String(), "pinned the remotes of /work/app") || !strings.Contains(r.log.String(), "default github read for me/app (remote origin)") {
+	if !strings.Contains(r.log.String(), "pinned the remotes of /work/app") || !strings.Contains(r.log.String(), "\ngithub no access for me/app (remote origin), no github section\n") {
 		t.Errorf("log: %q", r.log.String())
 	}
 }
@@ -101,7 +101,9 @@ func TestPinWriteFailureEndsTheStart(t *testing.T) {
 	}
 }
 
-func TestGitFailureWarnsAndGrantsNothing(t *testing.T) {
+// A git failure warns with one line, also with rules that use the
+// placeholders. They match nothing.
+func TestGitFailureWarns(t *testing.T) {
 	for name, gerr := range map[string]error{
 		"missing": currentrepo.ErrGitMissing,
 		"failing": &currentrepo.GitError{Args: []string{"rev-parse"}, Stderr: "fatal: detected dubious ownership", Err: errors.New("exit 128")},
@@ -109,15 +111,16 @@ func TestGitFailureWarnsAndGrantsNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := &recorder{}
 			r.repo = repoResult{gitErr: gerr}
-			res := runWithRepo(t, r, Options{GitLab: &config.GitLab{Host: "gitlab.example.test"}})
+			res := runWithRepo(t, r, Options{GitLab: &config.GitLab{Host: "gitlab.example.test"},
+				GitHubRules: rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "@remotes", Permission: rules.PermRead}}}})
 			if res.err != nil || res.code != 0 {
 				t.Fatalf("code=%d err=%v", res.code, res.err)
 			}
-			if !strings.Contains(res.stderr, "stillsuit: warning: current repo: ") || !strings.Contains(res.stderr, "no default grant") {
-				t.Errorf("stderr: %q", res.stderr)
+			if want := "stillsuit: warning: current repo: " + gerr.Error() + ", @origin and @remotes match no repo\n"; res.stderr != want {
+				t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
 			}
-			if strings.Contains(res.stderr, "default github") || len(res.proxy.Rules.Defaults) != 0 || len(r.gitlabConfig.Defaults) != 0 {
-				t.Errorf("a grant was made: %q %+v %+v", res.stderr, res.proxy.Rules.Defaults, r.gitlabConfig.Defaults)
+			if len(res.proxy.Rules.Sets["@remotes"]) != 0 || len(r.gitlabConfig.Repos) != 0 {
+				t.Errorf("sets %+v, gitlab repos %+v", res.proxy.Rules.Sets, r.gitlabConfig.Repos)
 			}
 			if !strings.Contains(r.log.String(), "warning: current repo: ") {
 				t.Errorf("log: %q", r.log.String())
@@ -126,64 +129,56 @@ func TestGitFailureWarnsAndGrantsNothing(t *testing.T) {
 	}
 }
 
-func TestDefaultGrantsReachProxyAndMint(t *testing.T) {
+// Every GitHub repo of the current repo gets one start line, in byte
+// order of the lowercase path: the level and the first rule that matches,
+// or why it gets no access. The GitLab projects go to the mint, which
+// prints their lines.
+func TestStartLines(t *testing.T) {
 	r := &recorder{}
 	r.repo = repoResult{remotes: []currentrepo.Remote{
 		remote("origin", "git@github.com:me/App.git"),
 		remote("upstream", "https://github.com/up/app", "https://u:secret@example.org/x/y"),
 		remote("lab", "https://gitlab.example.test/g/p.git"),
 		remote("other", "https://github.com/skip/me"),
+		remote("zed", "https://github.com/Zed/x"),
+		remote("a b", "https://github.com/abc/y"),
 	}}
 	o := Options{
-		CurrentRepo: config.CurrentRepo{
-			GitHub: config.ForgeLevels{Origin: config.PermWrite, OtherRemotes: config.PermRead},
-			GitLab: config.ForgeLevels{Origin: config.PermRead, OtherRemotes: config.PermWrite},
-		},
 		GitLab: &config.GitLab{Host: "gitlab.example.test"},
-		// A config rule matches skip/me: it gets a grant, but no line.
-		GitHubRules: rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "skip/*", Permission: rules.PermRead}}},
+		GitHubRules: rules.Config{HasSection: true, Rules: []rules.Rule{
+			{Match: "@origin", Permission: rules.PermWrite},
+			{Match: "skip/*", Permission: rules.PermRead},
+		}},
 	}
 	res := runWithRepo(t, r, o)
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
-	wantGH := []rules.DefaultGrant{
-		{Repo: "me/App", Permission: rules.PermWrite, Remote: "origin"},
-		{Repo: "skip/me", Permission: rules.PermRead, Remote: "other"},
-		{Repo: "up/app", Permission: rules.PermRead, Remote: "upstream"},
-	}
-	if !reflect.DeepEqual(res.proxy.Rules.Defaults, wantGH) {
-		t.Errorf("github defaults: %+v", res.proxy.Rules.Defaults)
+	want := "stillsuit: github no access for abc/y (remote \"a\\x20b\"), no github rule matches\n" +
+		"stillsuit: github write for me/App (remote origin), rule 1 (@origin)\n" +
+		"stillsuit: github read for skip/me (remote other), rule 2 (skip/*)\n" +
+		"stillsuit: github no access for up/app (remote upstream), no github rule matches\n" +
+		"stillsuit: github no access for Zed/x (remote zed), no github rule matches\n"
+	if res.stderr != want {
+		t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
 	}
 	if !reflect.DeepEqual(res.proxy.Rules.Rules, o.GitHubRules.Rules) {
 		t.Errorf("rules changed: %+v", res.proxy.Rules.Rules)
 	}
-	wantGL := []gitlab.DefaultGrant{{Path: "g/p", Level: config.PermWrite, Remote: "lab"}}
-	if !reflect.DeepEqual(r.gitlabConfig.Defaults, wantGL) {
-		t.Errorf("gitlab defaults: %+v", r.gitlabConfig.Defaults)
-	}
-	want := "stillsuit: default github write for me/App (remote origin)\n" +
-		"stillsuit: default github read for up/app (remote upstream)\n"
-	if res.stderr != want {
-		t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
+	if want := []gitlab.Repo{{Path: "g/p", Remote: "lab"}}; !reflect.DeepEqual(r.gitlabConfig.Repos, want) {
+		t.Errorf("gitlab repos: %+v", r.gitlabConfig.Repos)
 	}
 	// The ignored remote is logged, without user and password.
 	if l := r.log.String(); !strings.Contains(l, "ignored remote upstream https://example.org/x/y: ") || strings.Contains(l, "secret") {
 		t.Errorf("log: %q", l)
 	}
-}
 
-func TestLevelNoGivesNoGrantAndNoLine(t *testing.T) {
-	r := &recorder{}
+	// An empty list is no rule that matches.
+	r = &recorder{}
 	r.repo = repoResult{remotes: []currentrepo.Remote{remote("origin", "https://github.com/me/app")}}
-	res := runWithRepo(t, r, Options{CurrentRepo: config.CurrentRepo{
-		GitHub: config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo},
-	}})
-	if res.err != nil {
-		t.Fatal(res.err)
-	}
-	if res.stderr != "" || len(res.proxy.Rules.Defaults) != 0 {
-		t.Errorf("stderr %q, defaults %+v", res.stderr, res.proxy.Rules.Defaults)
+	res = runWithRepo(t, r, Options{GitHubRules: rules.Config{HasSection: true}})
+	if want := "stillsuit: github no access for me/app (remote origin), no github rule matches\n"; res.err != nil || res.stderr != want {
+		t.Errorf("empty list: %v %q", res.err, res.stderr)
 	}
 }
 
@@ -194,8 +189,8 @@ func TestGitLabRemotesNeedAGitLabSection(t *testing.T) {
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
-	if len(r.gitlabConfig.Defaults) != 0 || !strings.Contains(r.log.String(), "ignored remote origin ") {
-		t.Errorf("defaults %+v, log %q", r.gitlabConfig.Defaults, r.log.String())
+	if len(r.gitlabConfig.Repos) != 0 || !strings.Contains(r.log.String(), "ignored remote origin ") {
+		t.Errorf("repos %+v, log %q", r.gitlabConfig.Repos, r.log.String())
 	}
 }
 
@@ -220,9 +215,6 @@ func TestRemoteNamesAndURLsAreEscapedInOutputAndLog(t *testing.T) {
 	}
 	if !strings.Contains(r.log.String(), "...") {
 		t.Errorf("log: %q", r.log.String())
-	}
-	if got := res.proxy.Rules.Defaults; len(got) != 1 || got[0].Remote != currentrepo.EscapeName(name) {
-		t.Errorf("proxy defaults: %+v", got)
 	}
 }
 
@@ -297,41 +289,6 @@ func TestRealRepoCheck(t *testing.T) {
 	}
 }
 
-func TestRealRepoCheckAllLevelsNoReadsNothing(t *testing.T) {
-	gitIsolated(t)
-	dir := gitRepo(t, map[string]string{"origin": "https://github.com/me/app"})
-	cfgDir := t.TempDir()
-	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
-	o := Options{ConfigDir: cfgDir, Home: t.TempDir(), ProjectDir: dir, Stderr: &bytes.Buffer{},
-		CurrentRepo: config.CurrentRepo{GitHub: no, GitLab: no}}
-	res, err := realRepoCheck(t.Context(), o)
-	if err != nil || res.write != nil || len(res.remotes) != 0 || res.gitErr != nil {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if ents, _ := os.ReadDir(cfgDir); len(ents) != 0 {
-		t.Errorf("files in the config dir: %v", ents)
-	}
-}
-
-func TestRealRepoCheckBothGitHubNoReadsRemotesForHint(t *testing.T) {
-	gitIsolated(t)
-	dir := gitRepo(t, map[string]string{"origin": "https://git.example.test/g/p"})
-	cfgDir := t.TempDir()
-	no := config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo}
-	o := Options{ConfigDir: cfgDir, Home: t.TempDir(), ProjectDir: dir, Stderr: &bytes.Buffer{},
-		CurrentRepo: config.CurrentRepo{GitHub: no}}
-	res, err := realRepoCheck(t.Context(), o)
-	if err != nil || res.write != nil || res.gitErr != nil || len(res.remotes) != 1 {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if got := gitlabHints(res.remotes, o); len(got) != 1 || !strings.Contains(got[0], "git.example.test") {
-		t.Errorf("hints = %q", got)
-	}
-	if ents, _ := os.ReadDir(cfgDir); len(ents) != 0 {
-		t.Errorf("files in the config dir: %v", ents)
-	}
-}
-
 func TestRealRepoCheckGitErrorGivesWarningNotFailure(t *testing.T) {
 	gitIsolated(t)
 	t.Setenv("PATH", t.TempDir())
@@ -344,23 +301,28 @@ func TestRealRepoCheckGitErrorGivesWarningNotFailure(t *testing.T) {
 
 const hintFor = "stillsuit: GitLab support is off, so remote host %s gets no access. Set gitlab.host in the config to turn it on.\n"
 
+// Without a gitlab section the hint shows in every config. It comes after
+// the GitHub lines.
 func TestGitLabHintShownWithoutGitLabSection(t *testing.T) {
-	r := &recorder{}
-	r.repo = repoResult{remotes: []currentrepo.Remote{
-		remote("origin", "https://me:secret@Git.Example.test/g/p.git"),
-	}}
-	res := runWithRepo(t, r, Options{})
-	if res.err != nil {
-		t.Fatal(res.err)
-	}
-	if want := strings.Replace(hintFor, "%s", "git.example.test", 1); res.stderr != want {
-		t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
-	}
-	if !strings.Contains(r.log.String(), "GitLab support is off, so remote host git.example.test gets no access") || strings.Contains(r.log.String(), "secret") {
-		t.Errorf("log: %q", r.log.String())
-	}
-	if len(r.gitlabConfig.Defaults) != 0 {
-		t.Errorf("a grant was made: %+v", r.gitlabConfig.Defaults)
+	for name, gh := range map[string]rules.Config{
+		"no github section": {},
+		"placeholder rules": {HasSection: true, Rules: []rules.Rule{{Match: "@remotes", Permission: rules.PermRead}}},
+	} {
+		r := &recorder{}
+		r.repo = repoResult{remotes: []currentrepo.Remote{
+			remote("origin", "https://me:secret@Git.Example.test/g/p.git"),
+			remote("up", "https://github.com/up/app"),
+		}}
+		res := runWithRepo(t, r, Options{GitHubRules: gh})
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		if want := strings.Replace(hintFor, "%s", "git.example.test", 1); !strings.HasSuffix(res.stderr, "\n"+want) {
+			t.Errorf("%s: stderr:\n got %q\nwant suffix %q", name, res.stderr, want)
+		}
+		if !strings.Contains(r.log.String(), "GitLab support is off, so remote host git.example.test gets no access") || strings.Contains(r.log.String(), "secret") {
+			t.Errorf("%s: log: %q", name, r.log.String())
+		}
 	}
 }
 
@@ -383,20 +345,6 @@ func TestGitLabHintNotShownForGitHubOrLocalOnly(t *testing.T) {
 		remote("local", "/srv/repos/app.git", "../app"),
 	}}
 	res := runWithRepo(t, r, Options{})
-	if res.err != nil {
-		t.Fatal(res.err)
-	}
-	if strings.Contains(res.stderr, "GitLab support is off") {
-		t.Errorf("stderr: %q", res.stderr)
-	}
-}
-
-func TestGitLabHintNotShownWithBothLevelsNo(t *testing.T) {
-	r := &recorder{}
-	r.repo = repoResult{remotes: []currentrepo.Remote{remote("origin", "https://git.example.test/g/p")}}
-	res := runWithRepo(t, r, Options{CurrentRepo: config.CurrentRepo{
-		GitLab: config.ForgeLevels{Origin: config.LevelNo, OtherRemotes: config.LevelNo},
-	}})
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
@@ -481,7 +429,7 @@ func TestSSHRemoteWarning(t *testing.T) {
 		t.Fatal(res.code, res.err)
 	}
 	warn := "stillsuit: warning: remote \"my\\x20fork\\x1b\" uses the SSH URL %s, which git in the session cannot use. Switch the remote to HTTPS with `git remote set-url`.\n"
-	want := "stillsuit: default github read for me/app (remote origin)\n" +
+	want := "stillsuit: github no access for me/app (remote origin), no github section\n" +
 		strings.Replace(warn, "%s", "gitlab.example.test:g/p.git", 1) +
 		strings.Replace(warn, "%s", "ssh://ssh.gitlab.example.test/g/p.git", 1)
 	if res.stderr != want {
@@ -492,7 +440,7 @@ func TestSSHRemoteWarning(t *testing.T) {
 	}
 }
 
-// A failed container view skips the SSH check with one warning. The grants
+// A failed container view skips the SSH check with one warning. The sets
 // stay.
 func TestSSHRemoteCheckSkipped(t *testing.T) {
 	r := &recorder{}
@@ -504,12 +452,64 @@ func TestSSHRemoteCheckSkipped(t *testing.T) {
 	if res.err != nil || res.code != 0 {
 		t.Fatal(res.code, res.err)
 	}
-	want := "stillsuit: default github read for me/app (remote origin)\n" +
+	want := "stillsuit: github no access for me/app (remote origin), no github section\n" +
 		"stillsuit: warning: current repo: git remote get-url: fatal: detected dubious ownership, SSH remote check skipped\n"
 	if res.stderr != want {
 		t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
 	}
-	if len(res.proxy.Rules.Defaults) != 1 {
-		t.Errorf("defaults: %+v", res.proxy.Rules.Defaults)
+	if len(res.proxy.Rules.Sets["@origin"]) != 1 {
+		t.Errorf("sets: %+v", res.proxy.Rules.Sets)
+	}
+}
+
+// The placeholder sets come from the one read of the remotes. They reach
+// the proxy and the mint, and the log gets one line per placeholder and
+// forge.
+func TestPlaceholderSetsReachProxyMintAndLog(t *testing.T) {
+	r := &recorder{}
+	r.repo = repoResult{remotes: []currentrepo.Remote{
+		remote("origin", "https://github.com/me/app"),
+		remote("upstream", "https://github.com/up/app", "https://github.com/Me/App"),
+		remote("other", "https://github.com/x/y"),
+		remote("lab", "https://gitlab.example.test/g/p.git"),
+	}}
+	res := runWithRepo(t, r, Options{
+		GitLab:      &config.GitLab{Host: "gitlab.example.test"},
+		GitHubRules: rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "@origin", Permission: rules.PermWrite}}},
+	})
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	wantGH := map[string][]string{"@origin": {"me/app"}, "@remotes": {"me/app", "up/app", "x/y"}}
+	if !reflect.DeepEqual(res.proxy.Rules.Sets, wantGH) {
+		t.Errorf("github sets: %v", res.proxy.Rules.Sets)
+	}
+	if want := map[string][]string{"@origin": nil, "@remotes": {"g/p"}}; !reflect.DeepEqual(r.gitlabConfig.Sets, want) {
+		t.Errorf("gitlab sets: %v", r.gitlabConfig.Sets)
+	}
+	want := "stillsuit: github write for me/app (remote origin), rule 1 (@origin)\n" +
+		"stillsuit: github no access for up/app (remote upstream), no github rule matches\n" +
+		"stillsuit: github no access for x/y (remote other), no github rule matches\n"
+	if res.stderr != want {
+		t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
+	}
+	lines := "current repo: github @origin = me/app\n" +
+		"current repo: github @remotes = me/app, up/app, x/y\n" +
+		"current repo: gitlab @origin = none\n" +
+		"current repo: gitlab @remotes = g/p\n"
+	if !strings.Contains(r.log.String(), lines) {
+		t.Errorf("log:\n%s", r.log.String())
+	}
+
+	// No repo: every set is none. No gitlab section: no GitLab lines.
+	r = &recorder{}
+	res = runWithRepo(t, r, Options{})
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	l := r.log.String()
+	if !strings.Contains(l, "current repo: github @origin = none\ncurrent repo: github @remotes = none\n") ||
+		strings.Contains(l, "gitlab @") || strings.Contains(res.stderr, "current repo") {
+		t.Errorf("log:\n%s\nstderr %q", l, res.stderr)
 	}
 }

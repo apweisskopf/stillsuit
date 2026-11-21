@@ -2,28 +2,30 @@
 
 package image
 
-import "stillsuit/internal/config"
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
 
-// HostProxyCA reads proxy_ca_file from the default config file, the same
-// setting a real run uses. It returns the path and the certificates, or
-// empty values if the setting is not there. Integration tests in several
-// packages use it, so their image builds work behind a TLS-inspecting
-// upstream proxy.
+// HostProxyCA reads the path of the proxy CA file from
+// STILLSUIT_TEST_PROXY_CA_FILE, not from the config file, so the tests do
+// not depend on the config of the developer. It returns the path and the
+// certificates, or empty values if the var is unset or empty. The path
+// must be absolute, because go test runs each package in its own dir.
+// Integration tests in several packages use it, so their image builds
+// work behind a TLS-inspecting upstream proxy.
 func HostProxyCA() (string, []byte, error) {
-	dir, err := config.Dir()
-	if err != nil {
-		return "", nil, err
-	}
-	c, err := config.Load(config.Path(dir), false)
-	if err != nil {
-		return "", nil, err
-	}
-	if c.ProxyCAFile == "" {
+	path := os.Getenv("STILLSUIT_TEST_PROXY_CA_FILE")
+	if path == "" {
 		return "", nil, nil
 	}
-	pem, err := LoadProxyCA(c.ProxyCAFile)
+	if !filepath.IsAbs(path) {
+		return "", nil, fmt.Errorf("STILLSUIT_TEST_PROXY_CA_FILE %q must be an absolute path", path)
+	}
+	pem, err := LoadProxyCA(path)
 	if err != nil {
 		return "", nil, err
 	}
-	return c.ProxyCAFile, pem, nil
+	return path, pem, nil
 }

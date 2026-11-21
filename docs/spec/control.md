@@ -149,7 +149,7 @@ ssh     deploy@build.example.com
 dir     ~/src/shared  ro
 ```
 
-- Default grants are not in the `remove` menu. They cannot be removed, see [remove github](#remove-github).
+- A placeholder rule shows like any rule, for example `github  @origin  write`.
 - The project dir is not in the `remove` menu. Every added dir is, also one that the session will refuse to remove, see [remove dir](#remove-dir).
 - `add gitlab` in a session without a `gitlab` section fails before it asks for anything, see [add gitlab](#add-gitlab). The command learns this from the counts of the session, the same request that `ps` uses, before the first prompt. The kind menu of `add` then leaves `gitlab` out. The section check comes first. Without a section, a missing or bad value also exits 1.
 
@@ -183,8 +183,8 @@ ID          STARTED           PROJECT          AWS  GITHUB  GITLAB  SSH  DIRS
 | STARTED | the local start time, to the minute |
 | PROJECT | the project dir, with the home dir written as `~` |
 | AWS | the number of AWS profiles, `-` for none |
-| GITHUB | the number of GitHub rules, `-` when the session has no `github` section, no rule was added and no default grant is active. With default grants for the current repo the count is `N+D`: `N` rules and `D` default grants, so `0+1` is one default grant and no rule. See [GitHub](#github). |
-| GITLAB | the number of GitLab rules of the session, from the config and added, `-` when the session has no `gitlab` section. With default grants for the current repo the count is `N+D`, as for GITHUB. See [GitLab](#gitlab). |
+| GITHUB | the number of GitHub rules, `-` when the session has no `github` section and no rule was added. See [GitHub](#github). |
+| GITLAB | the number of GitLab rules of the session, from the config and added, `-` when the session has no `gitlab` section. See [GitLab](#gitlab). |
 | SSH | the number of SSH hosts, `-` for none |
 | DIRS | the number of added dirs, `-` for none. The project dir does not count. See [Directories](#directories). |
 
@@ -225,8 +225,8 @@ github
   1  myorg/app  write  added
   2  myorg/*    read   config
 gitlab
-  1  team/**  write  config
-  -  g/app    read   default for remote origin
+  1  @origin  write  config
+  2  team/**  read   config
 ssh
   deploy@build.example.com  config  keys=2 cas=0
 dir
@@ -236,7 +236,7 @@ dir
 
 - The kinds come in this order: `aws`, `github`, `gitlab`, `ssh`, `dir`.
 - Each kind shows the lines described in [list aws](#list-aws), [list github](#list-github), [list gitlab](#list-gitlab), [list ssh](#list-ssh) and [list dir](#list-dir).
-- A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, unless a default grant is active, see [list github](#list-github). For `gitlab` without a `gitlab` section, it shows `no gitlab section`.
+- A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, see [list github](#list-github). For `gitlab` without a `gitlab` section, it shows `no gitlab section`.
 - The output is for people. The layout may change.
 
 ## Control channel
@@ -369,24 +369,24 @@ Accepted risk: a remove from two profiles to one creates a default. The agent th
 
 `add github MATCH PERMISSIONS` adds one rule. `remove github MATCH...` removes rules. `list github` shows the rules in order.
 
-The default grants for the current repo are not rules, see [current-repo.md](current-repo.md). They are fixed at start and stay for the whole session. `ps` and `list github` show the active ones. A default of level `no` grants nothing and is not shown.
+The rules are the only access, the current repo included. A rule names the current repo with a placeholder, see [current-repo.md](current-repo.md#placeholders).
 
 ### add github
 
 - MATCH and PERMISSIONS follow the rules of the `github` section, see [cli.md](cli.md#the-github-section). A bad rule is an error with exit code 2.
+- MATCH can be a placeholder, `@origin` or `@remotes`. It uses the sets of the start, see [current-repo.md](current-repo.md#placeholders). The session never reads `.git/config` again. A placeholder whose set is empty is an error with exit code 1 and nothing changes. The message is `@origin matches no repo in this session`. A plain rule is not checked.
 - The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. A rule added during a session is meant to apply now. At the end it would often sit behind a wider rule and never match.
 - A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
 - The first rule added to a session without a `github` section starts the list. From then on, denials say `no github rule matches` and no longer `no github section`.
-- The first rule also opens the few repo-less reads, such as `GET /user`, that are allowed whenever any rule exists, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo). With a default grant of `read` or `write` they are already open.
-- An added rule wins over the default grant for the repos it matches, also when it grants less. So `add github` can lower a default grant.
+- The first rule also opens the few repo-less reads, such as `GET /user`, that are allowed whenever any rule exists, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
 
 ### remove github
 
 - Removes the rules whose match equals MATCH, compared without case.
+- MATCH is checked first, with the rules of `add github`. So `@Origin` is an error with exit code 2. A placeholder rule is removed by its match like any rule.
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
-- Rules from the config can be removed too. Removing the last rule leaves an empty list. That denies all GitHub access, except what a default grant allows. The command prints `No github rule is left, all GitHub access is denied`, followed by `except the default grant for the current repo` when one default grant is active, or `except the default grants for the current repo` when several are.
-- A remove can widen access. The first matching rule wins, so a repo falls through to the next rule that matches. With the rules `myorg/secret read` and `myorg/* write`, removing `myorg/secret` gives `myorg/secret` write access. Removing an added rule can also bring back a default grant that the rule lowered.
-- A remove never removes the default grant. To start without it, set its level to `no` in the config, see [current-repo.md](current-repo.md).
+- Rules from the config can be removed too. Removing the last rule leaves an empty list. That denies all GitHub access, the current repo included. The command prints `No github rule is left, all GitHub access is denied`.
+- A remove can widen access. The first matching rule wins, so a repo falls through to the next rule that matches. With the rules `myorg/secret read` and `myorg/* write`, removing `myorg/secret` gives `myorg/secret` write access. With `@origin read` in front of `@remotes write`, removing `@origin` gives the origin repo write access.
 
 What remove does not take back, an accepted risk:
 
@@ -397,16 +397,14 @@ What remove does not take back, an accepted risk:
 
 One line per rule, numbered from 1: the match, the permission set and `config` or `added`. The numbers are the ones that deny messages and the log use.
 
-After the rules, one line per active default grant for the current repo. It has no number, a `-` stands in its place. The source column reads `default for remote <name>`, as in the deny text. The repo and the remote name are escaped like in the deny text.
-
 ```
 github
   1  myorg/app  write  added
-  -  me/app     write  default for remote origin
+  2  @origin    write  config
 ```
 
-- A rule that matches the repo of a default grant does not hide the line. The line shows the level the default would have without the rule.
-- A session with a default grant and no `github` section shows the default lines, not `no github section`.
+- A placeholder rule shows like any rule. It shows no set. The session log has the sets, see [current-repo.md](current-repo.md#placeholders).
+- Without a section and no added rule it shows `no github section`, like the deny message and the start line.
 
 ### How the proxy sees it
 
@@ -471,11 +469,11 @@ One line per entry, as written, with `config` or `added` and the number of host 
 
 ## GitLab
 
-`add gitlab MATCH PERMISSIONS` adds one rule. `remove gitlab MATCH...` removes rules. `list gitlab` shows the rules and the default grants.
+`add gitlab MATCH PERMISSIONS` adds one rule. `remove gitlab MATCH...` removes rules. `list gitlab` shows the rules.
 
 GitLab enforces the rules through the scope of the session token, see [gitlab.md](gitlab.md). A token cannot change its scope. So every change mints a new token for the new rules and revokes the old one, see [gitlab.md](gitlab.md#changes-during-a-session).
 
-The default grants for the current repo are not rules. They are fixed at start and stay for the whole session, as for GitHub.
+The rules are the only access, the current repo included, as for GitHub.
 
 ### GitLab setup at start
 
@@ -488,23 +486,23 @@ A session without a `gitlab` section has no host and no host token. `add gitlab`
 ### add gitlab
 
 - MATCH and PERMISSIONS follow the rules of the `gitlab` section, see [cli.md](cli.md#the-gitlab-section). A bad rule is an error with exit code 2.
+- MATCH can be a placeholder, as for [add github](#add-github). It uses the sets of the start.
 - The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. This is the same as for GitHub, see [add github](#add-github).
 - A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
-- The session lists the projects again, matches them against the new rules and the default grants, and mints a new token, see [gitlab.md](gitlab.md#changes-during-a-session).
-- A new rule that matches no project is an error with exit code 1. Nothing changes. The message names the match.
+- The session lists the projects again, matches them against the new rules, and mints a new token, see [gitlab.md](gitlab.md#changes-during-a-session).
+- A new rule that matches no project is an error with exit code 1. Nothing changes. The message names the match. This holds for a placeholder with an empty set too.
 - The command prints the number of projects per permission set of the new token.
-- An added rule wins over the default grant for the projects it matches, also when it grants less. So `add gitlab` can lower a default grant.
 
 ### remove gitlab
 
 - Removes the rules whose match equals MATCH, compared without case.
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
+- MATCH is checked first, as for [remove github](#remove-github). A placeholder rule is removed by its match like any rule.
 - Rules from the config can be removed too.
 - The session does not list the projects again. It uses the project list of the start or of the last kept add. A remove only takes rules away, so a new list could only add projects that no rule asked for at that time.
 - The session first deletes the token file and revokes the old token. Then it mints a new token for the rules that are left, see [gitlab.md](gitlab.md#on-remove). The agent has no GitLab token for a moment.
-- When no project is left for any rule or default grant, nothing is minted. The old token is revoked and the token file is deleted. The command prints `No gitlab project is left, the session has no GitLab token`.
-- A remove can widen access. The first matching rule wins, so a project falls through to the next rule that matches. With the rules `team/secret read` and `team/** write`, removing `team/secret` gives `team/secret` write access. Removing an added rule can also bring back a default grant that the rule lowered.
-- A remove never removes the default grant. To start without it, set its level to `no` in the config, see [current-repo.md](current-repo.md).
+- When no project is left for any rule, nothing is minted. The old token is revoked and the token file is deleted. The command prints `No gitlab project is left, the session has no GitLab token`.
+- A remove can widen access. The first matching rule wins, so a project falls through to the next rule that matches. With the rules `team/secret read` and `team/** write`, removing `team/secret` gives `team/secret` write access.
 
 ### Failures of a change
 
@@ -530,22 +528,19 @@ What a change does not take back, an accepted risk:
 
 One line per rule, numbered from 1: the match, the permission set and `config` or `added`. The numbers are the ones of the rule warnings at start and in the `gitlab rules` log line, see [gitlab.md](gitlab.md#failures) and [Logging](#logging).
 
-After the rules come the default lines. A default line is a default grant whose project is in the project list. It has no number, a `-` stands in its place. The source column reads `default for remote <name>`, as in the start line, see [current-repo.md](current-repo.md#output). The project path and the remote name are escaped the same way.
-
 ```
 gitlab
   1  team/app  write  added
-  2  team/**   read   config
-  -  g/app     read   default for remote origin
+  2  @origin   read   config
+  3  team/**   read   config
 ```
 
-- A rule that matches no project still has its line.
-- A default grant for a project that is not in the project list grants nothing and has no line. The project list is the one of the start or of the last add that was kept, also when that add minted nothing. A remove does not list the projects again.
-- Without a `gitlab` section the kind shows `no gitlab section`. Default grants need the section, see [current-repo.md](current-repo.md#levels).
-- With a section, no rule and no default grant, it shows `none`.
+- A rule that matches no project still has its line. A placeholder rule shows like any rule, with no set.
+- Without a `gitlab` section the kind shows `no gitlab section`.
+- With a section and no rule, it shows `none`.
 - The lines are the same when nothing was minted.
 
-In `ps` the GITLAB column counts the rule lines as `N` and the default lines as `D`.
+In `ps` the GITLAB column counts the rules.
 
 ## Directories
 

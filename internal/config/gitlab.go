@@ -169,10 +169,13 @@ func CheckGitLabRule(match, permissions string) error {
 	return nil
 }
 
-// CheckGitLabMatch accepts "**" alone or at least two segments split by "/".
-// A segment is not empty and has letters, digits, "-", "_", "." and "*". A
-// segment with "**" must be exactly "**".
+// CheckGitLabMatch accepts a placeholder, "**" alone or at least two
+// segments split by "/". A segment is not empty and has letters, digits,
+// "-", "_", "." and "*". A segment with "**" must be exactly "**".
 func CheckGitLabMatch(m string) error {
+	if IsPlaceholder(m) {
+		return checkPlaceholder(m)
+	}
 	if m == "**" {
 		return nil
 	}

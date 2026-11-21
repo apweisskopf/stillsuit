@@ -613,7 +613,7 @@ func (c *gqlCheck) below(f *ast.Field, next, typ string) (expansion, string) {
 // decideRoots runs steps 5 and 6 for each root of a GraphQL query. The
 // first root that fails decides. A node root counts as one root per id,
 // tied to the repo the node lookup found. An allowed query carries one
-// config rule number per root tied to a repo, 0 for the default grant.
+// config rule number per root tied to a repo.
 func decideRoots(req Request, cfg Config, t target) Decision {
 	allow := Decision{Allow: true, Rule: t.rule}
 	for _, r := range t.roots {
@@ -645,7 +645,7 @@ func decideRoots(req Request, cfg Config, t target) Decision {
 				continue
 			}
 			if allow.Repo == "" {
-				allow.Repo, allow.Cfg, allow.Default = d.Repo, d.Cfg, d.Default
+				allow.Repo, allow.Cfg = d.Repo, d.Cfg
 			}
 			allow.Cfgs = append(allow.Cfgs, d.Cfg)
 		}

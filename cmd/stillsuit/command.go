@@ -171,7 +171,7 @@ var commandUsage = map[string]string{
 
 Lists the running sessions on stdout, newest first. The counts are the AWS
 profiles, the GitHub rules, the GitLab rules, the SSH hosts and the added
-dirs of each session. A GitHub or GitLab count N+D has D default grants.
+dirs of each session.
 `,
 	"prune": `Usage: stillsuit prune
 

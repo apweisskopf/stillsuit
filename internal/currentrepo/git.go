@@ -1,5 +1,5 @@
 // Package currentrepo reads the remotes of the repo in the current dir with
-// the host git and turns them into default grants. See
+// the host git and turns them into the placeholder sets. See
 // docs/spec/current-repo.md.
 package currentrepo
 
@@ -55,8 +55,8 @@ const (
 	// NotRepo is a dir that is not in a git repo.
 	NotRepo Kind = iota
 	// NotTopLevel is a dir inside a repo that is not the top level of a work
-	// tree: a subdir, a bare repo or a dir inside .git. It gets no default
-	// grant.
+	// tree: a subdir, a bare repo or a dir inside .git. Its placeholder
+	// sets are empty.
 	NotTopLevel
 	// TopLevel is the top level of a work tree, a linked worktree included.
 	TopLevel
@@ -125,16 +125,15 @@ func (e *GitError) Unwrap() error { return e.Err }
 //	git remote get-url --all -- <name>
 //	git remote get-url --push --all -- <name>
 //
-// With containerView, the two get-url calls run a second time like git in
+// Then the two get-url calls run a second time like git in
 // the container, for Remote.ContainerURLs, see containerEnv. gl is the
 // gitlab section, nil without one. A failure there never fails Read. It
 // sets Repo.ContainerErr and leaves every ContainerURLs empty.
-func Read(ctx context.Context, dir string, gl *config.GitLab, containerView bool) (Repo, error) {
+func Read(ctx context.Context, dir string, gl *config.GitLab) (Repo, error) {
 	g, err := newGit(dir, os.Environ())
 	if err != nil {
 		return Repo{}, err
 	}
-	g.containerView = containerView
 	g.rewrites = session.GitHubRewrites()
 	if gl != nil {
 		g.rewrites = append(g.rewrites, session.GitLabRewrites(session.GitLabBase(gl.Host, gl.Root), gl.Host)...)
@@ -149,8 +148,6 @@ type git struct {
 	// rewrites are the insteadOf entries of the container, for the
 	// container view of the URLs.
 	rewrites []session.GitConfigEntry
-	// containerView turns on the container view of the URLs.
-	containerView bool
 }
 
 func newGit(dir string, env []string) (*git, error) {
@@ -208,15 +205,13 @@ func (g *git) read(ctx context.Context) (Repo, error) {
 		}
 		repo.Remotes = append(repo.Remotes, Remote{Name: name, URLs: urlLines(fetch, push)})
 	}
-	if g.containerView {
-		repo.ContainerErr = g.containerURLs(ctx, repo.Remotes)
-	}
+	repo.ContainerErr = g.containerURLs(ctx, repo.Remotes)
 	return repo, nil
 }
 
 // containerURLs fills ContainerURLs of each remote. On the first error it
 // stops, empties every ContainerURLs and returns the error. Only the SSH
-// warning uses them, so the error never touches the grants or the pins.
+// warning uses them, so the error never touches the sets or the pins.
 func (g *git) containerURLs(ctx context.Context, remotes []Remote) error {
 	env := g.containerEnv()
 	for i, r := range remotes {

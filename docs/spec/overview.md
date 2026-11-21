@@ -7,7 +7,7 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 ## Goals
 
 - GitHub: access per repo, set in the config. `read` or `write` for each matching repo, nothing for the rest.
-- Current repo: the repo in the current dir gets access on GitHub and GitLab without a rule. The level is a global setting per forge, `read` by default. So an empty config gives read access to the current repo, see [current-repo.md](current-repo.md).
+- Current repo: rules name the repos behind the remotes of the current dir with the placeholders `@origin` and `@remotes`. The first matching rule decides, as for any repo. There is no implicit access. No rules means no access, the current repo included, see [current-repo.md](current-repo.md).
 - GitLab: git over HTTPS and `glab` for one self-hosted host, `read` or `write` per project. `write` adds push and merge request creation, edits and comments. GitLab enforces it through a fine-grained token minted per session, see [gitlab.md](gitlab.md).
 - AWS: role credentials for chosen profiles
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
@@ -58,7 +58,7 @@ Rule: nothing long-lived goes into the container, except the Claude token. Short
 
 | Requirement | GitHub | GitLab | AWS | SSH | Claude |
 | --- | --- | --- | --- | --- | --- |
-| Narrow | yes, git, REST and GraphQL reach only the repos in the session rules and the current repo. User profiles stay readable. | yes, git only, the projects of the session rules and the current repo, as of the last mint | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
+| Narrow | yes, git, REST and GraphQL reach only the repos in the session rules. User profiles stay readable. | yes, git only, the projects of the session rules, as of the last mint | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
 | Short-lived | yes, no credential in the container | revoked at exit, at most 48 hours after a crash or a failed revoke | until the credentials expire (1 to 12 hours) | yes, no key in the container. Changes made on the remote host can last. | no, the token lives 1 year |
 | Not extractable | yes | no, readable and copyable | no, readable and copyable | yes | no, readable and copyable |
 | Universal | yes | needs GitLab 19.2 or later | yes | yes, needs only the host agent and `known_hosts` | yes |
@@ -84,7 +84,7 @@ These are project decisions. Do not raise them again without new facts.
 | GraphQL `repository(owner, name) { issue(number) }` follows transfers. An issue moved out of a repo that a rule matches can be read through the old repo and number, even when no rule matches its new repo. | Like renames. The proxy sees only the names in the request and does not filter responses. The old repo must still match a rule. |
 | A `gh` or `glab` version pinned in a mise config is ignored. The wrappers always run the binary of the image. | A mise `gh` or `glab` would run without the dummy token and the GitHub proxy, or without the GitLab token. See [image.md](image.md#wrappers-and-mise). Later: run the version that mise resolves, see the [roadmap](../roadmap.md). |
 | Any process in the container can use the GitHub proxy. | The rules are the limit, not the choice of `git` and `gh`. The proxy password only keeps out host processes and other containers. |
-| Proxy URLs with a user name and password are passed into the container as they are. | Proxy credentials in the URL are a user choice. The README tells users to keep them out of the URL. |
+| Proxy URLs with a user name and password are passed into the container as they are. | Proxy credentials in the URL are a user choice. |
 | The Claude token is an env var, so every child process of the agent inherits it. | It cannot be stripped. Revoke and replace instead, see [credentials.md](credentials.md). |
 | AWS credentials outlive the session until they expire and cannot be revoked early. | They expire with the permission set session duration. The developer picks a narrow profile. |
 | The `env` block of the host Claude `settings.json` also applies in the container. It can override variables that stillsuit sets and break it. | stillsuit does not warn. The agent can change its own env anyway, so pinning gains nothing. |
@@ -103,8 +103,8 @@ These are project decisions. Do not raise them again without new facts.
 | A remove from two AWS profiles to one makes the last one the default. The agent then reaches that account without `--profile`. | One profile is always the default, see [credentials.md](credentials.md#aws). The developer chose the profile for the session. |
 | A project dir or added dir under `~/.local`, `~/.cache` or `~/.config` leaves that parent dir root-owned in the container. `mise install` then cannot write its dirs and the start fails with exit 123. Tools that write config under `~/.config` fail. | podman creates implicit mount parents as root and only the project dir and added dirs trigger it. Common layouts like `~/projects/x` are not affected. Later: own volumes for these parents, see [../roadmap.md](../roadmap.md). See [container.md](container.md#home-dir). |
 | Races between two first runs. | The CA file is created with `O_EXCL`, so one start wins. The pins file is written under a lock, see [current-repo.md](current-repo.md#concurrent-starts). |
-| The current repo gets a default grant from whatever remotes exist at the first start with no pin entry for its dir. That also covers dirs where earlier sessions ran without a pin. An agent that edited `.git/config` before that start gets the default for the repo it chose. Later remote changes fail the start. | There is nothing to compare against at the first start. It prints every pinned remote with its URLs. See [current-repo.md](current-repo.md#accepted-risks). |
-| A default grant cannot be removed in a running session. An added rule can only lower it. | Set the level to `no` in the config and start again. See [current-repo.md](current-repo.md#order-versus-rules). |
+| The placeholder sets come from whatever remotes exist at the first start with no pin entry for its dir. That also covers dirs where earlier sessions ran without a pin. An agent that edited `.git/config` before that start gets what the placeholder rules give the repo it chose. Later remote changes fail the start. | There is nothing to compare against at the first start. It prints every pinned remote with its URLs. See [current-repo.md](current-repo.md#accepted-risks). |
+| `@remotes write` gives write to every repo behind a remote, also upstream. | It is written by the developer. See [current-repo.md](current-repo.md#accepted-risks). |
 | Root on an SSH forwarding hop can use the forwarded agent while the connection is open. | It only gets signatures for allowed `user@host` pairs. Every hop in the chain is checked, see [ssh.md](ssh.md#agent-forwarding-and-jump-hosts). |
 | An allowed SSH login can make changes that outlive the session, for example a new key in the remote `authorized_keys`. | The remote account is the limit, like the server is for GitHub `write`. Allow only accounts where that is acceptable. |
 | An `ssh_hosts` entry for GitHub, by name, by IP or by any name with GitHub's host key, lets ssh reach GitHub with the developer's own key. That skips the `github` rules of the GitHub proxy. | Adding it is the developer's explicit choice. stillsuit does not refuse it. |
@@ -138,7 +138,7 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Adding or forcing a `repo:` qualifier in search text | OR, parentheses and several `repo:` qualifiers widen the search again. The proxy checks the text as sent instead. |
 | Generating the GraphQL field allowlist from GitHub's schema | The schema holds many fields that reach other repos. A hand-written table of what `gh` reads denies new fields until someone checks them. |
 | Token minting tools and secret engines | None fits: no per-token scoping, CI-only, an OIDC identity needed, or a server needed. |
-| Pins in the config file, defaults limited to `no` and `read`, a `--repin` flag | See [current-repo.md](current-repo.md#rejected-ideas). |
+| Pins in the config file, implicit access to the current repo next to the rules, a `--repin` flag | See [current-repo.md](current-repo.md#rejected-ideas). |
 | GitLab classic tokens, project and group tokens, impersonation tokens, a proxy that injects the GitLab token, a request-parsing GitLab proxy, GitLab issue support, `read_user` at the instance boundary | See [gitlab.md](gitlab.md#rejected-ideas). |
 | GitHub MCP server on the host | No repo scoping, no `git fetch`, and the agent would use MCP tools instead of `gh` and `git`. |
 | Route all container traffic through the GitHub proxy | If the proxy breaks, everything breaks. Behind an upstream proxy it adds a second proxy to every request. |

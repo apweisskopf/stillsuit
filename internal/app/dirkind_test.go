@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -125,18 +124,13 @@ func TestControlRegistersGitLabAndDir(t *testing.T) {
 	}
 }
 
-// The gitlab kind lists the rules of the config and the defaults that
-// gitlab.Start handed back, also when no token was minted.
+// The gitlab kind lists the rules of the config, also when no token was
+// minted.
 func TestControlGitLabKindFromStart(t *testing.T) {
 	for _, noMint := range []bool{false, true} {
 		r := &recorder{gitlabNoMint: noMint}
 		r.home = t.TempDir()
 		st := r.steps(t, newCA(t))
-		inner := st.gitlabStart
-		st.gitlabStart = func(ctx context.Context, c gitlab.Config) (gitlabToken, error) {
-			c.OnDefaults([]gitlab.ListDefault{{Path: "g/app", Permissions: "read", Remote: "origin"}})
-			return inner(ctx, c)
-		}
 		code, err := run(t.Context(), t.Context(), st, gitlabOptions(r, t, io.Discard))
 		if err != nil || code != 0 {
 			t.Fatalf("noMint=%v: code=%d err=%v", noMint, code, err)
@@ -151,18 +145,14 @@ func TestControlGitLabKindFromStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := gitlab.ListItems{
-			Section:  true,
-			Rules:    []gitlab.ListRule{{Match: "group/*", Permissions: config.PermWrite, Source: "config"}},
-			Defaults: []gitlab.ListDefault{{Path: "g/app", Permissions: "read", Remote: "origin"}},
+			Section: true,
+			Rules:   []gitlab.ListRule{{Match: "group/*", Permissions: config.PermWrite, Source: "config"}},
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("noMint=%v: got %+v, want %+v", noMint, got, want)
 		}
 		if n, ok := gk.Count(); n != 1 || !ok {
 			t.Errorf("count %d %v", n, ok)
-		}
-		if d, ok := gk.(control.Defaulter); !ok || d.DefaultCount() != 1 {
-			t.Errorf("default count %v", gk)
 		}
 	}
 }

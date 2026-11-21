@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"stillsuit/internal/config"
 )
 
 func shortLockWait(t *testing.T) {
@@ -49,7 +51,7 @@ func TestPinsLockTimeout(t *testing.T) {
 	shortLockWait(t)
 	p, _ := testPins(t)
 	fakeRead(t, topLevel(), nil)
-	s := check(t, p, defaultCfg())
+	s := check(t, p, config.Config{})
 	holdLock(t, p)
 	start := time.Now()
 	_, err := s.Write()
@@ -69,7 +71,7 @@ func TestPinsLockWaits(t *testing.T) {
 	pinsLockWait = 5 * time.Second
 	p, _ := testPins(t)
 	fakeRead(t, topLevel(), nil)
-	s := check(t, p, defaultCfg())
+	s := check(t, p, config.Config{})
 	f := holdLock(t, p)
 	go func() {
 		time.Sleep(100 * time.Millisecond)
@@ -92,7 +94,7 @@ func TestPinsNoLocks(t *testing.T) {
 		fakeFlock(t, e)
 		p, _ := testPins(t)
 		fakeRead(t, topLevel(), nil)
-		if lines, err := check(t, p, defaultCfg()).Write(); err != nil || lines == nil {
+		if lines, err := check(t, p, config.Config{}).Write(); err != nil || lines == nil {
 			t.Errorf("%v: Write = %v, %v", e, lines, err)
 		}
 	}
@@ -102,7 +104,7 @@ func TestPinsLockError(t *testing.T) {
 	fakeFlock(t, syscall.EIO)
 	p, _ := testPins(t)
 	fakeRead(t, topLevel(), nil)
-	_, err := check(t, p, defaultCfg()).Write()
+	_, err := check(t, p, config.Config{}).Write()
 	if err == nil || err.Error() != "pins: lock ~/.config/stillsuit/pins.lock: "+syscall.EIO.Error() {
 		t.Errorf("Write = %v", err)
 	}
@@ -118,7 +120,7 @@ func TestPinsLockOpenError(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeRead(t, topLevel(), nil)
-	s, err := p.Check(context.Background(), testDir, defaultCfg())
+	s, err := p.Check(context.Background(), testDir, config.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

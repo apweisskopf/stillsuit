@@ -176,25 +176,23 @@ func (ch *change) undo(r record) {
 }
 
 // match sorts the projects into the permission sets by the rules and the
-// default grants of the start. Each rule that matches no project gets a
-// warning, except the rule with the number skip. It returns which rules,
-// numbered from 1, matched.
+// placeholder sets of the start. Each rule that
+// matches no project gets a warning, except the rule with the number skip
+// and a placeholder with an empty set. It returns which rules, numbered
+// from 1, matched.
 func (ch *change) match(rs []ListRule, projects []project, skip int) (map[string][]project, []bool, error) {
 	hit := make([]bool, len(rs)+1)
 	for i := range hit {
 		hit[i] = true
 	}
 	list := ruleList(rs)
-	sets, err := matchProjects(list, projects, func(n int, match string) {
+	sets, err := matchProjects(list, ch.l.cfg.Sets, projects, func(n int, match string, quiet bool) {
 		hit[n] = false
-		if n != skip {
+		if n != skip && !quiet {
 			ch.warn(fmt.Sprintf("gitlab: rule %d (%s) matches no project", n, clean(match)))
 		}
 	})
 	if err != nil {
-		return nil, nil, err
-	}
-	if _, err := applyDefaults(ch.l.cfg.Defaults, list, projects, sets, ch.warn, func(line string) { ch.logf("%s", line) }); err != nil {
 		return nil, nil, err
 	}
 	return sets, hit, nil
@@ -506,7 +504,7 @@ func (l *Live) Remove(ctx context.Context, raw json.RawMessage) (json.RawMessage
 		return nil, ch.failed(words, reasonGitLabAPI, err.Error())
 	}
 	if len(sets[rules.Read]) == 0 && len(sets[rules.Write]) == 0 {
-		ch.logf("gitlab: no project matches any rule or default grant, no token minted")
+		ch.logf("gitlab: no project matches any rule, no token minted")
 		ch.flush("")
 		res.NoProject = true
 		res.Warnings = ch.warnings
@@ -537,11 +535,11 @@ func (l *Live) Remove(ctx context.Context, raw json.RawMessage) (json.RawMessage
 	return json.Marshal(res)
 }
 
-// List returns the rules and the default lines.
+// List returns the rules.
 func (l *Live) List() (json.RawMessage, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	out := ListItems{Section: true, Rules: slices.Clone(l.rules), Defaults: listDefaults(l.cfg.Defaults, l.projects)}
+	out := ListItems{Section: true, Rules: slices.Clone(l.rules)}
 	if out.Rules == nil {
 		out.Rules = []ListRule{}
 	}
@@ -553,13 +551,6 @@ func (l *Live) Count() (int, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.rules), true
-}
-
-// DefaultCount is the number of default lines for ps.
-func (l *Live) DefaultCount() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(listDefaults(l.cfg.Defaults, l.projects))
 }
 
 // decodeArgs decodes a payload strictly: one JSON object, no unknown

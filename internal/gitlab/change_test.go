@@ -37,6 +37,12 @@ type liveTest struct {
 // and other/x (6) and the rules, and writes the token file like the app.
 func startLive(t *testing.T, rs ...ruleArg) *liveTest {
 	t.Helper()
+	return startLiveSets(t, nil, rs...)
+}
+
+// startLiveSets is startLive with placeholder sets.
+func startLiveSets(t *testing.T, sets map[string][]string, rs ...ruleArg) *liveTest {
+	t.Helper()
 	f := newFakeGitLab(t)
 	f.addNamed(project{4, "team/app"}, project{5, "team/lib"}, project{6, "other/x"})
 	log := &syncBuffer{}
@@ -45,6 +51,7 @@ func startLive(t *testing.T, rs ...ruleArg) *liveTest {
 		crs = append(crs, rule(r[0], r[1]))
 	}
 	cfg := f.testConfig(t, log, crs...)
+	cfg.Sets = sets
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "gitlab"), 0o700); err != nil {
 		t.Fatal(err)
@@ -1021,47 +1028,6 @@ func TestChange401GlabFails(t *testing.T) {
 	lt.failCode(err, "control: fail remove gitlab team/app reason=revoke")
 	if glabRuns(t, dir) != 2 {
 		t.Errorf("glab ran %d times", glabRuns(t, dir))
-	}
-}
-
-// The default grants of the start apply to every change. A rule wins over
-// a default grant, and a remove brings it back.
-func TestChangeDefaults(t *testing.T) {
-	f := newFakeGitLab(t)
-	f.addNamed(project{4, "team/app"}, project{5, "team/lib"})
-	log := &syncBuffer{}
-	cfg := f.testConfig(t, log)
-	cfg.Defaults = []DefaultGrant{{Path: "team/app", Level: "write", Remote: "origin"}, {Path: "gone/x", Level: "read", Remote: "up"}}
-	dir := t.TempDir()
-	os.Mkdir(filepath.Join(dir, "gitlab"), 0o700)
-	cfg.TokenFile = TokenFile(dir)
-	l, err := Open(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lt := &liveTest{t: t, f: f, cfg: cfg, l: l, log: log}
-	res, err := lt.add("team/*", "read", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Read != 2 || res.Write != 0 {
-		t.Errorf("result %+v", res)
-	}
-	if len(res.Warnings) != 1 || res.Warnings[0] != "gitlab: default not in project list for gone/x (remote up)" {
-		t.Errorf("warnings %q", res.Warnings)
-	}
-	rr, err := lt.remove("team/*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rr.Write != 1 || rr.Read != 0 || rr.NoProject {
-		t.Errorf("result %+v", rr)
-	}
-	if got := listOf(t, l).Defaults; len(got) != 1 || got[0].Path != "team/app" {
-		t.Errorf("defaults %+v", got)
-	}
-	if l.DefaultCount() != 1 {
-		t.Error("default count")
 	}
 }
 

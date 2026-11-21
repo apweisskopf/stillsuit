@@ -850,6 +850,8 @@ func TestRulesAndTokenReachProxy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// No repo, so every placeholder is unresolved.
+			rc.Sets = map[string][]string{"@origin": nil, "@remotes": nil}
 			if !reflect.DeepEqual(got.Rules, rc) {
 				t.Errorf("rules = %+v, want %+v", got.Rules, rc)
 			}
@@ -1054,7 +1056,7 @@ func TestRunGitLabLiveWithoutMint(t *testing.T) {
 	r := &recorder{}
 	r.home = t.TempDir()
 	st := r.steps(t, newCA(t))
-	live := liveGitLab{fakeGitLabToken{r}, gitlab.NewKind(nil, nil, nil)}
+	live := liveGitLab{fakeGitLabToken{r}, gitlab.NewKind(nil, nil)}
 	st.gitlabStart = func(_ context.Context, c gitlab.Config) (gitlabToken, error) {
 		r.gitlabConfig = c
 		r.events = append(r.events, "gitlab")
