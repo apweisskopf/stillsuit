@@ -31,7 +31,7 @@ func TestProjectDirName(t *testing.T) {
 }
 
 func TestClaudeJSON(t *testing.T) {
-	b, err := claudeJSON("/home/dev/proj")
+	b, err := claudeJSON("/home/dev/proj", MCP{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +48,44 @@ func TestClaudeJSON(t *testing.T) {
 	}
 	if !jsonEqual(got, want) {
 		t.Errorf("got %s", b)
+	}
+}
+
+func TestClaudeJSONMCPServers(t *testing.T) {
+	mcp := MCP{Key: "k3y", KeyHeader: "X-Key", Servers: []MCPServer{
+		{Name: "atlassian", URL: "http://host.containers.internal:41234/mcp/atlassian"},
+		{Name: "other", URL: "http://host.containers.internal:41234/mcp/other"},
+	}}
+	home := t.TempDir()
+	s, err := session.New(t.TempDir(), home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := Prepare(context.Background(), s, nil, mcp); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(s.Dir, "claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	entry := func(name string) map[string]any {
+		return map[string]any{
+			"type":    "http",
+			"url":     "http://host.containers.internal:41234/mcp/" + name,
+			"headers": map[string]any{"X-Key": "k3y"},
+		}
+	}
+	want := map[string]any{"atlassian": entry("atlassian"), "other": entry("other")}
+	if !jsonEqual(got["mcpServers"], want) {
+		t.Errorf("mcpServers = %v", got["mcpServers"])
+	}
+	if _, ok := got["projects"]; !ok {
+		t.Error("projects key lost")
 	}
 }
 
@@ -519,7 +557,7 @@ func TestPrepare(t *testing.T) {
 	}
 	defer s.Close()
 
-	c, err := Prepare(context.Background(), s, nil)
+	c, err := Prepare(context.Background(), s, nil, MCP{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +687,7 @@ func TestPrepareHooksStayOn(t *testing.T) {
 	}
 	errOut := captureStderr(t)
 	s := newTestSession(t, home)
-	if _, err := Prepare(context.Background(), s, nil); err != nil {
+	if _, err := Prepare(context.Background(), s, nil, MCP{}); err != nil {
 		t.Fatal(err)
 	}
 	if errOut.Len() != 0 {
@@ -669,7 +707,7 @@ func TestPrepareRemovedNotice(t *testing.T) {
 	}
 	errOut := captureStderr(t)
 	s := newTestSession(t, home)
-	if _, err := Prepare(context.Background(), s, nil); err != nil {
+	if _, err := Prepare(context.Background(), s, nil, MCP{}); err != nil {
 		t.Fatal(err)
 	}
 	got := errOut.String()
@@ -694,7 +732,7 @@ func TestPrepareUnparseableSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newTestSession(t, home)
-	_, err := Prepare(context.Background(), s, nil)
+	_, err := Prepare(context.Background(), s, nil, MCP{})
 	if err == nil {
 		t.Fatal("no error for invalid settings.json")
 	}
@@ -706,7 +744,7 @@ func TestPrepareUnparseableSettings(t *testing.T) {
 func TestPrepareMissingClaudeDir(t *testing.T) {
 	home := t.TempDir()
 	s := newTestSession(t, home)
-	c, err := Prepare(context.Background(), s, nil)
+	c, err := Prepare(context.Background(), s, nil, MCP{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +762,7 @@ func TestPrepareMissingClaudeDir(t *testing.T) {
 func TestPrepareTwoSessions(t *testing.T) {
 	home := t.TempDir()
 	s1 := newTestSession(t, home)
-	c1, err := Prepare(context.Background(), s1, nil)
+	c1, err := Prepare(context.Background(), s1, nil, MCP{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -733,7 +771,7 @@ func TestPrepareTwoSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s2.Close()
-	c2, err := Prepare(context.Background(), s2, nil)
+	c2, err := Prepare(context.Background(), s2, nil, MCP{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -775,7 +813,7 @@ func TestPrepareSymlinkedProjectDir(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(projects, name)); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Prepare(context.Background(), s, nil)
+	c, err := Prepare(context.Background(), s, nil, MCP{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +847,7 @@ func TestPrepareOddProjectPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	c, err := Prepare(context.Background(), s, nil)
+	c, err := Prepare(context.Background(), s, nil, MCP{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -875,7 +913,7 @@ func TestPrepareCreatesMountTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	c, err := Prepare(context.Background(), s, nil)
+	c, err := Prepare(context.Background(), s, nil, MCP{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -980,7 +1018,7 @@ func TestPrepareModel(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			c, err := Prepare(context.Background(), s, tt.args)
+			c, err := Prepare(context.Background(), s, tt.args, MCP{})
 			if err != nil {
 				t.Fatal(err)
 			}

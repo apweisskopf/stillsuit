@@ -10,7 +10,7 @@ import (
 
 // commandWords are the reserved words. They count only as the first
 // argument, see docs/spec/control.md.
-var commandWords = []string{"add", "list", "remove", "exec", "ps", "prune", "init"}
+var commandWords = []string{"add", "list", "remove", "exec", "ps", "prune", "login", "init"}
 
 func isCommandWord(s string) bool {
 	for _, w := range commandWords {
@@ -29,7 +29,8 @@ var listKinds = kindWords
 
 // Command is a parsed command line, from the command word on.
 type Command struct {
-	// Name is the command word: add, list, remove, exec, ps or prune.
+	// Name is the command word: add, list, remove, exec, ps, prune or
+	// login.
 	Name string
 	// Session is the -s value as given.
 	Session string
@@ -43,6 +44,8 @@ type Command struct {
 	Help bool
 	// Exec are the words after a bare "--" of exec.
 	Exec []string
+	// Config is --config of login as given. Empty means the default path.
+	Config string
 }
 
 // cmdError is an error that picks the exit code. An empty msg prints
@@ -75,6 +78,16 @@ func parseCommand(argv []string) (Command, error) {
 	}
 	bad := func(format string, args ...any) error {
 		return &cmdError{code: 2, msg: fmt.Sprintf(format, args...), usage: commandUsage[c.Name]}
+	}
+	setConfig := func(v string) error {
+		if v == "" {
+			return bad("--config needs a file path")
+		}
+		if c.Config != "" {
+			return bad("--config given twice")
+		}
+		c.Config = v
+		return nil
 	}
 	setSession := func(v string) error {
 		if v == "" || strings.HasPrefix(v, "-") {
@@ -121,6 +134,18 @@ loop:
 			if err := setSession(strings.TrimPrefix(arg, "-s=")); err != nil {
 				return c, err
 			}
+		case c.Name == "login" && arg == "--config":
+			if i+1 >= len(args) {
+				return c, bad("--config needs a value")
+			}
+			i++
+			if err := setConfig(args[i]); err != nil {
+				return c, err
+			}
+		case c.Name == "login" && strings.HasPrefix(arg, "--config="):
+			if err := setConfig(strings.TrimPrefix(arg, "--config=")); err != nil {
+				return c, err
+			}
 		case arg == "--last":
 			c.Last = true
 		case strings.HasPrefix(arg, "-") && arg != "-":
@@ -143,6 +168,13 @@ loop:
 		if len(pos) > 1 {
 			return c, bad("list takes only a kind")
 		}
+	case "login":
+		if len(pos) > 0 && pos[0] != loginKind {
+			return c, bad("unknown kind %q for login, use %s", pos[0], loginKind)
+		}
+		if len(pos) > 2 {
+			return c, bad("login takes one server name")
+		}
 	}
 	if len(pos) > 0 {
 		c.Kind = pos[0]
@@ -150,7 +182,7 @@ loop:
 			c.Values = pos[1:]
 		}
 	}
-	if c.Kind != "" {
+	if c.Kind != "" && c.Name != "login" {
 		if !slices.Contains(kindWords, c.Kind) {
 			return c, bad("unknown kind %q, use %s", c.Kind, strings.Join(kindWords, ", "))
 		}
@@ -163,7 +195,7 @@ loop:
 
 // noSession reports whether the command acts on no session, so it takes
 // no -s.
-func noSession(name string) bool { return name == "ps" || name == "prune" }
+func noSession(name string) bool { return name == "ps" || name == "prune" || name == "login" }
 
 // commandUsage is the text of -h per command, and of a bad command line.
 var commandUsage = map[string]string{
@@ -178,6 +210,16 @@ dirs of each session.
 Removes the mise volumes that are no longer needed: each volume whose
 project dir is gone or whose image is gone, if no container uses it. A
 volume in use is kept. Prints one line per removed volume on stderr.
+`,
+	"login": `Usage: stillsuit login [--config PATH] [mcp [NAME]]
+
+Logs in to the remote MCP server NAME of the config file and writes its
+token file. Opens the login page in the browser. If the browser runs on
+another machine, paste the URL of the page it ended on. Without NAME, a
+terminal gets a menu of the configured servers.
+
+  --config PATH  Read the config from this file instead of
+                 ~/.config/stillsuit/config.json.
 `,
 	"list": `Usage: stillsuit list [-s ID] [KIND]
 

@@ -73,6 +73,7 @@ func run(argv []string) int {
 		ProxyCAFile:  cfg.ProxyCAFile,
 		GitHubRules:  ghproxy.RulesFromConfig(cfg),
 		GitLab:       cfg.GitLab,
+		MCPServers:   cfg.MCPServers,
 		RebuildImage: args.RebuildImage,
 		RebuildMise:  args.RebuildMise,
 		RebuildAll:   args.RebuildAll,
@@ -99,7 +100,8 @@ func startsCommand(argv []string) bool {
 	return len(argv) > 0 && isCommandWord(argv[0])
 }
 
-// runCommandMain runs a command on a running session. It reads no config.
+// runCommandMain runs a command, mostly on a running session. Only login
+// reads the config.
 func runCommandMain(argv []string) int {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -123,8 +125,13 @@ func runCommandMain(argv []string) int {
 			return picker.Run(ctx, os.Stdin, os.Stderr, cfg)
 		},
 	}
-	// Ctrl-C ends a wait or a prompt with exit code 130.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Ctrl-C ends a wait or a prompt with exit code 130. login also ends
+	// with 130 on SIGTERM and SIGHUP.
+	sigs := []os.Signal{os.Interrupt}
+	if argv[0] == "login" {
+		sigs = append(sigs, syscall.SIGTERM, syscall.SIGHUP)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), sigs...)
 	defer stop()
 	return runCommand(ctx, e, argv)
 }

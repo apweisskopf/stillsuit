@@ -688,7 +688,7 @@ func TestRunPassesAddedDirs(t *testing.T) {
 		}
 	}
 	st := r.steps(t, newCA(t))
-	st.claudeDir = func(context.Context, *session.Session, []string) (session.Contribution, error) {
+	st.claudeDir = func(context.Context, *session.Session, []string, claudedir.MCP) (session.Contribution, error) {
 		return session.Contribution{ClaudeArgs: []string{"--model", "m"}}, nil
 	}
 	_, err = run(t.Context(), t.Context(), st, Options{

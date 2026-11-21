@@ -246,6 +246,7 @@ Deleting the whole file is not the same. It trusts the current remotes of every 
 - Two first starts in the same dir: the second one finds the entry of the first under the lock. It does not write and compares with that entry instead, in step 5 of [session.md](session.md#start). A mismatch fails the start with exit code 1 and the message of [Later starts](#later-starts). At that point the lock file may already exist. It is the only side effect.
 - The lock call fails with `ENOLCK`, `EOPNOTSUPP`, `ENOTSUP` or `ENOSYS` when the file system has no working locks, for example on some NFS homes. The write then runs without the lock. Two first starts in different dirs at the same time can then lose one entry. That dir is pinned again at its next start.
 - Any other error of the lock call fails the start with exit code 1.
+- The lock file has mode 0600. A looser mode is set to 0600. A lock file that is a symlink fails the start with exit code 1.
 
 ## Output
 

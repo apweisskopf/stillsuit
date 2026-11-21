@@ -35,6 +35,9 @@ type Config struct {
 	// GitLab is the gitlab section. It is nil when the file has none. It is
 	// only parsed and checked here. The matching lives in internal/gitlab/rules.
 	GitLab *GitLab `json:"-"`
+	// MCPServers is the mcp_servers list. It is checked and has no two
+	// entries with the same name. Empty means no MCP server.
+	MCPServers []MCPServer `json:"-"`
 }
 
 // GitHubRule is one entry of the github section.
@@ -59,6 +62,7 @@ type file struct {
 	ProxyCAFile string          `json:"proxy_ca_file"`
 	GitHub      json.RawMessage `json:"github"`
 	GitLab      json.RawMessage `json:"gitlab"`
+	MCPServers  json.RawMessage `json:"mcp_servers"`
 }
 
 // rawRule uses pointers so a missing key can be told apart from an empty one.
@@ -84,9 +88,9 @@ func Path(dir string) string {
 // Load reads the config file. With required false, a missing file returns
 // the defaults. With required true, a missing or unreadable file is an
 // error. Unknown fields, empty or duplicate profiles, a bad or duplicate
-// ssh_hosts entry, a relative proxy_ca_file, a bad github rule and a bad
-// gitlab section are errors. Errors name the file. A leading ~ in
-// proxy_ca_file is expanded.
+// ssh_hosts entry, a relative proxy_ca_file, a bad github rule, a bad
+// gitlab section and a bad mcp_servers entry or a name in it twice are
+// errors. Errors name the file. A leading ~ in proxy_ca_file is expanded.
 func Load(path string, required bool) (Config, error) {
 	var c Config
 	b, err := os.ReadFile(path)
@@ -131,6 +135,13 @@ func Load(path string, required bool) (Config, error) {
 			return Config{}, fmt.Errorf("config %s: %w", path, err)
 		}
 		c.GitLab = gl
+	}
+	if f.MCPServers != nil {
+		servers, err := parseMCPServers(f.MCPServers)
+		if err != nil {
+			return Config{}, fmt.Errorf("config %s: %w", path, err)
+		}
+		c.MCPServers = servers
 	}
 	if err := c.normalize(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)

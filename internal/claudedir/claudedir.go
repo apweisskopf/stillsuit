@@ -38,11 +38,31 @@ var IsNFS = nfs.Is
 // readOnlyEntries are the parts of ~/.claude shared read-only.
 var readOnlyEntries = []string{"plugins", "skills", "agents", "commands", "CLAUDE.md"}
 
+// MCP is the MCP proxy of the session as claude in the container sees it.
+// The zero value means no offered server.
+type MCP struct {
+	// Key is the session key. It goes into each entry as the header
+	// KeyHeader.
+	Key       string
+	KeyHeader string
+	// Servers are the offered servers.
+	Servers []MCPServer
+}
+
+// MCPServer is one offered server.
+type MCPServer struct {
+	Name string
+	// URL is the address of the server on the MCP proxy, as the container
+	// reaches it.
+	URL string
+}
+
 // Prepare writes ~/.claude.json and the managed settings into the session
 // dir and returns the mounts for the parts of ~/.claude to share. claudeArgs
 // are the developer's claude args. If they set no model, the model from the
-// host settings.json is passed with --model.
-func Prepare(ctx context.Context, s *session.Session, claudeArgs []string) (session.Contribution, error) {
+// host settings.json is passed with --model. mcp lists the servers for
+// ~/.claude.json.
+func Prepare(ctx context.Context, s *session.Session, claudeArgs []string, mcp MCP) (session.Contribution, error) {
 	if err := ctx.Err(); err != nil {
 		return session.Contribution{}, err
 	}
@@ -71,7 +91,7 @@ func Prepare(ctx context.Context, s *session.Session, claudeArgs []string) (sess
 		return session.Contribution{}, err
 	}
 
-	cfg, err := claudeJSON(s.ProjectPath)
+	cfg, err := claudeJSON(s.ProjectPath, mcp)
 	if err != nil {
 		return session.Contribution{}, err
 	}
@@ -318,15 +338,27 @@ func jsHashAbs(units []uint16) int64 {
 }
 
 // claudeJSON returns a minimal ~/.claude.json. It skips the welcome screen
-// and the auto mode intro, and trusts the project. Nothing comes from the
-// host file.
-func claudeJSON(projectPath string) ([]byte, error) {
+// and the auto mode intro, and trusts the project. It has one http MCP
+// server per offered server and no mcpServers key without one. Nothing
+// comes from the host file.
+func claudeJSON(projectPath string, mcp MCP) ([]byte, error) {
 	cfg := map[string]any{
 		"hasCompletedOnboarding":      true,
 		"hasSeenAutoModeEntryWarning": true,
 		"projects": map[string]any{
 			projectPath: map[string]any{"hasTrustDialogAccepted": true},
 		},
+	}
+	if len(mcp.Servers) > 0 {
+		servers := map[string]any{}
+		for _, m := range mcp.Servers {
+			servers[m.Name] = map[string]any{
+				"type":    "http",
+				"url":     m.URL,
+				"headers": map[string]string{mcp.KeyHeader: mcp.Key},
+			}
+		}
+		cfg["mcpServers"] = servers
 	}
 	return marshal(cfg)
 }

@@ -133,7 +133,7 @@ func TestCheckNFSClaudeDirMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	c, err := claudedir.Prepare(t.Context(), s, nil)
+	c, err := claudedir.Prepare(t.Context(), s, nil, claudedir.MCP{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestRunStopsOnNFSCheck(t *testing.T) {
 	r.home = t.TempDir()
 	proj := mkdirMode(t, filepath.Join(t.TempDir(), "proj"), 0o700)
 	st := r.steps(t, newCA(t))
-	st.claudeDir = func(context.Context, *session.Session, []string) (session.Contribution, error) {
+	st.claudeDir = func(context.Context, *session.Session, []string, claudedir.MCP) (session.Contribution, error) {
 		return session.Contribution{Mounts: []session.Mount{
 			{Host: proj, Container: filepath.Join(r.home, ".claude/projects/p")},
 			{Host: t.TempDir(), Container: filepath.Join(r.home, ".claude/projects/p/memory")},

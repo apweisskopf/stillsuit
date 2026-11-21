@@ -400,6 +400,8 @@ true
 	t.Run("add ro dir over the project", func(t *testing.T) { testAddRODirOverProject(t, h) })
 
 	t.Run("mise", func(t *testing.T) { testMiseSession(t, h) })
+
+	t.Run("mcp", func(t *testing.T) { testMCPSession(t, h) })
 }
 
 // testMiseSession runs a cold and a warm start in one project dir with a
@@ -816,6 +818,10 @@ type sessionHarness struct {
 	// projRemotes, if set, make the project dir of the next run a git repo
 	// with these remotes.
 	projRemotes map[string]string
+	// mcpServers go to the next run as the configured MCP servers.
+	mcpServers []config.MCPServer
+	// editSteps, if set, changes the steps of the next run.
+	editSteps func(*steps)
 	// editSpec, if set, changes the container spec of the next run.
 	editSpec func(*container.Spec)
 	// started, if set, is called when the container of the next run
@@ -978,6 +984,9 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		}
 	})
 
+	if h.editSteps != nil {
+		h.editSteps(&st)
+	}
 	var stdout, stderr bytes.Buffer
 	code, err := run(t.Context(), t.Context(), st, Options{
 		ConfigDir:   h.cfgDir,
@@ -987,6 +996,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		SSHHosts:    h.sshHosts,
 		ProxyCAFile: h.proxyCAFile,
 		GitHubRules: rc,
+		MCPServers:  h.mcpServers,
 		ClaudeArgs:  []string{script},
 		Stdin:       strings.NewReader(""),
 		Stdout:      &stdout,

@@ -9,6 +9,7 @@
 | AWS role credentials | yes, short-lived | the session dir, read-only mount |
 | Claude Code token | yes, 1 year | `~/.config/stillsuit/claude-token` on the host |
 | SSH private keys | never | the host ssh-agent, behind the SSH agent filter |
+| MCP OAuth tokens and client secret | never | `~/.local/state/stillsuit/mcp/<name>.json` on the host, and host memory during the session |
 
 ## GitHub
 
@@ -82,6 +83,10 @@ The keys stay in the host ssh-agent. The container gets a filtered agent that si
 - No key is created, copied or added.
 - The agent can list the public keys and their comments. It cannot read a private key.
 - Use ends with the session, or earlier with `stillsuit remove ssh`. What a login does on the remote host can last longer, see [overview.md](overview.md#accepted-risks).
+
+## MCP servers
+
+A remote MCP server with an OAuth login gets its tokens from a login on the host. The access token, the refresh token and the client secret stay in a token file in the state dir, mode 0600. A session keeps the access token in memory and refreshes it under a file lock. The container never sees them. See [mcp.md](mcp.md).
 
 ## Claude Code token
 

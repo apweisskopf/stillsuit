@@ -6,6 +6,7 @@ Runs Claude Code in a container. The agent works with GitHub, GitLab, AWS and SS
 - GitLab: the agent gets a short-lived token that GitLab limits to the projects you list.
 - AWS: the agent gets short-lived role credentials for the profiles you choose.
 - SSH: the agent logs in to the hosts you list, with the keys of your ssh-agent. The keys never enter the container.
+- MCP servers: the OAuth token stays on the host. A proxy adds it to requests.
 - Session control: add or remove AWS profiles, GitHub rules and SSH hosts while a session runs. Open a shell in its container.
 - Your Claude settings, hooks and plugins in `~/.claude` cannot be changed from inside the container.
 
@@ -82,7 +83,7 @@ stillsuit --rebuild-all                # rebuild every layer, also the Debian pa
 stillsuit --rebuild-mise               # wipe and refill the mise tools of this project
 ```
 
-- The words `add`, `list`, `remove`, `exec`, `ps`, `prune` and `init` as the first argument are commands, see the next section. `prune` is under [Logs and cleanup](#logs-and-cleanup). To send one to claude as a prompt, start with `--`, for example `stillsuit -- ps`.
+- The words `add`, `list`, `remove`, `exec`, `ps`, `prune`, `init` and `login` as the first argument are commands, see the next section. `prune` is under [Logs and cleanup](#logs-and-cleanup). `login` is under [MCP servers](#mcp-servers). To send one to claude as a prompt, start with `--`, for example `stillsuit -- ps`.
 - Any other bare word as the first argument, for example `stillsuit help`, is refused with exit code 2. This catches a mistyped command. To start with a prompt, write `stillsuit -- "fix it"` or `stillsuit -p "fix it"`.
 - Every other argument goes to `claude` unchanged.
 - A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild-image`.
@@ -152,6 +153,9 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
       { "match": "team/**", "permissions": "write" }
     ]
   },
+  "mcp_servers": [
+    { "name": "atlassian", "url": "https://mcp.atlassian.com/v2/mcp" }
+  ],
   "proxy_ca_file": "/path/to/extra-ca.pem"
 }
 ```
@@ -162,6 +166,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 | `gitlab` | One self-hosted host and ordered rules for projects. `rules` is optional. No key means GitLab is off. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
 | `ssh_hosts` | SSH logins the agent may use. Flags replace this list. |
+| `mcp_servers` | Remote MCP servers, each with `name` and `url`. No key means no MCP server. See [MCP servers](#mcp-servers). |
 | `proxy_ca_file` | PEM file with extra CA certificates, absolute or starting with `~/`. |
 
 ## GitHub
@@ -236,6 +241,25 @@ Each entry is `user@host` or `user@host:port`. The agent can sign logins for the
 - An entry for GitHub lets ssh reach GitHub with your own key. That skips the `github` rules.
 
 Details: [docs/spec/ssh.md](docs/spec/ssh.md).
+
+## MCP servers
+
+Add each server to `mcp_servers` in the config file, then log in once per server on the host:
+
+```
+stillsuit login mcp atlassian
+```
+
+- A browser opens for the login. The consent page choices decide what the agent can do. stillsuit does not filter tools.
+- If the browser runs on another machine, for example over ssh, the redirect to `localhost` fails. Paste the URL of that page into the prompt.
+- The token stays on the host. A proxy adds it to requests. The agent sees the server under its `name` in claude.
+- A session offers every server that has a login. Servers are fixed at start. A server without a login is skipped with a warning, so log in and start a new session.
+- To log in again, run the command again. Running sessions pick up the new token.
+- There is no logout command. Revoke every `stillsuit` app at the provider, also those from earlier logins. Then delete `~/.local/state/stillsuit/mcp/NAME.json`.
+- Only streamable HTTP servers with an OAuth login and dynamic client registration work.
+- With another config file, put `--config PATH` after `login`.
+
+Details: [docs/spec/mcp.md](docs/spec/mcp.md).
 
 ## Claude in the container
 

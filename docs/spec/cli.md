@@ -7,7 +7,7 @@ stillsuit COMMAND ...
 
 stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts more dirs next to it, see [Added dirs](#added-dirs).
 
-The second form runs a command, mostly on a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps`, `prune` and `init`, as the first argument. `--` as the first argument always starts a session. Any other bare word as the first argument is refused, see the rules below. See [control.md](control.md#commands).
+The second form runs a command, mostly on a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` and `init`, as the first argument. `--` as the first argument always starts a session. Any other bare word as the first argument is refused, see the rules below. See [control.md](control.md#commands).
 
 ## Flags
 
@@ -106,6 +106,7 @@ What claude gets:
 | `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS or a GitLab host with a private CA. A leading `~/` is expanded to the home dir. The GitHub proxy, the GitLab calls on the host, the image and the image build all trust it, see [image.md](image.md). |
 | `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied, the current repo included. See below. |
 | `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
+| `mcp_servers` | none | List of remote MCP servers with an OAuth login, each with `name` and `url`. There is no flag. See [mcp.md](mcp.md#config). |
 
 The file is read strictly. These are errors, and the message names the file:
 
@@ -118,6 +119,7 @@ The file is read strictly. These are errors, and the message names the file:
 - a `github` match that is not `owner/repo`, that has an empty part, that has a character other than letters, digits, `-`, `_`, `.` and `*`, or that has a `.` in the owner part. GitHub owner names have no dots.
 - a `gitlab` value that is not an object, unknown keys in it, a missing `host`, or a rule that breaks the [GitLab rules](#the-gitlab-section)
 - an `ssh_hosts` value that is not a list of strings, an entry that breaks the [SSH host rules](#ssh-hosts), or a duplicate entry. A duplicate `--ssh-host` flag is not an error, it counts once. This is the same as for AWS profiles.
+- an `mcp_servers` value that is not a list of objects, an entry with unknown keys or a missing `name` or `url`, a `name` or `url` that breaks the [MCP config rules](mcp.md#config), or two entries with the same `name`
 
 ### The `github` section
 
@@ -203,7 +205,7 @@ These are the codes of a session start. Commands have their own, see [control.md
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. Also `:` or `,` in the project path, an added dir path or the home path, see [Refused dirs](#refused-dirs), a `ro` added dir with a host mount or a machine share below it, and machine shares that cannot be read for that check, see [container.md](container.md#host-mounts-below-a-ro-dir). |
+| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, MCP proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. Also `:` or `,` in the project path, an added dir path or the home path, see [Refused dirs](#refused-dirs), a `ro` added dir with a host mount or a machine share below it, and machine shares that cannot be read for that check, see [container.md](container.md#host-mounts-below-a-ro-dir). |
 | 2 | bad arguments, `--bare`, `--rebuild`, a bad `--add-dir` mode, the same dir given with different modes, a refused project dir or added dir (list below), the host mise dir and the symlink target dirs of the global mise files included, or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |

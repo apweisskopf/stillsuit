@@ -30,7 +30,7 @@ func TestStartsCommand(t *testing.T) {
 }
 
 func TestIsCommandWord(t *testing.T) {
-	for _, w := range []string{"add", "list", "remove", "exec", "ps", "prune", "init"} {
+	for _, w := range []string{"add", "list", "remove", "exec", "ps", "prune", "login", "init"} {
 		if !isCommandWord(w) {
 			t.Errorf("%s is not a command word", w)
 		}
