@@ -20,6 +20,8 @@ Commands:
 
 `prune` is a command word too. It acts on no session. It removes mise volumes that are no longer needed, see [prune](#prune).
 
+`login` acts on no session either. It logs in to a remote MCP server of the config file and writes its token file, see [mcp.md](mcp.md#login).
+
 Rules for every change:
 
 - A change applies to the running session only. It ends with the session.
@@ -38,6 +40,7 @@ stillsuit add [-s ID] [KIND [VALUE...]]
 stillsuit remove [-s ID] [KIND [VALUE...]]
 stillsuit exec [-s ID] [-- COMMAND [ARGS...]]
 stillsuit prune
+stillsuit login [--config PATH] [mcp [NAME]]
 ```
 
 The values per kind:
@@ -55,14 +58,14 @@ stillsuit remove ssh [USER@HOST[:PORT]...]
 stillsuit remove dir [PATH...]
 ```
 
-Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune` and `init`.
+Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` and `init`.
 
 - A reserved word counts only as the very first argument. `stillsuit ps` is a command. `stillsuit -p ps` sends `-p ps` to claude.
-- Any other first argument that starts with `-` starts a session, see [cli.md](cli.md). A bare word that is not a reserved word is refused with exit code 2. Startup flags such as `--config` come after `stillsuit` and before the claude args, never in front of a command word.
+- Any other first argument that starts with `-` starts a session, see [cli.md](cli.md). A bare word that is not a reserved word is refused with exit code 2. Startup flags such as `--config` come after `stillsuit` and before the claude args, never in front of a command word. `stillsuit --config x login` is a session start with the bare word `login`, refused with exit code 2. `login` takes its `--config` after the command word.
 - `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `-- ps`. `stillsuit -- prune` sends `prune` to claude the same way. This is the way to send a reserved word or any other prompt to claude as a first argument.
 - `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
 
-Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2.
+Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2. `mcp` is a kind of `login` only. For `add`, `remove` and `list` it is an unknown kind, and the other kinds are unknown kinds for `login`.
 
 Flags and arguments:
 
@@ -72,7 +75,7 @@ Flags and arguments:
 - Flags of a command can stand anywhere after the command word and before a bare `--`. After `--`, nothing is parsed.
 - Only `exec` takes a bare `--`. After `add`, `remove` or `list` it is an error with exit code 2. For `exec`, a bare `--` with nothing after it is an error with exit code 2.
 - An unknown flag, a value after `list KIND` or an argument to `ps` or `prune` is an error with exit code 2. The message shows the usage of the command.
-- Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--config`, `--rebuild-image`, `--rebuild-all`, `--rebuild-mise`) after a command word are unknown flags. So is the removed `--rebuild`. A command never reads the config file.
+- Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--config`, `--rebuild-image`, `--rebuild-all`, `--rebuild-mise`) after a command word are unknown flags. So is the removed `--rebuild`. A command never reads the config file. The exception is `login`: it reads the config file to find the server, and `--config PATH` is a flag of `login`, see [mcp.md](mcp.md#login).
 - A command refuses to run as root, like a session start.
 
 Resume stays a claude argument, for example `stillsuit --resume` or `stillsuit -- --resume`. There is no `resume` command.
@@ -157,7 +160,7 @@ A menu takes one choice. To add or remove several at once, give them as argument
 
 ### Choosing a session
 
-Every command except `ps` and `prune` acts on one session. The session is chosen first, then the kind and the values.
+Every command except `ps`, `prune` and `login` acts on one session. The session is chosen first, then the kind and the values.
 
 - `-s ID` names it. ID is the session id as `ps` shows it, or a prefix of it that fits exactly one running session. An exact match of an id wins over a prefix match of another. A prefix that fits none or several is an error with exit code 2. The message for several lists them.
 - A full id whose session dir exists but whose lock is free names a session that is not running. The command says so and exits 1. A full id with no session dir is unknown, exit 2.
@@ -750,6 +753,8 @@ control: fail add gitlab team/new reason=no-project
 | 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or menu, a menu ended by SIGTERM or SIGHUP, or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |
+
+The exit codes of `login` are in [mcp.md](mcp.md#exit-codes).
 
 Errors start with `stillsuit:` and go to stderr.
 

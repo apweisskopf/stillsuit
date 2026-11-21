@@ -29,6 +29,92 @@ The `mcp_servers` key of the config file is a list of servers. Each entry has `n
 
 stillsuit does not refuse a `url` on a GitHub host. A GitHub MCP server would reach GitHub past the repo rules of the GitHub proxy. This is an accepted risk, like GitHub in `ssh_hosts`: the user adds the server and logs in on purpose.
 
+## Login
+
+```
+stillsuit login [--config PATH] [mcp [NAME]]
+```
+
+`login` is a reserved command word. It acts on no session, like `prune`. `mcp` is its only kind. The other kinds are unknown kinds for `login`, exit 2.
+
+- `login` reads the config file to find the server. This is the one command that reads it. `--config PATH` works as at a session start, the `=` form too.
+- `--config` is a flag of `login`. Like every command flag it stands anywhere after the command word, see [control.md](control.md#commands). In front of the command word it is a startup flag, so `stillsuit --config x login` is a session start with the bare word `login`, refused with exit 2.
+- `-s` and the other startup flags are unknown flags for `login`, exit 2.
+- A missing kind or name follows the prompt rules of [control.md](control.md#prompts). In a terminal the kind menu has one choice and is skipped. A missing name shows a menu of the configured servers, with the name and the `url` of each. With no configured server that menu has nothing to choose, exit 1. Without a terminal a missing value is exit 2.
+- A name that is not in the config is exit 2. The message lists the configured names.
+- `-h` and `--help` print the usage and exit 0. An unknown flag, a second name or a bare `--` is exit 2.
+- It refuses to run as root, like every command.
+- A login runs while sessions run. They pick up the new token, see [Refresh](#refresh).
+
+### Steps
+
+1. Discovery, as the MCP authorization spec says. stillsuit sends an MCP `initialize` request without a token to the server URL. A 401 with a `resource_metadata` link in `WWW-Authenticate` names the protected resource metadata. Then stillsuit reads only that link. Otherwise it tries the well-known paths of RFC 9728: with the path of the URL, then at the root. A 4xx there means try the next one. The metadata names the authorization server. stillsuit takes the first one and reads its metadata from the well-known paths of RFC 8414 and OpenID Connect.
+2. Checks on the metadata. The `resource` of the protected resource metadata must equal the configured `url`, as RFC 9728 section 3.3 requires. Scheme and host compare without case and a default port `:443` is dropped. Everything else compares exactly. A mismatch ends the login with exit 1 and names both values. The authorization server must have an authorization endpoint, a token endpoint and a registration endpoint. It must list `S256` in its PKCE methods. The issuer must match the URL it was found at. Every endpoint must be an `https` URL in printable ASCII, the `resource_metadata` link and the authorization server too.
+3. stillsuit opens the callback listener on a random port, see [Callback listener](#callback-listener).
+4. Dynamic client registration with the redirect URI `http://localhost:PORT/callback`, client name `stillsuit`, grant types `authorization_code` and `refresh_token`, and `token_endpoint_auth_method` `none`, so no client secret. If the server returns a secret anyway, stillsuit keeps it and uses it, unless the method is `none`. See [Registration answer](#registration-answer).
+5. The authorization URL holds the PKCE challenge (`S256`), a random `state`, `prompt=consent`, the `resource`, and as `scope` the full `scopes_supported` list of the resource metadata. Without that list the request has no `scope`. A subset is never asked for, because providers reject it.
+6. stillsuit prints the URL on stderr and opens it in the browser, see [Browser](#browser).
+7. It waits for the browser to reach the callback, or for a pasted URL, see [Paste-back](#paste-back). Whichever comes first wins.
+8. It checks `state` and exchanges the code with the PKCE verifier and the `resource`.
+9. It writes the token file, see [Token file](#token-file), and prints one line: the server name and the file path. A second line says that the consent page choices decide what the agent can do.
+
+Every HTTP call of the login uses the upstream proxy and the CA rules of [Upstream proxy and CA](#upstream-proxy-and-ca). Each call has a timeout of 30 s. No call follows a redirect. A 3xx answer counts as a failure, as for refresh. The wait for the browser ends after 10 minutes with exit 1.
+
+### Registration answer
+
+The token file needs a `token_endpoint_auth_method` that refresh can use. stillsuit takes it from the registration answer:
+
+- `client_secret_basic` or `client_secret_post` with a client secret is kept as is.
+- `none` without a client secret is kept as is.
+- `none` with a client secret is `none` without the secret. The server declared a public client, so stillsuit never sends or stores the secret. If the server wants it after all, the code exchange fails.
+- No method with a client secret is `client_secret_basic`, the default of RFC 7591.
+- No method and no client secret is `none`. A public client cannot use `client_secret_basic`.
+- Any other method and `client_secret_basic` or `client_secret_post` without a secret end the login with exit 1. stillsuit does not guess a method.
+
+### Callback listener
+
+- It listens on `127.0.0.1` and on `::1`, on the same port. The redirect names `localhost`, and a browser may try `::1` first. When the port is taken on `::1` or the host has no IPv6 loopback, it listens on `127.0.0.1` only. A browser that tries `::1` first then fails, and paste-back covers it.
+- It answers only `GET /callback`. Other paths and methods get 404.
+- The `state` check comes first, before `code` or `error` is looked at. A callback with the wrong or no `state` gets 400, also one with `error`. A callback with the right `state` but neither `code` nor `error` gets 400 too. The listener keeps waiting, so a stray request cannot end the login.
+- A callback with the right `state` and `error`, for example `access_denied` after the developer cancels, ends the login with exit 1. The message holds the error code and the description, cut to printable ASCII.
+- After the first valid callback the page says the login is done and the tab can be closed. The listener closes.
+- The answers carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+
+### Browser
+
+- macOS: stillsuit runs `open URL`.
+- Linux: stillsuit runs `xdg-open URL`, only when `DISPLAY` or `WAYLAND_DISPLAY` is set. Without them, for example over ssh, it only prints the URL. A terminal browser started by `xdg-open` would take over the terminal.
+- A missing opener or a failed start is not an error. The printed URL is the fallback.
+- The opener runs in the background with its output discarded. stillsuit does not wait for it.
+
+### Paste-back
+
+The browser may run on another machine than stillsuit, for example when the developer works over ssh. The redirect to `localhost` then fails in the browser.
+
+- In a terminal, stillsuit asks on stderr for the URL of the page the browser ended on. The developer copies it from the address bar and pastes it.
+- The line must be a URL with `state` and `code` or `error` in its query. A line without them, an empty line too, or with the wrong `state`, is refused with a message and the prompt comes again. The right `state` with `error` ends the login like the callback.
+- The end of input at the prompt aborts the login with exit 1, as at every line prompt.
+- The paste is read with echo. The code is useless without the PKCE verifier, which never leaves stillsuit.
+- Without a terminal there is no prompt. Only the callback counts.
+
+### Re-login
+
+- `login` always runs the full flow, also when a valid token exists. It registers a new client each time, because the redirect port changes.
+- The old token file stays until the new one is written. A failed login keeps it.
+- Two logins for the same server at the same time both finish. The last write wins. The other registration stays at the provider.
+- stillsuit does not revoke the old grant. It stays in the provider's list of connected apps until the developer revokes it there, see [Logout](#logout).
+
+### Exit codes
+
+| Code | Case |
+| --- | --- |
+| 0 | logged in, `-h` |
+| 1 | config error, no configured server for the name menu, discovery failed, a `resource` that does not match the `url`, missing endpoint or PKCE support, the callback listener cannot start, registration failed, the provider returned an error, the code exchange failed, the wait timed out, the token file cannot be written, an aborted prompt or menu, running as root |
+| 2 | bad arguments, an unknown flag or kind, unknown server name, missing kind or name without a terminal |
+| 130 | Ctrl-C, SIGTERM or SIGHUP before the token file is written |
+
+Errors start with `stillsuit:` and go to stderr. They never hold a token, a code or the client secret.
+
 ## Token file
 
 - Path: `~/.local/state/stillsuit/mcp/<name>.json`, mode 0600, in a dir with mode 0700. Loose modes are fixed on read with a warning, like the Claude token file. The fix never follows a symlink.
@@ -225,6 +311,8 @@ A refresh that cannot write the file adds a `mcp: write NAME fail` line. The ses
 
 Tokens, codes, the client secret and the session key are never logged. The log writer scrubs them.
 
+`login` writes no log file.
+
 ## Logout
 
 There is no logout command. To log out of a server:
@@ -238,10 +326,14 @@ A running session keeps its access token in memory until it expires or the serve
 
 | Risk | Why accepted |
 | --- | --- |
+| During a session the agent can use every permission the developer granted on the consent page, on every resource the account can reach. A prompt injection can read, write or delete there. | Scoping comes from the consent page. Untick what the agent does not need. Tool filtering is on the roadmap. |
+| The token's `scope` field lists every scope, whatever the developer ticked. stillsuit cannot show what was granted. | The provider enforces the choice server-side. stillsuit stores the field and does not use it. |
 | The refresh token and the access token are at rest in a 0600 file in the state dir. Every process of the developer on the host can read it, also code the agent planted in the project dir. | The container cannot reach the state dir. Code on the host can do more harm directly. An OS keychain may come later. |
 | The refresh token is long-lived. Its lifetime is set by the provider. | Logout at the provider ends it, see [Logout](#logout). |
 | Any process in the container can use the MCP proxy with the session key. The key is readable in `~/.claude.json`. | The key ends with the session and keeps out host processes and other containers. The consent page is the limit, as the rules are for the GitHub proxy. |
 | All sessions share one login per server. The provider sees them as one app. | One login per server keeps it simple. |
+| Each login registers a new client. Old registrations and their grants stay at the provider until the developer revokes them. | The redirect port changes with each login. A logout command with revocation is on the roadmap. |
+| The callback listener of a login is on the host loopback, which the containers of running sessions reach. | A callback needs the random `state` of the login, and the code is useless without the PKCE verifier. A wrong request does not end the login. |
 | A running session keeps using its access token after the developer deletes the token file, until it expires or the provider rejects it. | Revoke at the provider, see [Logout](#logout). |
 | A refresh whose file write fails loses the new refresh token. A provider that rotates refresh tokens then rejects the next refresh of every session, and they count the server as logged out. | The state dir belongs to the developer, so a failed write is rare. A new login repairs every running session. |
 | Without working file locks, two processes can refresh with the same refresh token at once. A provider that rotates refresh tokens rejects the second, and may revoke the whole grant. Both sessions then count the server as logged out. | Rare, as for pins in [current-repo.md](current-repo.md#concurrent-starts). A new login repairs every running session. |
@@ -257,4 +349,5 @@ A running session keeps its access token in memory until it expires or the serve
 | `headersHelper` handing the access token to the container | The access token enters the container. Claude Code falls into its own OAuth flow after a 401. |
 | Passing an upstream 401 or an auth challenge to the container | Claude Code would start its own OAuth flow. The proxy answers 502 and drops `WWW-Authenticate`. |
 | Ready-made gateways such as agentgateway, tbxark/mcp-proxy, mcpproxy-go, ContextForge, Docker MCP Gateway and mcp-remote | No upstream user OAuth, too heavy, or extra runtimes on the host. |
+| Asking for a subset of `scopes_supported` | Providers reject it after consent with `invalid_request`. Scoping comes from the consent page. |
 | Binding the MCP proxy to a non-loopback address | It would expose the proxy to the LAN, as for the GitHub proxy. |

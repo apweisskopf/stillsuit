@@ -14,6 +14,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
 | Image build | Builds the image from an embedded Containerfile. Bakes in the stillsuit CA, the optional upstream proxy CA, the `gh` wrapper and the `glab` wrapper. Installs `glab` from its release `.deb` with a checksum check. See [image.md](spec/image.md). | host (podman build) |
 | Claude dir prep | Builds the Claude config the container sees: read-only mounts of shared config, a generated `claude.json` and managed settings. See [container.md](spec/container.md). | host |
+| MCP login | `stillsuit login mcp NAME`. Discovers the authorization server of a remote MCP server, checks its metadata, registers a new client, opens the browser and waits for the code on a loopback callback or as a pasted URL. Exchanges the code and writes the token file. See [mcp.md](spec/mcp.md#login). | host |
 | MCP tokens | Reads and writes the token file of each remote MCP server, takes its refresh lock and refreshes the access token. Builds the HTTP client for the server and its authorization server. See [mcp.md](spec/mcp.md). | host |
 | MCP proxy | One reverse proxy per session for every offered remote MCP server. Checks the session key, adds the access token and streams each request to the server. Never passes a 401, a redirect or an auth challenge to the container. See [mcp.md](spec/mcp.md#mcp-proxy). | host |
 | Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. See [credentials.md](spec/credentials.md). | host |
@@ -139,7 +140,7 @@ A stillsuit command such as `stillsuit add` runs on the host in another terminal
 Before the transport, `cmd/stillsuit` does the work that needs no session:
 
 1. `run` sends a reserved word in the first argument to the command code. Everything else starts a session.
-2. `parseCommand` turns the words into a `Command`. A bad line is exit 2 with the usage, `-h` prints the usage. No config is read.
+2. `parseCommand` turns the words into a `Command`. A bad line is exit 2 with the usage, `-h` prints the usage. No config is read, except by `login`.
 3. The command refuses to run as root.
 4. It picks the session from `control.Sessions`: `-s`, the only running one, or a menu.
 5. `add` and `remove` ask for the kind and the values, or take them from the line. The `kindCmd` of the kind checks the values and builds the payload.
@@ -166,6 +167,35 @@ send one request (version, op, kind) -> check the version
 - One connection carries one request and one answer, each one line of JSON.
 - The command waits at most 30 seconds, its wait for the turn included.
 - A record with no listener is a session that is starting, or ending when `stopping` exists. A free lock means the session is not running.
+
+### An MCP login
+
+`stillsuit login mcp NAME` runs on the host and acts on no session. It is the one command that reads the config file. `internal/mcplogin` runs the OAuth flow. See [mcp.md](spec/mcp.md#login).
+
+```
+login (host)                          MCP server / authorization server     browser
+------------                          ---------------------------------     -------
+initialize without a token ---------> 401, resource_metadata link
+read the resource metadata ---------> resource, authorization server
+check resource == url
+read the authorization server
+metadata (RFC 8414, OIDC) ----------> endpoints, S256
+check endpoints, https, issuer
+listen on 127.0.0.1 and ::1, port P
+register the client ----------------> client_id (secret, auth method)
+print the authorization URL
+open it ------------------------------------------------------------------->  consent page
+                                                                              redirect to
+wait for the callback <---------------------------------------------------  localhost:P/callback
+  or a pasted URL, 10 minutes
+check state, close the listener
+exchange code + verifier + resource -> tokens
+take the lock, write <name>.json
+```
+
+- Every call uses the client of `internal/mcptoken`: host `HTTPS_PROXY` and `NO_PROXY`, system store plus `proxy_ca_file`, no redirects, 30 s per call.
+- The state check comes before anything else in a callback or a pasted URL. A wrong one gets 400 or a new prompt and the login keeps waiting.
+- Errors never quote a raw answer of the token or registration endpoint, only the error code, the description of an OAuth error and the status. So no code or secret reaches stderr.
 
 ### A proxied MCP request
 
@@ -377,7 +407,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 
 | Package | Component |
 | --- | --- |
-| `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove`, `exec` and `prune`. A `kindCmd` per kind holds the values and the output of that kind |
+| `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove`, `exec`, `prune` and `login`. A `kindCmd` per kind holds the values and the output of that kind |
 | `internal/app` | start and stop order, preflight, the mise volume step of the start (read of the host global tools and their generated files, lock, in-use and stamp check, wipe, install step, lock release once the container runs) and the volume prune after a build, the pin check, the placeholder sets and the start lines of the current repo (read once, handed to `ghproxy/rules` and `gitlab`), project and added dir guard, the mode suffix of `--add-dir` and of `add dir` (`ParseDirMode`) and the overlap planner that gives each dir its mode and mount and orders the mounts, the preflight check that refuses a `ro` added dir with a mount below it (the host mounts from `/proc/self/mountinfo` on Linux, the shares from the podman machine config on macOS), finding the known_hosts files with `ssh -G` |
 | `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic), the placeholder names and the `mcp_servers` list |
 | `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the remote that messages name per repo, builds the `@origin` and `@remotes` sets, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
@@ -395,6 +425,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/claudetoken` | Claude token |
 | `internal/filelock` | the `flock` lock file with its wait and the no-lock fallback, shared by the pins file and the MCP token files |
 | `internal/mcptoken` | MCP tokens: the token file, the refresh lock, the token source of a session with the refresh, and the HTTP client for the MCP server and its authorization server |
+| `internal/mcplogin` | MCP login: discovery and the metadata checks, the callback listener on `127.0.0.1` and `::1`, the browser opener, paste-back, registration, the authorization URL, the code exchange and the write of the token file |
 | `internal/mcptoken/fakeoauth` | fake OAuth authorization server for tests: metadata, registration, authorize redirect and token endpoint, with switches for the error cases |
 | `internal/mcpproxy` | MCP proxy: the listener, the session key, paths and methods, header handling, streaming and the failure answers |
 | `internal/mcpproxy/fakemcp` | fake remote MCP server for tests: streamable HTTP with server-sent events, bearer check against the fake authorization server, switches for 401, 3xx, 101, other statuses, echo, delay, a trailer and a broken stream |
@@ -425,6 +456,7 @@ Import rules:
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
 - `internal/filelock` imports no other stillsuit package. `internal/currentrepo` and `internal/mcptoken` use it for their locks.
 - `internal/mcptoken` imports `internal/session` for the state dir, `internal/proxyenv` for the upstream proxy lookup and `internal/filelock` for the refresh lock. It does not import `internal/config`. The caller passes the server name, the url and `proxy_ca_file`. It hands each token to a callback, so it does not import `internal/logscrub` either. It uses `golang.org/x/oauth2` for the refresh.
+- `internal/mcplogin` imports `internal/mcptoken` for the HTTP client, the token file and its lock. It does not import `internal/config`, the command passes the name, the url and `proxy_ca_file`. It uses `github.com/modelcontextprotocol/go-sdk` (`oauthex`) for the `WWW-Authenticate` header, the metadata types and the registration, and `golang.org/x/oauth2` for PKCE, the authorization URL and the code exchange. It reads the protected resource metadata itself, because the `resource` check of go-sdk compares exactly. It reads the authorization server metadata itself, because the error texts of go-sdk can quote the answer. Every call goes through the `internal/mcptoken` client and its dialer, so the private address guard of go-sdk never applies.
 - `internal/mcptoken/fakeoauth` imports no other stillsuit package. Tests of other packages use it as is.
 - `internal/mcpproxy` imports `internal/mcptoken` for the HTTP transport and the errors of the token source. It takes each token source through a small interface that `*mcptoken.Source` implements. It does not import `internal/config` or `internal/logscrub`. The caller passes the servers and hands the session key to the scrubber through a callback.
 - `internal/mcpproxy/fakemcp` imports no other stillsuit package. It takes the bearer check as a function, for example `fakeoauth.Server.Valid`.
@@ -432,7 +464,7 @@ Import rules:
 - `internal/miseglobal` imports no other stillsuit package. It takes the host env as a function and the home dir as a value, so tests pass fakes and never read the real host config. Its warning holds only the file name and the line, never the error text of the TOML library. `internal/app` calls it for the refused dir check at start and at `add dir`, and at step 10 to read the host file and write the session dir files.
 - `internal/dirmount` imports no other stillsuit package. The mount calls are Linux only, behind a build tag. Other builds compile, and their helper mode fails. Under the `integration` build tag its tests import `internal/image` for the shared test image. `cmd/stillsuit` imports it to switch into helper mode on `STILLSUIT_DIR_HELPER`, before any argument parsing.
 - `internal/app` owns the `dir` kind and the start record. The kind keeps each dir with its mode and mount id. After a `ro` dir over the project dir, the project dir has the id of its clone, and the outer dir keeps the id below it for its remove. It runs the helper through `dirmount.Runner`. On Linux that is `dirmount.Unshare`. On macOS it is `dirmount.NewMachine`, made at the record step when a helper is embedded. Other builds have no runner, so their dir changes fail. The test binary of `internal/app` also switches into helper mode, because the integration sessions run the start record with it.
-- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. It imports `internal/picker` for the menus and `picker.Sanitize` for lines that it writes as is. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `gitlab` command side imports `internal/config` for the rule checks and `internal/gitlab` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types. `prune` imports `internal/misevol`.
+- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. It imports `internal/picker` for the menus and `picker.Sanitize` for lines that it writes as is. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `gitlab` command side imports `internal/config` for the rule checks and `internal/gitlab` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types. `prune` imports `internal/misevol`. `login` imports `internal/config` to read the config file and `internal/mcplogin` and `internal/mcptoken` for the flow.
 - `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
 - `internal/currentrepo` imports `internal/config` for the `gitlab` host and the placeholder names, `internal/session` for the `insteadOf` rewrites of the container (`GitHubRewrites`, `GitLabRewrites`), which `internal/container` and `internal/gitlab` use too, `internal/ghproxy/rules` for the GitHub owner and repo name rules (`ValidOwner`, `ValidRepo`), so the URL parser and the proxy apply the same rules, and `internal/filelock` for the pins lock. `rules` stays pure and imports no other stillsuit package. `internal/ghproxy/rules`, `internal/gitlab` and `internal/gitlab/rules` do not import `currentrepo`. They take the placeholder sets as plain lists of paths keyed by placeholder, and `internal/gitlab` the current repo projects in its own type. `internal/app` converts. `internal/app` reads the remotes once and builds the sets and the start lines from that read. That read runs the `get-url` calls a second time for the container view of the URLs, which only the SSH remote check uses. The sets never come from that second view.

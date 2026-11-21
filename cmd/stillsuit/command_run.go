@@ -12,6 +12,7 @@ import (
 
 	"stillsuit/internal/control"
 	"stillsuit/internal/currentrepo"
+	"stillsuit/internal/mcplogin"
 	"stillsuit/internal/misevol"
 	"stillsuit/internal/picker"
 	"stillsuit/internal/session"
@@ -46,6 +47,8 @@ type cmdEnv struct {
 	// Picker shows a menu and returns the index of the chosen item. Tests
 	// replace it with a scripted one.
 	Picker func(ctx context.Context, cfg picker.Config) (int, error)
+	// Login runs the login of an MCP server. Nil means mcplogin.Run.
+	Login func(ctx context.Context, o mcplogin.Options) error
 
 	p *prompter
 }
@@ -103,6 +106,8 @@ func (e *cmdEnv) run(ctx context.Context, c Command) error {
 		return e.runPS(ctx)
 	case "prune":
 		return e.runPrune(ctx)
+	case "login":
+		return e.runLogin(ctx, c)
 	}
 	if _, ok := kindCmds[c.Kind]; c.Kind != "" && c.Name != "list" && !ok {
 		return usagef("%s is not available yet", c.Kind)

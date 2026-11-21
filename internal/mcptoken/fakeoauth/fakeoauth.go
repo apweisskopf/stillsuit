@@ -50,7 +50,8 @@ type Switches struct {
 	Secret bool
 	// AuthMethod is the token_endpoint_auth_method of a client with a
 	// secret: "client_secret_basic" (the default) or "client_secret_post".
-	// The token endpoint takes the secret only that way.
+	// The token endpoint takes the secret only that way. "none" hands out
+	// the secret anyway, and the token endpoint takes no secret.
 	AuthMethod string
 	// NoRotate keeps the refresh token on refresh. By default each refresh
 	// gives a new one and the old one stops working.
@@ -497,7 +498,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authOK(c client, style, secret string) bool {
-	if c.secret == "" {
+	if c.secret == "" || c.authMethod == "none" {
 		return style == "none"
 	}
 	want := "basic"

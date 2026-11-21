@@ -229,6 +229,7 @@ Run stillsuit COMMAND -h for the usage of one.
   remove  Take something away from a session.
   exec    Run a shell or a command in the container of a session.
   prune   Remove the mise volumes that are no longer needed.
+  login   Log in to a remote MCP server of the config file.
   init    Not available yet.
 A bare word as the first argument that is not a command is refused. Put "--"
 in front to send a prompt to claude, for example: stillsuit -- "fix it"

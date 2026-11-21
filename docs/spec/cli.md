@@ -7,7 +7,7 @@ stillsuit COMMAND ...
 
 stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts more dirs next to it, see [Added dirs](#added-dirs).
 
-The second form runs a command, mostly on a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps`, `prune` and `init`, as the first argument. `--` as the first argument always starts a session. Any other bare word as the first argument is refused, see the rules below. See [control.md](control.md#commands).
+The second form runs a command, mostly on a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` and `init`, as the first argument. `--` as the first argument always starts a session. Any other bare word as the first argument is refused, see the rules below. See [control.md](control.md#commands).
 
 ## Flags
 

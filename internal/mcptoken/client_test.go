@@ -179,7 +179,7 @@ func TestClientProxyFromEnv(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", proxyURL[tc.https])
 	t.Setenv("HTTP_PROXY", proxyURL[tc.http])
 	t.Setenv("NO_PROXY", tc.no)
-	c := HTTPConfig{Roots: f.Roots(), dial: fakeDial(f)}
+	c := HTTPConfig{Roots: f.Roots(), Dial: fakeDial(f)}
 	if resp, err := get(t, c, "https://"+fakeHost+fakeoauth.MetadataPath); err != nil || resp.StatusCode != 200 {
 		t.Fatalf("got %v", err)
 	}

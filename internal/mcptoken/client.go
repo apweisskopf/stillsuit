@@ -30,9 +30,9 @@ type HTTPConfig struct {
 	// Proxy replaces the HTTPS_PROXY and NO_PROXY lookup of the host.
 	// Tests set it. nil means the host env.
 	Proxy func(*url.URL) (*url.URL, error)
-
-	// dial replaces the dialer. Tests of this package set it.
-	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Dial replaces the dialer. Tests set it. nil means a dialer with its
+	// own timeout.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // NewTransport returns the transport for the MCP server and its
@@ -51,7 +51,7 @@ func NewTransport(c HTTPConfig) (*http.Transport, error) {
 		}
 	}
 	proxyFor := proxyenv.SafeProxyFor(raw)
-	dial := c.dial
+	dial := c.Dial
 	if dial == nil {
 		dial = (&net.Dialer{Timeout: dialTimeout}).DialContext
 	}
