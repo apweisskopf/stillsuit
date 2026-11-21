@@ -592,6 +592,7 @@ stillsuit writes a minimal file per run. Nothing is copied from the host. It hol
 - `hasCompletedOnboarding: true`
 - `hasSeenAutoModeEntryWarning: true`
 - `projects.<resolved path>.hasTrustDialogAccepted: true`
+- `mcpServers.<name>`, one `http` entry per offered MCP server, see [mcp.md](mcp.md#in-the-container). The `url` is the address on the MCP proxy and `headers` holds the session key. Without an offered server there is no `mcpServers` key.
 
 Without them the welcome screen, the auto mode intro and the trust dialog appear. The project key must be the resolved path. Added dirs get no entry, only the project dir is trusted. On macOS `/tmp` only mounts as `/private/tmp`.
 
@@ -697,7 +698,7 @@ Rules:
 
 No egress lockdown. Only git and gh traffic to GitHub goes through the GitHub proxy. All other traffic keeps its normal path. So anything readable in the container can leak, see [overview.md](overview.md).
 
-The container reaches the host loopback through `host.containers.internal`. The GitHub proxy and the SSH agent filter listen on `127.0.0.1` only.
+The container reaches the host loopback through `host.containers.internal`. The GitHub proxy, the MCP proxy and the SSH agent filter listen on `127.0.0.1` only.
 
 SSH to the allowed hosts goes out directly, like all other traffic. The agent filter decides which logins can be signed, see [ssh.md](ssh.md).
 
@@ -707,7 +708,7 @@ SSH to the allowed hosts goes out directly, like all other traffic. The agent fi
 
 - The container gets `HTTP_PROXY` and `HTTPS_PROXY` (both cases) for all non-GitHub traffic.
 - A loopback host in a proxy URL (`localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`) is rewritten to `host.containers.internal`. Whether the container can reach such a proxy is untested, see [../testing.md](../testing.md).
-- `NO_PROXY` and `no_proxy` get the same value. It comes from `NO_PROXY`, else `no_proxy`. The entries `github.com`, `api.github.com`, `uploads.github.com`, `.github.com` and `*.github.com` are removed, so git always uses the GitHub proxy. `host.containers.internal` is added.
+- `NO_PROXY` and `no_proxy` get the same value. It comes from `NO_PROXY`, else `no_proxy`. The entries `github.com`, `api.github.com`, `uploads.github.com`, `.github.com` and `*.github.com` are removed, so git always uses the GitHub proxy. `host.containers.internal` is added. It covers the MCP proxy, so claude reaches it directly.
 - Nothing is set when the host has no proxy variable. A host `NO_PROXY` alone is not passed.
 - If the upstream proxy inspects TLS, set `proxy_ca_file`, see [image.md](image.md).
 

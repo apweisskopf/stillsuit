@@ -47,7 +47,7 @@ What stillsuit protects:
 
 What stillsuit does not protect:
 
-- Anything the container can read can be sent out. Egress is open.
+- Anything the container can read can be sent out, also what it reads from the GitHub proxy and from MCP servers. Egress is open.
 - Credentials that the container holds (AWS role credentials, GitLab session token, Claude token) can be copied.
 - Anything the agent writes to the project dir or to an added dir.
 - Anything an allowed SSH login can do on the remote host.

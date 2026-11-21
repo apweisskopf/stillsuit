@@ -73,6 +73,7 @@ func run(argv []string) int {
 		ProxyCAFile:  cfg.ProxyCAFile,
 		GitHubRules:  ghproxy.RulesFromConfig(cfg),
 		GitLab:       cfg.GitLab,
+		MCPServers:   cfg.MCPServers,
 		RebuildImage: args.RebuildImage,
 		RebuildMise:  args.RebuildMise,
 		RebuildAll:   args.RebuildAll,

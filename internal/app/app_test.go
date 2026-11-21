@@ -20,6 +20,7 @@ import (
 
 	"stillsuit/internal/awscreds"
 	"stillsuit/internal/ca"
+	"stillsuit/internal/claudedir"
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/control"
@@ -28,6 +29,7 @@ import (
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/gitlab"
 	"stillsuit/internal/image"
+	"stillsuit/internal/mcpproxy"
 	"stillsuit/internal/misevol"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
@@ -45,6 +47,10 @@ type recorder struct {
 	home    string
 	// claudeDirArgs are the claude args the claudeDir step got.
 	claudeDirArgs []string
+	// claudeMCP is the MCP part the claudeDir step got.
+	claudeMCP claudedir.MCP
+	// mcpConfig is the config the MCP proxy step got.
+	mcpConfig mcpproxy.Config
 	// repo and repoErr are returned by the repo check.
 	repo    repoResult
 	repoErr error
@@ -179,6 +185,16 @@ type fakeLog struct {
 
 func (l fakeLog) Close() error { l.r.events = append(l.r.events, "close log"); return nil }
 
+const fakeMCPKey = "mcp-session-key-0123456789abcdef"
+
+type fakeMCPProxy struct{ r *recorder }
+
+func (fakeMCPProxy) Key() string { return fakeMCPKey }
+func (fakeMCPProxy) URL(name string) string {
+	return "http://host.containers.internal:41234/mcp/" + name
+}
+func (p fakeMCPProxy) Close() error { p.r.events = append(p.r.events, "close mcp proxy"); return nil }
+
 type fakeProxy struct{ r *recorder }
 
 func (p fakeProxy) Contribution() session.Contribution {
@@ -295,8 +311,17 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 		awsCreds: func(context.Context, *session.Session, []string) (session.Contribution, *awscreds.Live, error) {
 			return session.Contribution{}, nil, r.step("aws")
 		},
-		claudeDir: func(_ context.Context, _ *session.Session, claudeArgs []string) (session.Contribution, error) {
+		startMCPProxy: func(c mcpproxy.Config) (mcpProxy, error) {
+			r.mcpConfig = c
+			if err := r.step("mcp proxy"); err != nil {
+				return nil, err
+			}
+			c.OnSecret(fakeMCPKey)
+			return fakeMCPProxy{r}, nil
+		},
+		claudeDir: func(_ context.Context, _ *session.Session, claudeArgs []string, mcp claudedir.MCP) (session.Contribution, error) {
 			r.claudeDirArgs = claudeArgs
+			r.claudeMCP = mcp
 			return session.Contribution{}, r.step("claudedir")
 		},
 		loadCA: func(string) (*ca.CA, error) { return authority, r.step("ca") },

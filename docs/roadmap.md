@@ -90,6 +90,7 @@ MCP servers, see [spec/mcp.md](spec/mcp.md):
 - Import remote HTTP servers from the host claude config. Its `~/.claude.json` has user, local and project scopes in an undocumented format.
 - Keep the tokens in the OS keychain instead of a file.
 - A logout command. Deleting the local token file is the easy part. Better is a real logout at the server: revoke the grant through the provider's revocation endpoint (RFC 7009) where one exists, then delete the file.
+- Entries in `mcp_servers` without a login. Today every entry needs an OAuth login. Such a server needs no proxy, because the container has open network access. It needs only an entry in the container claude config. The user cannot add one today, because that config is not shared with the host.
 
 Other:
 

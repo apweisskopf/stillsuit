@@ -49,6 +49,8 @@ import (
 	"stillsuit/internal/gitlab"
 	"stillsuit/internal/image"
 	"stillsuit/internal/logscrub"
+	"stillsuit/internal/mcpproxy"
+	"stillsuit/internal/mcptoken"
 	"stillsuit/internal/miseglobal"
 	"stillsuit/internal/misevol"
 	"stillsuit/internal/nfs"
@@ -83,6 +85,9 @@ type Options struct {
 	// GitLab is the gitlab section of the config. Nil turns GitLab
 	// support off: no glab call, no GitLab step, no mount.
 	GitLab *config.GitLab
+	// MCPServers are the remote MCP servers of the config. Each one with a
+	// valid login is offered to the session.
+	MCPServers []config.MCPServer
 	// RebuildImage forces an image rebuild that keeps the layer cache.
 	RebuildImage bool
 	// RebuildAll forces an image rebuild of every layer.
@@ -154,9 +159,11 @@ type steps struct {
 	writeRecord     func(dir string, r control.Record) error
 	claudeToken     func(ctx context.Context, configDir string) (session.Contribution, error)
 	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, *awscreds.Live, error)
-	claudeDir       func(ctx context.Context, s *session.Session, claudeArgs []string) (session.Contribution, error)
-	loadCA          func(dir string) (*ca.CA, error)
-	ensureImage     func(ctx context.Context, o image.Options) (image.Result, error)
+	claudeDir       func(ctx context.Context, s *session.Session, claudeArgs []string, mcp claudedir.MCP) (session.Contribution, error)
+	// startMCPProxy starts the MCP proxy for the offered servers.
+	startMCPProxy func(c mcpproxy.Config) (mcpProxy, error)
+	loadCA        func(dir string) (*ca.CA, error)
+	ensureImage   func(ctx context.Context, o image.Options) (image.Result, error)
 	// cleanImages removes the old images after a build, see image.Cleanup.
 	// Integration tests turn it off.
 	cleanImages func(ctx context.Context, o image.CleanupOptions)
@@ -213,9 +220,12 @@ func realSteps() steps {
 		claudeToken:     claudetoken.Get,
 		awsCreds:        awscreds.Write,
 		claudeDir:       claudedir.Prepare,
-		loadCA:          ca.LoadOrCreate,
-		ensureImage:     image.EnsureImage,
-		cleanImages:     image.Cleanup,
+		startMCPProxy: func(c mcpproxy.Config) (mcpProxy, error) {
+			return mcpproxy.Start(c)
+		},
+		loadCA:      ca.LoadOrCreate,
+		ensureImage: image.EnsureImage,
+		cleanImages: image.Cleanup,
 		miseStore: func(home string) *misevol.Store {
 			return misevol.New(misevol.DefaultConfig(home), nil)
 		},
@@ -623,6 +633,12 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err != nil {
 		return fail(fmt.Errorf("claude token: %w", err))
 	}
+	// The MCP logins are read at the end of this step. A server without a
+	// valid login is skipped, it never ends the start.
+	mcpServers, err := offerMCP(startCtx, o, log, log.Add)
+	if err != nil {
+		return fail(err)
+	}
 
 	authority, err := st.loadCA(filepath.Join(o.ConfigDir, "ca"))
 	if err != nil {
@@ -663,7 +679,26 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err != nil {
 		return fail(fmt.Errorf("aws credentials: %w", err))
 	}
-	dirC, err := st.claudeDir(startCtx, s, o.ClaudeArgs)
+	// The MCP proxy comes first in this step, the Claude dir needs its
+	// port and key. It outlives startCtx and stops through Close.
+	var mcp claudedir.MCP
+	if len(mcpServers) > 0 {
+		mp, err := st.startMCPProxy(mcpproxy.Config{
+			Servers:  mcpServers,
+			HTTP:     mcptoken.HTTPConfig{ProxyCAFile: o.ProxyCAFile},
+			Log:      s.Log,
+			OnSecret: log.Add,
+		})
+		if err != nil {
+			return fail(fmt.Errorf("mcp proxy: %w", err))
+		}
+		cl.add("stop mcp proxy", mp.Close)
+		mcp = claudedir.MCP{Key: mp.Key(), KeyHeader: mcpproxy.KeyHeader}
+		for _, m := range mcpServers {
+			mcp.Servers = append(mcp.Servers, claudedir.MCPServer{Name: m.Name, URL: mp.URL(m.Name)})
+		}
+	}
+	dirC, err := st.claudeDir(startCtx, s, o.ClaudeArgs, mcp)
 	if err != nil {
 		return fail(fmt.Errorf("claude dir: %w", err))
 	}

@@ -146,6 +146,28 @@ Fields:
 - A token file that is a symlink counts as no login, with a warning.
 - Neither the warning nor any error shows a value of the file.
 
+## Session start
+
+A session offers every configured server with a valid login. There is no per-session choice.
+
+For each server, at the end of step 8 of [session.md](session.md#start), after the Claude token:
+
+- stillsuit reads the token file. An access token with at least 5 minutes left is used as is. So is an access token without `expires_at`.
+- Otherwise stillsuit refreshes it, see [Refresh](#refresh).
+- A server with no file, a file that counts as no login, no usable access token and no refresh token, or a failed refresh starts without that server. stillsuit prints one stderr line and logs it:
+
+  ```
+  stillsuit: MCP server atlassian has no valid login, starting without it. Run: stillsuit login mcp atlassian
+  ```
+
+  A refresh that failed for another reason than a rejected grant, such as a network error, names the reason instead.
+- A missing or failed login never ends the start.
+- With at least one offered server, stillsuit starts the MCP proxy at the front of step 12, before it prepares the Claude dir. The Claude dir needs its port and key. It prints one line with the offered names.
+- A proxy that cannot listen ends the start with exit 1, like the GitHub proxy in step 13.
+- Stop step 3 stops the MCP proxy with the GitHub proxy and the SSH agent filter.
+
+Servers are fixed at start. There is no `mcp` kind for `add`, `remove` or `list`, because claude reads its MCP config only at start. A server that was skipped needs a login and a new session.
+
 ## Refresh
 
 The token file is the single source of the tokens. Several sessions and a login can use it at the same time.
@@ -266,14 +288,39 @@ The body never holds a token or the key. It holds no error text of the server or
 
 An open `GET` stream has no idle limit. Close ends all open connections, which also ends a request that waits for the lock or the server.
 
+## In the container
+
+The generated `~/.claude.json` gets one `mcpServers` entry per offered server, see [container.md](container.md#claudejson):
+
+```json
+{
+  "mcpServers": {
+    "atlassian": {
+      "type": "http",
+      "url": "http://host.containers.internal:41234/mcp/atlassian",
+      "headers": { "X-Stillsuit-Key": "<session key>" }
+    }
+  }
+}
+```
+
+- With no offered server there is no `mcpServers` key.
+- Nothing comes from the host claude config. MCP servers of the host claude are not in the container.
+- The tools show up in claude as `mcp__<name>__<tool>`.
+- No env var is added. The key is in this file only.
+- These entries are user scope in claude. A project `.mcp.json` with a server of the same name is project scope and wins by claude's scope order. stillsuit does not read or change that file. The configured server is then hidden in that session. The project server never gets the session key, which is only in the entry stillsuit writes.
+
 ## Logging
 
 The session log gets:
 
+- one line per offered or skipped server at start, with the reason for a skip
 - one line per proxy request: server name, method, upstream status, or the deny reason
 - one line per refresh: server name, result, new expiry time
 
 ```
+mcp: offer atlassian
+mcp: skip other no-login
 mcp: allow POST atlassian 200
 mcp: deny GET atlassian bad-key
 mcp: deny POST - not-found
@@ -296,6 +343,8 @@ A request line names the server of the path, or `-` for an unknown path. A metho
 - `upstream-tls`, `upstream-timeout` and `upstream-network` when the server cannot be reached
 - `canceled` when the container or the end of the session ended the request first
 - `shutting-down` for a request that comes after the proxy started to close
+
+A skip reason is `no-login` for a missing, unusable or rejected login, `refresh-` and the refresh reason below when a refresh failed for another cause, and `token-error` when the file or its lock cannot be used for another reason.
 
 The reason of a refresh failure is one word:
 
@@ -334,9 +383,11 @@ A running session keeps its access token in memory until it expires or the serve
 | All sessions share one login per server. The provider sees them as one app. | One login per server keeps it simple. |
 | Each login registers a new client. Old registrations and their grants stay at the provider until the developer revokes them. | The redirect port changes with each login. A logout command with revocation is on the roadmap. |
 | The callback listener of a login is on the host loopback, which the containers of running sessions reach. | A callback needs the random `state` of the login, and the code is useless without the PKCE verifier. A wrong request does not end the login. |
+| Anything the agent reads through an MCP server can be sent out. Egress is open. | The same as for every other source, see [overview.md](overview.md#accepted-risks). |
 | A running session keeps using its access token after the developer deletes the token file, until it expires or the provider rejects it. | Revoke at the provider, see [Logout](#logout). |
 | A refresh whose file write fails loses the new refresh token. A provider that rotates refresh tokens then rejects the next refresh of every session, and they count the server as logged out. | The state dir belongs to the developer, so a failed write is rare. A new login repairs every running session. |
 | Without working file locks, two processes can refresh with the same refresh token at once. A provider that rotates refresh tokens rejects the second, and may revoke the whole grant. Both sessions then count the server as logged out. | Rare, as for pins in [current-repo.md](current-repo.md#concurrent-starts). A new login repairs every running session. |
+| A project `.mcp.json` can hide a configured server by using its name. | The agent can write that file anyway. It gets no token or key that way. |
 
 ## Rejected ideas
 

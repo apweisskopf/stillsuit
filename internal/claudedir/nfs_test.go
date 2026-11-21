@@ -47,7 +47,7 @@ func TestPrepareProjectDirMode(t *testing.T) {
 			fakeNFS(t, tc.onNFS)
 			home := t.TempDir()
 			s := newTestSession(t, home)
-			if _, err := Prepare(context.Background(), s, nil); err != nil {
+			if _, err := Prepare(context.Background(), s, nil, MCP{}); err != nil {
 				t.Fatal(err)
 			}
 			projDir := filepath.Join(home, ".claude", "projects", ProjectDirName(s.ProjectPath))
@@ -75,7 +75,7 @@ func TestPrepareKeepsExistingProjectDirMode(t *testing.T) {
 	if err := os.Chmod(projDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Prepare(context.Background(), s, nil); err != nil {
+	if _, err := Prepare(context.Background(), s, nil, MCP{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := perm(t, projDir); got != 0o700 {

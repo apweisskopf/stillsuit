@@ -108,11 +108,12 @@ start                                       stop (also after a failed start)
    podman storage dirs, ro dir mounts),
    write the pin,
    print the start lines,
-   sweep dead sessions                      3. stop the GitHub proxy and the SSH agent filter
+   sweep dead sessions                      3. stop the GitHub proxy, the MCP proxy and the SSH agent filter
 4. create the session dir,                  4. revoke the GitLab session tokens
    write `session.json`                     5. delete the session dir, `stopping` last
 5. GitHub token, GitLab cleanup and mint,      before the lock is released
-   Claude token                             6. close the log
+   Claude token, MCP logins (skip a server      6. close the log
+   without a valid login)
 6. load CA, ensure image, note its ID,
    after a build remove old images and
    stale mise volumes
@@ -122,7 +123,8 @@ start                                       stop (also after a failed start)
    volume, check use and stamp, wipe if
    needed, run the install step
 8. AWS files, empty with no profile
-9. Claude dir
+9. start the MCP proxy if a server is offered,
+   Claude dir (needs the proxy port and key)
 10. start the GitHub proxy
 11. SSH dir, start the SSH agent filter, also with no SSH host
 12. start the control channel
@@ -387,7 +389,7 @@ The MCP proxy has its own boundary, the session key:
 - Each request needs the session key, 32 random bytes, compared in constant time. The key keeps out other host processes and other containers.
 - The access token never enters the container. The proxy adds it on the way out and sends it only to the origin of the configured `url`, over verified TLS. It follows no redirect.
 - The container never sees a 401 or an auth challenge, so Claude Code never starts its own OAuth flow.
-- The key goes to the log scrubber. No token or key reaches an answer body or the log.
+- The key is written to the generated `~/.claude.json` in the session dir, which only the container mounts, and to no env var. It goes to the log scrubber. No token or key reaches an answer body or the log.
 - Accepted risk: any process in the container can use the proxy with the key for the length of the session. See [mcp.md](spec/mcp.md#accepted-risks).
 
 The mise install step is a second container, before the session container:
@@ -420,7 +422,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/sshagent/rules` | bind and sign checks, no I/O |
 | `internal/ca` | stillsuit CA |
 | `internal/image` | image build and embedded files |
-| `internal/claudedir` | Claude dir prep |
+| `internal/claudedir` | Claude dir prep, including the `mcpServers` entries of `~/.claude.json` |
 | `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
 | `internal/claudetoken` | Claude token |
 | `internal/filelock` | the `flock` lock file with its wait and the no-lock fallback, shared by the pins file and the MCP token files |
@@ -458,7 +460,8 @@ Import rules:
 - `internal/mcptoken` imports `internal/session` for the state dir, `internal/proxyenv` for the upstream proxy lookup and `internal/filelock` for the refresh lock. It does not import `internal/config`. The caller passes the server name, the url and `proxy_ca_file`. It hands each token to a callback, so it does not import `internal/logscrub` either. It uses `golang.org/x/oauth2` for the refresh.
 - `internal/mcplogin` imports `internal/mcptoken` for the HTTP client, the token file and its lock. It does not import `internal/config`, the command passes the name, the url and `proxy_ca_file`. It uses `github.com/modelcontextprotocol/go-sdk` (`oauthex`) for the `WWW-Authenticate` header, the metadata types and the registration, and `golang.org/x/oauth2` for PKCE, the authorization URL and the code exchange. It reads the protected resource metadata itself, because the `resource` check of go-sdk compares exactly. It reads the authorization server metadata itself, because the error texts of go-sdk can quote the answer. Every call goes through the `internal/mcptoken` client and its dialer, so the private address guard of go-sdk never applies.
 - `internal/mcptoken/fakeoauth` imports no other stillsuit package. Tests of other packages use it as is.
-- `internal/mcpproxy` imports `internal/mcptoken` for the HTTP transport and the errors of the token source. It takes each token source through a small interface that `*mcptoken.Source` implements. It does not import `internal/config` or `internal/logscrub`. The caller passes the servers and hands the session key to the scrubber through a callback.
+- `internal/mcpproxy` imports `internal/mcptoken` for the HTTP transport, the token source and its errors. It does not import `internal/config` or `internal/logscrub`. The caller passes the servers and hands the session key to the scrubber through a callback.
+- `internal/app` wires the MCP part of a session: it builds the token sources and the proxy, reads each login at start and skips a server without one. It hands every access token, refresh token, client secret and the session key to `internal/logscrub` through callbacks. `internal/claudedir` imports neither `internal/mcptoken` nor `internal/mcpproxy`. It gets the offered servers, their container URLs, the key and the header name as plain values.
 - `internal/mcpproxy/fakemcp` imports no other stillsuit package. It takes the bearer check as a function, for example `fakeoauth.Server.Valid`.
 - `internal/picker` imports no other stillsuit package. It is the only user of `charm.land/bubbletea/v2` and `charm.land/bubbles/v2`. Their import sends no terminal query. The v1 package asked for the background color in its `init`, which would have hit every command on a terminal, so stillsuit uses v2. While a picker runs, `bubbletea` sends a few mode and keyboard queries at start and never waits for the replies. When the picker closes, it sends one DA1 query and waits up to 1 s for the reply. Terminals reply in order, so the late replies are then in and do not leak into the shell. Keys typed in that window are dropped.
 - `internal/miseglobal` imports no other stillsuit package. It takes the host env as a function and the home dir as a value, so tests pass fakes and never read the real host config. Its warning holds only the file name and the line, never the error text of the TOML library. `internal/app` calls it for the refused dir check at start and at `add dir`, and at step 10 to read the host file and write the session dir files.
