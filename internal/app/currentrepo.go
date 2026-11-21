@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"stillsuit/internal/config"
 	"stillsuit/internal/currentrepo"
@@ -60,6 +61,11 @@ type defaultGrants struct {
 	lines []string
 	// ignored are log lines, one per remote URL that points at no forge.
 	ignored []string
+	// sets are the placeholder sets per forge, see currentrepo.Sets.
+	sets map[currentrepo.Forge]map[string][]string
+	// setLines are log lines, one per placeholder and forge with its set.
+	// GitLab lines only with a gitlab section.
+	setLines []string
 	// warnings are for stderr and the log, without prefix, one per SSH
 	// remote URL that git in the session cannot use.
 	warnings []string
@@ -71,6 +77,11 @@ type defaultGrants struct {
 func buildDefaults(remotes []currentrepo.Remote, sshCheckErr error, o Options) defaultGrants {
 	var d defaultGrants
 	grants, ignored := currentrepo.Grants(remotes, repoConfig(o))
+	d.sets = currentrepo.Sets(grants)
+	d.setLines = setLines(d.sets, o.GitLab != nil)
+	// The placeholder rules take part in the matching.
+	ghRules := o.GitHubRules
+	ghRules.Sets = d.sets[currentrepo.GitHub]
 	for _, ig := range ignored {
 		d.ignored = append(d.ignored, fmt.Sprintf("ignored remote %s %s: %s",
 			currentrepo.EscapeName(ig.Remote), currentrepo.EscapeURL(currentrepo.StripURL(ig.URL)), ig.Reason))
@@ -83,7 +94,7 @@ func buildDefaults(remotes []currentrepo.Remote, sshCheckErr error, o Options) d
 		switch g.Repo.Forge {
 		case currentrepo.GitHub:
 			d.github = append(d.github, rules.DefaultGrant{Repo: g.Repo.Path, Permission: rules.Permission(g.Level), Remote: name})
-			if !ruleMatches(o.GitHubRules, g.Repo.Path) {
+			if !ruleMatches(ghRules, g.Repo.Path) {
 				d.lines = append(d.lines, fmt.Sprintf("default github %s for %s (remote %s)", g.Level, g.Repo.Path, name))
 			}
 		case currentrepo.GitLab:
@@ -120,10 +131,26 @@ func ruleMatches(c rules.Config, repo string) bool {
 	if !c.HasSection {
 		return false
 	}
-	for _, r := range c.Rules {
-		if rules.MatchRepo(r.Match, repo) {
-			return true
+	_, _, ok := c.Find(repo)
+	return ok
+}
+
+// setLines returns one line per placeholder and forge with its set, for
+// the log. The GitLab lines need a gitlab section.
+func setLines(sets map[currentrepo.Forge]map[string][]string, withGitLab bool) []string {
+	forges := []currentrepo.Forge{currentrepo.GitHub}
+	if withGitLab {
+		forges = append(forges, currentrepo.GitLab)
+	}
+	var lines []string
+	for _, f := range forges {
+		for _, p := range config.Placeholders {
+			set := "none"
+			if len(sets[f][p]) > 0 {
+				set = strings.Join(sets[f][p], ", ")
+			}
+			lines = append(lines, fmt.Sprintf("current repo: %s %s = %s", f, p, set))
 		}
 	}
-	return false
+	return lines
 }

@@ -850,6 +850,8 @@ func TestRulesAndTokenReachProxy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// No repo, so every placeholder is unresolved.
+			rc.Sets = map[string][]string{"@origin": nil, "@remotes": nil}
 			if !reflect.DeepEqual(got.Rules, rc) {
 				t.Errorf("rules = %+v, want %+v", got.Rules, rc)
 			}

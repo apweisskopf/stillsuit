@@ -122,10 +122,51 @@ Other rules:
 - The default grants and the pins still use the URLs as the host git resolves them, see [Remotes](#remotes).
 - When a second `get-url` call fails, the check is skipped with one warning line that holds the git error: `stillsuit: warning: current repo: <git error>, SSH remote check skipped`. The default grants and the pins do not change, and the start goes on.
 
+## Placeholders
+
+A rule can name the repos of the current dir with a placeholder as its whole `match`, in the `github` list and in the `gitlab` rules. The parse rules are in [cli.md](cli.md#the-github-section).
+
+```json
+"github": [
+  { "match": "@origin", "permissions": "write" },
+  { "match": "@remotes", "permissions": "read" }
+]
+```
+
+- `@origin` stands for the repos behind the remote named exactly `origin`, with case.
+- `@remotes` stands for the repos behind every remote, `origin` included.
+- Each takes the repo of every fetch and push URL of its remotes, read at start as in [Remotes](#remotes). Every other URL is ignored.
+- A placeholder in a `github` rule covers only GitHub repos. In a `gitlab` rule it covers only projects on the configured GitLab host.
+- A repo behind several remotes is in `@remotes` once. It is in `@origin` when one of its remotes is `origin`.
+- A placeholder rule matches a repo in its set, compared without case: `<owner>/<repo>` on GitHub, the project path without the context root on GitLab.
+- Only the current dir counts. Repos in `--add-dir` dirs and in dirs added during the session are never in a set.
+- The sets are fixed at start. A placeholder rule added during the session uses them. The session never reads `.git/config` again.
+- A placeholder rule is an ordinary rule. The first matching rule decides. A wildcard rule in front of it wins for the current repo: with `*/* read` then `@origin write`, the origin repo gets `read`.
+- `@remotes write` gives write to every repo behind a remote, upstream included. For a fork, write `@origin write` then `@remotes read`.
+
+A placeholder is unresolved when its set is empty for its forge:
+
+- the current dir is not the top level of a git work tree, or not in a git repo
+- `git` is missing on the host, or git fails
+- the repo has no `origin` remote, for `@origin`
+- no URL of the remotes points at that forge
+
+An unresolved placeholder rule matches nothing. It never acts as a wildcard. It keeps its rule number, so the numbers of later rules do not shift. In the `gitlab` rules it gets no `matches no project` warning.
+
+The session log gets one line per placeholder and forge with its set, on every start. Several repos are joined with `, ` in byte order of the lowercase path. The GitLab lines need a `gitlab` section. The lines never go to stderr.
+
+```
+current repo: github @origin = me/app
+current repo: github @remotes = me/app, up/app
+current repo: gitlab @origin = none
+current repo: gitlab @remotes = none
+```
+
 ## Order versus rules
 
 The default grant is the last step of the access decision. It applies only when no rule matches.
 
+- Placeholder rules are rules too. A repo that a placeholder rule matches gets no default.
 - GitHub: the proxy checks the session rules first. These are the config rules plus the rules added to a running session. The first matching rule decides, even when it grants less than the default. Only a repo that no rule matches gets the default level, see [github-proxy.md](github-proxy.md#access-rules).
 - GitLab: a project that a rule matches gets the level of the rule. A project that no rule matches gets the default level, see [gitlab.md](gitlab.md#mint).
 - A default of `no` takes nothing away from a rule.

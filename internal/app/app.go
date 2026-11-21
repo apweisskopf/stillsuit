@@ -504,6 +504,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	for _, l := range defaults.ignored {
 		fmt.Fprintln(log, l)
 	}
+	for _, l := range defaults.setLines {
+		fmt.Fprintln(log, l)
+	}
 	for _, l := range defaults.lines {
 		fmt.Fprintf(o.Stderr, "stillsuit: %s\n", l)
 		fmt.Fprintln(log, l)
@@ -582,6 +585,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		}
 		tok, err := st.gitlabStart(startCtx, gitlab.Config{
 			GitLab:      o.GitLab,
+			Sets:        defaults.sets[currentrepo.GitLab],
 			Defaults:    defaults.gitlab,
 			HostToken:   gitlabHostToken,
 			SessionID:   filepath.Base(s.Dir),
@@ -672,6 +676,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// grants join the rules here, see the live rules of ghproxy.
 	proxyRules := o.GitHubRules
 	proxyRules.Defaults = defaults.github
+	proxyRules.Sets = defaults.sets[currentrepo.GitHub]
 	px, err := st.startProxy(context.Background(), ghproxy.Config{
 		CA:          authority,
 		Token:       ghTok,

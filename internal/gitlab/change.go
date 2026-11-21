@@ -175,26 +175,27 @@ func (ch *change) undo(r record) {
 	}
 }
 
-// match sorts the projects into the permission sets by the rules and the
-// default grants of the start. Each rule that matches no project gets a
-// warning, except the rule with the number skip. It returns which rules,
-// numbered from 1, matched.
+// match sorts the projects into the permission sets by the rules, the
+// placeholder sets and the default grants of the start. Each rule that
+// matches no project gets a warning, except the rule with the number skip
+// and a placeholder with an empty set. It returns which rules, numbered
+// from 1, matched.
 func (ch *change) match(rs []ListRule, projects []project, skip int) (map[string][]project, []bool, error) {
 	hit := make([]bool, len(rs)+1)
 	for i := range hit {
 		hit[i] = true
 	}
 	list := ruleList(rs)
-	sets, err := matchProjects(list, projects, func(n int, match string) {
+	sets, err := matchProjects(list, ch.l.cfg.Sets, projects, func(n int, match string, quiet bool) {
 		hit[n] = false
-		if n != skip {
+		if n != skip && !quiet {
 			ch.warn(fmt.Sprintf("gitlab: rule %d (%s) matches no project", n, clean(match)))
 		}
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := applyDefaults(ch.l.cfg.Defaults, list, projects, sets, ch.warn, func(line string) { ch.logf("%s", line) }); err != nil {
+	if _, err := applyDefaults(ch.l.cfg.Defaults, list, ch.l.cfg.Sets, projects, sets, ch.warn, func(line string) { ch.logf("%s", line) }); err != nil {
 		return nil, nil, err
 	}
 	return sets, hit, nil

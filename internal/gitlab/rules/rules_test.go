@@ -66,7 +66,7 @@ func TestFind(t *testing.T) {
 		"other/app":        Read,
 		"other/sub/secret": Read,
 	} {
-		i, ok := Find(rs, path)
+		i, ok := Find(rs, nil, path)
 		if !ok || rs[i].Permissions != want {
 			t.Errorf("Find(%q) = %d, %v, want a rule with %q", path, i, ok, want)
 		}
@@ -75,19 +75,19 @@ func TestFind(t *testing.T) {
 
 func TestFindFirstMatchWins(t *testing.T) {
 	rs := []Rule{{"team/app", Read}, {"team/**", Write}}
-	if i, ok := Find(rs, "team/app"); !ok || i != 0 {
+	if i, ok := Find(rs, nil, "team/app"); !ok || i != 0 {
 		t.Errorf("got %d, %v, want the first rule", i, ok)
 	}
-	if i, ok := Find(rs, "team/lib"); !ok || i != 1 {
+	if i, ok := Find(rs, nil, "team/lib"); !ok || i != 1 {
 		t.Errorf("got %d, %v, want the second rule", i, ok)
 	}
 }
 
 func TestFindNoMatch(t *testing.T) {
-	if i, ok := Find([]Rule{{"team/*", Write}}, "other/app"); ok || i != -1 {
+	if i, ok := Find([]Rule{{"team/*", Write}}, nil, "other/app"); ok || i != -1 {
 		t.Errorf("got %d, %v, want no match", i, ok)
 	}
-	if _, ok := Find(nil, "team/app"); ok {
+	if _, ok := Find(nil, nil, "team/app"); ok {
 		t.Error("no rules must not match")
 	}
 }
@@ -144,5 +144,31 @@ func TestTokenPermissionsCopy(t *testing.T) {
 	p[0] = "changed"
 	if q, _ := TokenPermissions(Read); q[0] != "download_code" {
 		t.Errorf("the table was changed: %v", q)
+	}
+}
+
+func TestFindPlaceholder(t *testing.T) {
+	rs := []Rule{{"@origin", Write}, {"team/*", Read}, {"@remotes", Read}}
+	sets := map[string][]string{"@origin": {"Team/App"}, "@remotes": {"Team/App", "up/sub/app"}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"team/app", 0},   // in the set, compared without case
+		{"team/lib", 1},   // not in the set of @origin, the wildcard
+		{"up/sub/app", 2}, // in @remotes only
+		{"other/app", -1},
+	} {
+		if i, _ := Find(rs, sets, tc.path); i != tc.want {
+			t.Errorf("Find(%q) = %d, want %d", tc.path, i, tc.want)
+		}
+	}
+	// An unresolved placeholder matches nothing, never every project, and
+	// keeps the numbers of the later rules.
+	if i, ok := Find(rs, map[string][]string{"@remotes": {"x/y"}}, "x/y"); !ok || i != 2 {
+		t.Errorf("unresolved @origin: got %d, %v, want rule index 2", i, ok)
+	}
+	if _, ok := Find([]Rule{{"@origin", Read}}, nil, "@origin"); ok {
+		t.Error("a placeholder with no set must match nothing")
 	}
 }

@@ -115,6 +115,7 @@ The file is read strictly. These are errors, and the message names the file:
 - an empty or duplicated profile name. A duplicate `--aws-profile` flag is not an error, it counts once.
 - a relative `proxy_ca_file` after `~/` expansion
 - a `github` rule with unknown keys, a missing `match` or `permissions`, or an unknown permission name
+- a `github` or `gitlab` match that starts with `@` and is not exactly `@origin` or `@remotes`, for example `@Origin`, `@upstream` or `@origin/*`: `github rule 2: unknown placeholder "@upstream"`
 - a `github` match that is not `owner/repo`, that has an empty part, that has a character other than letters, digits, `-`, `_`, `.` and `*`, or that has a `.` in the owner part. GitHub owner names have no dots.
 - a `gitlab` value that is not an object, unknown keys in it, a missing `host`, or a rule that breaks the [GitLab rules](#the-gitlab-section)
 - a `current_repo` value that is not an object, unknown keys in it or in a forge object, or a level other than `no`, `read` or `write`. Levels are lowercase, so `Write` is an error.
@@ -133,6 +134,7 @@ The file is read strictly. These are errors, and the message names the file:
 ```
 
 - Each rule has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`).
+- `match` can also be a placeholder for the repos of the current dir: `@origin` or `@remotes`, see [current-repo.md](current-repo.md#placeholders). A placeholder is the whole `match` and lowercase. Any other `match` that starts with `@` is an error.
 - The first matching rule wins. A repo that matches no rule gets the default grant if it is a remote of the current repo, see [current-repo.md](current-repo.md). Every other repo is denied, reads included.
 - A missing section or an empty list is valid. Only the default grant for the current repo then applies, see [current-repo.md](current-repo.md). Every other repo is denied. The message says `no github section` for a missing section and `no github rule matches` for an empty list.
 - A rule that matches the current repo wins over the default grant, also when it grants less.
@@ -160,7 +162,8 @@ The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md
 - The host name is compared without case and lowercased when the config is loaded. The context root keeps its case.
 - The host name must not be `github.com`, `api.github.com`, `uploads.github.com` or a subdomain of `github.com`.
 - `rules` is a list. Each rule has `match` and `permissions` (`read` or `write`) and no other key. A missing `rules` counts as an empty list.
-- `match` is `**` alone or has at least two segments split by `/`. A segment is not empty and uses letters, digits, `-`, `_`, `.` and `*`. A `**` segment is allowed, but `**` must be a whole segment. `***` is an error.
+- `match` can be a placeholder, `@origin` or `@remotes`, with the rules of [The `github` section](#the-github-section). It covers only projects on the configured host.
+- Any other `match` is `**` alone or has at least two segments split by `/`. A segment is not empty and uses letters, digits, `-`, `_`, `.` and `*`. A `**` segment is allowed, but `**` must be a whole segment. `***` is an error.
 - An empty `rules` list is valid. Only the default grant for the current repo then applies, see [current-repo.md](current-repo.md).
 
 The meaning of the rules is in [gitlab.md](gitlab.md#rules).

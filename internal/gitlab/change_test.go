@@ -37,6 +37,12 @@ type liveTest struct {
 // and other/x (6) and the rules, and writes the token file like the app.
 func startLive(t *testing.T, rs ...ruleArg) *liveTest {
 	t.Helper()
+	return startLiveSets(t, nil, rs...)
+}
+
+// startLiveSets is startLive with placeholder sets.
+func startLiveSets(t *testing.T, sets map[string][]string, rs ...ruleArg) *liveTest {
+	t.Helper()
 	f := newFakeGitLab(t)
 	f.addNamed(project{4, "team/app"}, project{5, "team/lib"}, project{6, "other/x"})
 	log := &syncBuffer{}
@@ -45,6 +51,7 @@ func startLive(t *testing.T, rs ...ruleArg) *liveTest {
 		crs = append(crs, rule(r[0], r[1]))
 	}
 	cfg := f.testConfig(t, log, crs...)
+	cfg.Sets = sets
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "gitlab"), 0o700); err != nil {
 		t.Fatal(err)

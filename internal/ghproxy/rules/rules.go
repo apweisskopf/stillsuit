@@ -58,7 +58,8 @@ func (p Permission) grants(need Permission) bool {
 // Rule is one entry of the github section of the config.
 type Rule struct {
 	// Match is "owner/repo". A "*" stands for any run of characters,
-	// also none, inside one name.
+	// also none, inside one name. A match that starts with "@" is a
+	// placeholder, see Config.Sets.
 	Match      string
 	Permission Permission
 }
@@ -84,6 +85,9 @@ type Config struct {
 	// Defaults are checked after the rules. They hold one entry per
 	// repo. Should a repo appear twice, the first entry decides.
 	Defaults []DefaultGrant
+	// Sets holds the repos of each placeholder, keyed by the placeholder,
+	// for example "@origin". They are fixed at start.
+	Sets map[string][]string
 }
 
 // Request is what the proxy knows about one request.
@@ -269,7 +273,7 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 	var by string
 	n, rule, ok := 0, Rule{}, false
 	if cfg.HasSection {
-		n, rule, ok = cfg.find(t.repo)
+		n, rule, ok = cfg.Find(t.repo)
 	}
 	def, hasDef := DefaultGrant{}, false
 	if ok {

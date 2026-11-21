@@ -43,6 +43,10 @@ var errListTimeout = errors.New("project list timeout")
 type Config struct {
 	// GitLab is the gitlab section of the config.
 	GitLab *config.GitLab
+	// Sets holds the project paths of each placeholder, keyed by the
+	// placeholder, for example "@origin". The paths have no context root.
+	// They are fixed at start.
+	Sets map[string][]string
 	// Defaults are the default grants for the current repo. They apply to
 	// a project that no rule matches. The caller builds them from the
 	// remotes of the current dir. Empty when there is none.
@@ -228,13 +232,15 @@ func listProjects(ctx context.Context, c *client) ([]project, error) {
 }
 
 // matchProjects sorts the projects into the permission sets by the first
-// matching rule. Each set is sorted by project id. unused is called for
-// each rule, numbered from 1, that matches no project.
-func matchProjects(rs []rules.Rule, projects []project, unused func(n int, match string)) (map[string][]project, error) {
+// matching rule. placeholders holds the paths of each placeholder. Each
+// set is sorted by project id. unused is called for each rule, numbered
+// from 1, that matches no project. quiet is true for a placeholder with
+// an empty set, which gets no warning.
+func matchProjects(rs []rules.Rule, placeholders map[string][]string, projects []project, unused func(n int, match string, quiet bool)) (map[string][]project, error) {
 	sets := map[string][]project{}
 	hit := make([]bool, len(rs))
 	for _, p := range projects {
-		i, ok := rules.Find(rs, p.Path)
+		i, ok := rules.Find(rs, placeholders, p.Path)
 		if !ok {
 			continue
 		}
@@ -247,13 +253,24 @@ func matchProjects(rs []rules.Rule, projects []project, unused func(n int, match
 	}
 	for i, r := range rs {
 		if !hit[i] {
-			unused(i+1, r.Match)
+			unused(i+1, r.Match, unresolved(r.Match, placeholders))
 		}
 	}
 	for _, s := range sets {
 		slices.SortFunc(s, func(a, b project) int { return cmp.Compare(a.ID, b.ID) })
 	}
 	return sets, nil
+}
+
+// unresolved reports whether match is a placeholder with an empty set.
+func unresolved(match string, placeholders map[string][]string) bool {
+	return config.IsPlaceholder(match) && len(placeholders[match]) == 0
+}
+
+// anyResolved reports whether a rule can match a project: a plain rule,
+// or a placeholder with a set.
+func anyResolved(rs []rules.Rule, placeholders map[string][]string) bool {
+	return slices.ContainsFunc(rs, func(r rules.Rule) bool { return !unresolved(r.Match, placeholders) })
 }
 
 // hasDefault reports whether a default grant gives read or write.
@@ -294,7 +311,7 @@ func projectIndex(projects []project, path string) int {
 // names no project of the list gets a warning. It returns the defaults
 // that were applied. Each gets one log line.
 // warnf gets each warning, logf each log line.
-func applyDefaults(ds []DefaultGrant, rs []rules.Rule, projects []project, sets map[string][]project, warnf, logf func(string)) ([]DefaultGrant, error) {
+func applyDefaults(ds []DefaultGrant, rs []rules.Rule, placeholders map[string][]string, projects []project, sets map[string][]project, warnf, logf func(string)) ([]DefaultGrant, error) {
 	var granted []DefaultGrant
 	for _, d := range firstDefaults(ds) {
 		if _, ok := rules.TokenPermissions(d.Level); !ok {
@@ -306,7 +323,7 @@ func applyDefaults(ds []DefaultGrant, rs []rules.Rule, projects []project, sets 
 			continue
 		}
 		p := projects[i]
-		if _, ok := rules.Find(rs, p.Path); ok {
+		if _, ok := rules.Find(rs, placeholders, p.Path); ok {
 			continue
 		}
 		sets[d.Level] = append(sets[d.Level], p)

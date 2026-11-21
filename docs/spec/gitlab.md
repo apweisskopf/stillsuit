@@ -68,6 +68,7 @@ The context root keeps its case. git and `glab` compare it with case, so a remot
 - A `**` segment stands for any number of whole segments, also none. `team/**` matches `team/app` and `team/sub/app`. `**` alone matches every project.
 - `**` must be a whole segment. `a**` or `**b` is a config error.
 - Matching ignores case. GitLab paths are case-insensitive.
+- `match` can also be a placeholder, `@origin` or `@remotes`, for the projects on the configured host behind the remotes of the current dir, see [current-repo.md](current-repo.md#placeholders). It matches the project paths of its set, without the context root, compared without case. With an empty set it matches nothing and keeps its number.
 - The first rule that matches a project wins. Later rules are not looked at, even if they grant more.
 - A project that matches no rule gets the default level when the current repo has a remote for it, see [current-repo.md](current-repo.md). Any other project gets no access.
 
@@ -132,8 +133,8 @@ The session id is the random part of the session dir name, see [session.md](sess
 
 At start, after the [cleanup](#cleanup):
 
-1. List the projects the developer is a member of. Membership through a group counts. stillsuit builds each page URL itself: `GET /api/v4/projects?membership=true&simple=true&order_by=id&sort=asc&per_page=100&id_after=<n>`. The first page has no `id_after`. Each next page uses the highest id of the page before. The list ends with a page of fewer than 100 projects. A page with an id not above `id_after` is an error.
-2. Match each project's `path_with_namespace` against the rules. The first match gives `read` or `write`. A project with no match gets the default level of the current repo when its path equals a default grant, compared without case. A level of `no`, or no default grant, leaves it out.
+1. List the projects the developer is a member of. Membership through a group counts. stillsuit builds each page URL itself: `GET /api/v4/projects?membership=true&simple=true&order_by=id&sort=asc&per_page=100&id_after=<n>`. The first page has no `id_after`. Each next page uses the highest id of the page before. The list ends with a page of fewer than 100 projects. A page with an id not above `id_after` is an error. The list is skipped when no rule can match and no default grant gives `read` or `write`. A placeholder rule with an empty set cannot match.
+2. Match each project's `path_with_namespace` against the rules, placeholder rules included. The first match gives `read` or `write`. A project with no match gets the default level of the current repo when its path equals a default grant, compared without case. A level of `no`, or no default grant, leaves it out.
 3. Write the pending [token record](#token-record).
 4. Mint the token with `POST /api/v4/user/personal_access_tokens`, `Content-Type: application/json`.
 
@@ -405,9 +406,9 @@ Basic auth works with user `oauth2` and the token. Not verified: whether the tok
 | the host token is rejected (401) or lacks `api` (403) | start error, exit 1, with a hint, see [Host token](#host-token) |
 | the project list fails | start error, exit 1 |
 | the first project list page answers 404 or a redirect (3xx) | the project list fails. The message says to check the context root in `gitlab.host` |
-| a rule matches no project | one warning line per rule, with its number and `match`. The start goes on |
+| a rule matches no project | one warning line per rule, with its number and `match`. The start goes on. A placeholder rule whose set holds only projects missing from the project list gets it too. A placeholder rule with an empty set gets none, the session log already shows its set as `none` |
 | a default grant of `read` or `write` names a project that is not in the project list | one warning line with the project path and the remote. The start goes on |
-| no project matches any rule or default grant | one warning line, only when the config has rules or a default grant names a project. Nothing is minted. The mount, the env and the git config are set all the same, see [In the container](#in-the-container) |
+| no project matches any rule or default grant | one warning line, only when the config has a rule that can match or a default grant names a project. A placeholder rule with an empty set cannot match. Nothing is minted. The mount, the env and the git config are set all the same, see [In the container](#in-the-container) |
 | the pending record cannot be written | start error, exit 1. Nothing is minted |
 | the token record or `gitlab/token` cannot be written after the mint | start error, exit 1. The token is revoked as at exit |
 | the mint fails or times out | start error, exit 1, with the GitLab status and message. The pending record is handled as at exit |

@@ -111,7 +111,9 @@ func Open(ctx context.Context, cfg Config) (*Live, error) {
 
 	rs := ruleList(l.rules)
 	var projects []project
-	if len(rs) > 0 || hasDefault(cfg.Defaults) {
+	// A placeholder with an empty set cannot match, so it needs no list.
+	active := anyResolved(rs, cfg.Sets) || hasDefault(cfg.Defaults)
+	if active {
 		if projects, err = listProjects(ctx, c); err != nil {
 			return nil, withHint(err, host)
 		}
@@ -119,13 +121,15 @@ func Open(ctx context.Context, cfg Config) (*Live, error) {
 	l.projects = projects
 	warnf := func(msg string) { warn(cfg, msg) }
 	logf := func(line string) { fmt.Fprintln(cfg.Log, line) }
-	sets, err := matchProjects(rs, projects, func(n int, match string) {
-		warnf(fmt.Sprintf("gitlab: rule %d (%s) matches no project", n, clean(match)))
+	sets, err := matchProjects(rs, cfg.Sets, projects, func(n int, match string, quiet bool) {
+		if !quiet {
+			warnf(fmt.Sprintf("gitlab: rule %d (%s) matches no project", n, clean(match)))
+		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	granted, err := applyDefaults(cfg.Defaults, rs, projects, sets, warnf, logf)
+	granted, err := applyDefaults(cfg.Defaults, rs, cfg.Sets, projects, sets, warnf, logf)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +137,7 @@ func Open(ctx context.Context, cfg Config) (*Live, error) {
 		cfg.OnDefaults(listDefaults(cfg.Defaults, projects))
 	}
 	if len(sets[rules.Read]) == 0 && len(sets[rules.Write]) == 0 {
-		if len(rs) > 0 || hasDefault(cfg.Defaults) {
+		if active {
 			warnf("gitlab: no project matches any rule or default grant, no token minted")
 		}
 		return l, nil

@@ -374,6 +374,7 @@ The default grants for the current repo are not rules, see [current-repo.md](cur
 ### add github
 
 - MATCH and PERMISSIONS follow the rules of the `github` section, see [cli.md](cli.md#the-github-section). A bad rule is an error with exit code 2.
+- MATCH can be a placeholder, `@origin` or `@remotes`. It uses the sets of the start, see [current-repo.md](current-repo.md#placeholders). The session never reads `.git/config` again.
 - The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. A rule added during a session is meant to apply now. At the end it would often sit behind a wider rule and never match.
 - A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
 - The first rule added to a session without a `github` section starts the list. From then on, denials say `no github rule matches` and no longer `no github section`.
@@ -383,9 +384,10 @@ The default grants for the current repo are not rules, see [current-repo.md](cur
 ### remove github
 
 - Removes the rules whose match equals MATCH, compared without case.
+- MATCH is checked first, with the rules of `add github`. So `@Origin` is an error with exit code 2. A placeholder rule is removed by its match like any rule.
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
 - Rules from the config can be removed too. Removing the last rule leaves an empty list. That denies all GitHub access, except what a default grant allows. The command prints `No github rule is left, all GitHub access is denied`, followed by `except the default grant for the current repo` when one default grant is active, or `except the default grants for the current repo` when several are.
-- A remove can widen access. The first matching rule wins, so a repo falls through to the next rule that matches. With the rules `myorg/secret read` and `myorg/* write`, removing `myorg/secret` gives `myorg/secret` write access. Removing an added rule can also bring back a default grant that the rule lowered.
+- A remove can widen access. The first matching rule wins, so a repo falls through to the next rule that matches. With the rules `myorg/secret read` and `myorg/* write`, removing `myorg/secret` gives `myorg/secret` write access. With `@origin read` in front of `@remotes write`, removing `@origin` gives the origin repo write access. Removing an added rule can also bring back a default grant that the rule lowered.
 - A remove never removes the default grant. To start without it, set its level to `no` in the config, see [current-repo.md](current-repo.md).
 
 What remove does not take back, an accepted risk:
@@ -488,10 +490,11 @@ A session without a `gitlab` section has no host and no host token. `add gitlab`
 ### add gitlab
 
 - MATCH and PERMISSIONS follow the rules of the `gitlab` section, see [cli.md](cli.md#the-gitlab-section). A bad rule is an error with exit code 2.
+- MATCH can be a placeholder, as for [add github](#add-github). It uses the sets of the start.
 - The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. This is the same as for GitHub, see [add github](#add-github).
 - A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
 - The session lists the projects again, matches them against the new rules and the default grants, and mints a new token, see [gitlab.md](gitlab.md#changes-during-a-session).
-- A new rule that matches no project is an error with exit code 1. Nothing changes. The message names the match.
+- A new rule that matches no project is an error with exit code 1. Nothing changes. The message names the match. This holds for a placeholder with an empty set too.
 - The command prints the number of projects per permission set of the new token.
 - An added rule wins over the default grant for the projects it matches, also when it grants less. So `add gitlab` can lower a default grant.
 
@@ -499,6 +502,7 @@ A session without a `gitlab` section has no host and no host token. `add gitlab`
 
 - Removes the rules whose match equals MATCH, compared without case.
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
+- MATCH is checked first, as for [remove github](#remove-github). A placeholder rule is removed by its match like any rule.
 - Rules from the config can be removed too.
 - The session does not list the projects again. It uses the project list of the start or of the last kept add. A remove only takes rules away, so a new list could only add projects that no rule asked for at that time.
 - The session first deletes the token file and revokes the old token. Then it mints a new token for the rules that are left, see [gitlab.md](gitlab.md#on-remove). The agent has no GitLab token for a moment.

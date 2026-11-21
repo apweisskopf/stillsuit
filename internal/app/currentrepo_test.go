@@ -533,3 +533,54 @@ func TestSSHWarningsAndGitErrorWithAllLevelsNo(t *testing.T) {
 		t.Errorf("err %v, stderr:\n got %q\nwant %q", res.err, res.stderr, want)
 	}
 }
+
+// The placeholder sets come from the one read of the remotes. They reach
+// the proxy and the mint, and the log gets one line per placeholder and
+// forge. A repo that a placeholder rule matches gets no default line.
+func TestPlaceholderSetsReachProxyMintAndLog(t *testing.T) {
+	r := &recorder{}
+	r.repo = repoResult{remotes: []currentrepo.Remote{
+		remote("origin", "https://github.com/me/app"),
+		remote("upstream", "https://github.com/up/app", "https://github.com/Me/App"),
+		remote("other", "https://github.com/x/y"),
+		remote("lab", "https://gitlab.example.test/g/p.git"),
+	}}
+	res := runWithRepo(t, r, Options{
+		GitLab:      &config.GitLab{Host: "gitlab.example.test"},
+		GitHubRules: rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "@origin", Permission: rules.PermWrite}}},
+	})
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	wantGH := map[string][]string{"@origin": {"me/app"}, "@remotes": {"me/app", "up/app", "x/y"}}
+	if !reflect.DeepEqual(res.proxy.Rules.Sets, wantGH) {
+		t.Errorf("github sets: %v", res.proxy.Rules.Sets)
+	}
+	if want := map[string][]string{"@origin": nil, "@remotes": {"g/p"}}; !reflect.DeepEqual(r.gitlabConfig.Sets, want) {
+		t.Errorf("gitlab sets: %v", r.gitlabConfig.Sets)
+	}
+	want := "stillsuit: default github read for up/app (remote upstream)\n" +
+		"stillsuit: default github read for x/y (remote other)\n"
+	if res.stderr != want {
+		t.Errorf("stderr:\n got %q\nwant %q", res.stderr, want)
+	}
+	lines := "current repo: github @origin = me/app\n" +
+		"current repo: github @remotes = me/app, up/app, x/y\n" +
+		"current repo: gitlab @origin = none\n" +
+		"current repo: gitlab @remotes = g/p\n"
+	if !strings.Contains(r.log.String(), lines) {
+		t.Errorf("log:\n%s", r.log.String())
+	}
+
+	// No repo: every set is none. No gitlab section: no GitLab lines.
+	r = &recorder{}
+	res = runWithRepo(t, r, Options{})
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	l := r.log.String()
+	if !strings.Contains(l, "current repo: github @origin = none\ncurrent repo: github @remotes = none\n") ||
+		strings.Contains(l, "gitlab @") || strings.Contains(res.stderr, "current repo") {
+		t.Errorf("log:\n%s\nstderr %q", l, res.stderr)
+	}
+}

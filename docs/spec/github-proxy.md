@@ -51,7 +51,9 @@ The `github` section of the config file (`~/.config/stillsuit/config.json`, or t
 
 - `match` is `owner/repo`. A `*` stands for any run of characters, also none, inside one name. It never crosses the `/`. Matching ignores case.
 - A `match` with a `.` in the owner part is a config error, because owner names have no dots, see [cli.md](cli.md).
-- The first rule that matches the repo wins. Later rules are not looked at, even if they grant more. So a narrow rule can sit in front of a wide one.
+- `match` can also be a placeholder, `@origin` or `@remotes`, for the GitHub repos behind the remotes of the current dir, see [current-repo.md](current-repo.md#placeholders). A placeholder rule matches the repos of its set, compared without case. With an empty set it matches nothing and keeps its number.
+- The first rule that matches the repo wins. Later rules are not looked at, even if they grant more. So a narrow rule can sit in front of a wide one. This holds for placeholder rules too.
+- Checks that count rules count every rule: the repo-less reads, and the GraphQL pre-checks before a node lookup. A placeholder rule counts like a plain rule, also with an empty set and also when an earlier rule shadows all its repos. It grants no repo then, so the repo check after the pre-check denies.
 - A repo that matches no rule gets the default grant when it is the current repo, see [Default grant](#default-grant). Any other repo is denied entirely, reads included.
 - No `github` section, or an empty list, denies every repo except the default grant.
 
@@ -215,7 +217,7 @@ A search that breaks these rules is denied with rule `search`, in the `no rule a
 
 These rules apply to requests inside an intercepted `CONNECT` to `github.com:443`, `api.github.com:443` or `uploads.github.com:443`. Every other `CONNECT` target is a plain tunnel with no token, see [Interception and tunnels](#interception-and-tunnels). Inside an intercepted connection, everything not listed here is denied. The decision uses the host, the method, the path, the query and, for GraphQL and git push, the body. `gh` never sends a body with a REST read, so a `GET` or `HEAD` on `api.github.com` with a body is denied. This also holds for a chunked body of unknown length.
 
-Every allow below also needs a matching [access rule](#access-rules), or the [default grant](#default-grant), with the permission shown. Rows marked write need the `write` permission, all others need `read`.
+Every allow below also needs a matching [access rule](#access-rules), a placeholder rule included, or the [default grant](#default-grant), with the permission shown. Rows marked write need the `write` permission, all others need `read`.
 
 | Host | Request | Permission | Rule name |
 | --- | --- | --- | --- |
@@ -459,7 +461,7 @@ stillsuit: denied by GitHub proxy: no rule allows GET /search/issues: a read mus
 stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request to a repo
 ```
 
-- Rules are counted from 1 in the order of the session list. It starts as the config list and changes with `stillsuit add github` and `remove github`. The text shows the number and the `match` value.
+- Rules are counted from 1 in the order of the session list. It starts as the config list and changes with `stillsuit add github` and `remove github`. The text shows the number and the `match` value. A placeholder rule shows its placeholder: `POST /repos/me/app/releases needs permission write, rule 2 (@remotes) grants read`.
 - The last form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
 - The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule or the default grant matched with too little. `no github rule matches` and `no github section` mean that neither a rule nor the default grant covers the repo.
 - A GraphQL query names the repo of the root that failed.

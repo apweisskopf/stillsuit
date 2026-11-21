@@ -1,16 +1,29 @@
 package rules
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
-// find returns the first rule that matches repo and its number, counted
+// Find returns the first rule that matches repo and its number, counted
 // from 1. Later rules are not looked at, even if they grant more.
-func (c Config) find(repo string) (int, Rule, bool) {
+func (c Config) Find(repo string) (int, Rule, bool) {
 	for i, r := range c.Rules {
-		if MatchRepo(r.Match, repo) {
+		if c.matches(r.Match, repo) {
 			return i + 1, r, true
 		}
 	}
 	return 0, Rule{}, false
+}
+
+// matches reports whether a rule match covers repo. A placeholder, a
+// match that starts with "@", covers the repos of its set, compared
+// without case. A placeholder with no set matches nothing.
+func (c Config) matches(match, repo string) bool {
+	if strings.HasPrefix(match, "@") {
+		return slices.ContainsFunc(c.Sets[match], func(s string) bool { return strings.EqualFold(s, repo) })
+	}
+	return MatchRepo(match, repo)
 }
 
 // anyGrants reports whether at least one rule grants need.
@@ -47,7 +60,7 @@ func (c Config) findDefault(repo string) (DefaultGrant, bool) {
 func (c Config) anyDefaultGrants(need Permission) bool {
 	for _, g := range c.Defaults {
 		if c.HasSection {
-			if _, _, ok := c.find(g.Repo); ok {
+			if _, _, ok := c.Find(g.Repo); ok {
 				continue
 			}
 		}

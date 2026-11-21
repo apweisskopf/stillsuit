@@ -295,8 +295,12 @@ func CheckGitHubRule(match, permissions string) error {
 	return nil
 }
 
-// CheckGitHubMatch checks the match of a github rule, see checkMatch.
+// CheckGitHubMatch checks the match of a github rule: a placeholder, or
+// see checkMatch.
 func CheckGitHubMatch(match string) error {
+	if IsPlaceholder(match) {
+		return checkPlaceholder(match)
+	}
 	return checkMatch(match)
 }
 

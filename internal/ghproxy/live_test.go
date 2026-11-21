@@ -544,3 +544,42 @@ func TestLiveRemoveLastRuleDefaults(t *testing.T) {
 		}
 	}
 }
+
+// Placeholder rules added and removed in a session resolve against the
+// sets of the start. A remove can widen access. A bad placeholder is a
+// usage error.
+func TestLivePlaceholders(t *testing.T) {
+	h := newHarness(t, withRules(rules.Config{
+		HasSection: true,
+		Rules:      []rules.Rule{{Match: "@origin", Permission: rules.PermRead}},
+		Sets:       map[string][]string{"@origin": {"me/app"}, "@remotes": {"me/app", "up/app"}},
+	}))
+	release := func(repo string) (int, string) {
+		return h.send("POST", "https://api.github.com/repos/"+repo+"/releases", "application/json", "{}")
+	}
+	if res := h.add("@remotes", "write", true); res.Number != 2 {
+		t.Errorf("add: %+v", res)
+	}
+	if code, body := release("up/app"); code != 200 {
+		t.Errorf("up/app: got %d %q", code, body)
+	}
+	code, body := release("me/app")
+	if want := denyPre + "POST /repos/me/app/releases needs permission write, rule 1 (@origin) grants read\n"; code != 403 || body != want {
+		t.Errorf("me/app: got %d %q", code, body)
+	}
+	h.wantLog("control: github rules 1=@origin:read 2=@remotes:write",
+		"ghproxy: deny POST api.github.com /repos/me/app/releases rule=rest-write-releases need=write cfg=1")
+
+	if _, err := h.remove("@origin"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := release("me/app"); code != 200 {
+		t.Errorf("me/app after remove: got %d %q", code, body)
+	}
+
+	raw, _ := json.Marshal(AddArgs{Match: "@Origin", Permissions: "read"})
+	_, err := h.p.Kind().Add(context.Background(), raw)
+	wantCode(t, err, control.CodeUsage)
+	_, err = h.remove("@upstream")
+	wantCode(t, err, control.CodeUsage)
+}
