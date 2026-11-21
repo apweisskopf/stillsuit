@@ -400,3 +400,29 @@ func TestLivePlaceholders(t *testing.T) {
 	_, err = h.remove("@upstream")
 	wantCode(t, err, control.CodeUsage)
 }
+
+// add github with a placeholder whose set is empty fails and changes
+// nothing. A placeholder with a set and a plain rule are added.
+func TestLiveAddPlaceholderEmptySet(t *testing.T) {
+	h := newHarness(t, withRules(rules.Config{
+		HasSection: true,
+		Rules:      []rules.Rule{{Match: "a/b", Permission: rules.PermRead}},
+		Sets:       map[string][]string{"@remotes": {"me/app"}},
+	}))
+	raw, _ := json.Marshal(AddArgs{Match: "@origin", Permissions: "read"})
+	_, err := h.p.Kind().Add(context.Background(), raw)
+	wantCode(t, err, control.CodeFailed)
+	if err == nil || err.Error() != "@origin matches no repo in this session" {
+		t.Errorf("message: %v", err)
+	}
+	if l := h.list(); len(l.Rules) != 1 {
+		t.Errorf("rules changed: %+v", l)
+	}
+	h.wantLog("control: fail add github @origin reason=empty-set")
+	if res := h.add("@remotes", "write", false); res.Number != 1 {
+		t.Errorf("add @remotes: %+v", res)
+	}
+	if res := h.add("x/y", "read", false); res.Number != 1 {
+		t.Errorf("add plain: %+v", res)
+	}
+}

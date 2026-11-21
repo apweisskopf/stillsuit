@@ -374,7 +374,7 @@ The rules are the only access, the current repo included. A rule names the curre
 ### add github
 
 - MATCH and PERMISSIONS follow the rules of the `github` section, see [cli.md](cli.md#the-github-section). A bad rule is an error with exit code 2.
-- MATCH can be a placeholder, `@origin` or `@remotes`. It uses the sets of the start, see [current-repo.md](current-repo.md#placeholders). The session never reads `.git/config` again.
+- MATCH can be a placeholder, `@origin` or `@remotes`. It uses the sets of the start, see [current-repo.md](current-repo.md#placeholders). The session never reads `.git/config` again. A placeholder whose set is empty is an error with exit code 1 and nothing changes. The message is `@origin matches no repo in this session`. A plain rule is not checked.
 - The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. A rule added during a session is meant to apply now. At the end it would often sit behind a wider rule and never match.
 - A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
 - The first rule added to a session without a `github` section starts the list. From then on, denials say `no github rule matches` and no longer `no github section`.

@@ -149,6 +149,10 @@ func (k *githubKind) Add(ctx context.Context, raw json.RawMessage) (json.RawMess
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	old := l.load()
+	if config.IsPlaceholder(a.Match) && len(old.cfg.Sets[a.Match]) == 0 {
+		k.logf("fail add github %s reason=empty-set", clean(a.Match))
+		return nil, control.FailedError("%s matches no repo in this session", a.Match)
+	}
 	nr := rules.Rule{Match: a.Match, Permission: rules.Permission(a.Permissions)}
 	next := &ruleSet{cfg: rules.Config{HasSection: true, Sets: old.cfg.Sets}}
 	var res AddResult
