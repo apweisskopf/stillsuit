@@ -2,7 +2,7 @@
 
 The proxy runs inside `stillsuit` on the host. It holds the GitHub token and adds it to allowed requests. The token never enters the container. The proxy stops when `stillsuit` exits.
 
-Which repos the agent can reach, and whether it can write, comes from the `github` section of the config file and from the default grant for the current repo, see [Access rules](#access-rules). Without either, all GitHub access is denied. The developer can change the rules of a running session, see [Changes during a session](#changes-during-a-session). The default grant stays.
+Which repos the agent can reach, and whether it can write, comes from the `github` section of the config file alone, see [Access rules](#access-rules). The current repo is no exception: a rule names it with a placeholder. Without rules, all GitHub access is denied. The developer can change the rules of a running session, see [Changes during a session](#changes-during-a-session).
 
 The agent uses normal `git` and `gh`. Their GitHub traffic goes through the proxy. Everything else keeps its normal path. A request that skips the proxy reaches GitHub without a token. It fails or stays anonymous. Nothing leaks, so egress needs no lockdown. The one exception is an `ssh_hosts` entry for GitHub, which lets ssh use the developer's own key, see [ssh.md](ssh.md#allowlist).
 
@@ -43,6 +43,8 @@ The `github` section of the config file (`~/.config/stillsuit/config.json`, or t
 
 ```json
 "github": [
+  { "match": "@origin", "permissions": "write" },
+  { "match": "@remotes", "permissions": "read" },
   { "match": "myorg/secret-repo", "permissions": "read" },
   { "match": "myorg/*", "permissions": "write" },
   { "match": "*/*", "permissions": "read" }
@@ -54,8 +56,8 @@ The `github` section of the config file (`~/.config/stillsuit/config.json`, or t
 - `match` can also be a placeholder, `@origin` or `@remotes`, for the GitHub repos behind the remotes of the current dir, see [current-repo.md](current-repo.md#placeholders). A placeholder rule matches the repos of its set, compared without case. With an empty set it matches nothing and keeps its number.
 - The first rule that matches the repo wins. Later rules are not looked at, even if they grant more. So a narrow rule can sit in front of a wide one. This holds for placeholder rules too.
 - Checks that count rules count every rule: the repo-less reads, and the GraphQL pre-checks before a node lookup. A placeholder rule counts like a plain rule, also with an empty set and also when an earlier rule shadows all its repos. It grants no repo then, so the repo check after the pre-check denies.
-- A repo that matches no rule gets the default grant when it is the current repo, see [Default grant](#default-grant). Any other repo is denied entirely, reads included.
-- No `github` section, or an empty list, denies every repo except the default grant.
+- A repo that matches no rule is denied entirely, reads included. There is no fallback after the rules, also not for the current repo.
+- No `github` section, or an empty list, denies every repo.
 
 Permission sets:
 
@@ -66,15 +68,14 @@ Permission sets:
 
 Rules and permission sets are two separate concepts on purpose. A rule says which repos. A permission set says what is allowed. This is the extension point for later: custom permission sets and finer rules can be added without changing the shape of the config. See [../roadmap.md](../roadmap.md).
 
-### Default grant
+### Placeholder rules
 
-When the current dir is a git repo with remotes on `github.com`, those repos get a default level, see [current-repo.md](current-repo.md). The levels and repos are fixed at start.
+A placeholder rule names the GitHub repos behind the remotes of the current dir, see [current-repo.md](current-repo.md#placeholders). The sets are fixed at start.
 
-- The default grant is checked after the rules. It applies only when no rule matches the repo. A matching rule decides, even when it grants less.
-- A level of `read` or `write` works like a rule with that permission set. `no` grants nothing.
-- The default grant is not a rule. It has no number and does not shift the rule numbers.
-- In deny messages it shows as `the default for remote <name>`. The remote name is escaped and chosen as in [current-repo.md](current-repo.md#remotes). In log lines it shows as `cfg=default`.
-- A repo whose only default is `no` counts as a repo with no default grant. Its requests log `cfg=none` and are denied with `no github rule matches` or `no github section`, as if the repo had no remote.
+- `@origin` covers the repos behind the remote `origin`, `@remotes` the repos behind every remote.
+- It is an ordinary rule. It has a number, and the first matching rule decides. A wildcard rule in front of it wins for the current repo.
+- In deny messages it shows its match, for example `rule 2 (@remotes) grants read`. In log lines it shows as `cfg=<n>` like any rule.
+- `@remotes write` gives write to upstream too. For a fork, write `@origin write` then `@remotes read`.
 
 ### Changes during a session
 
@@ -83,8 +84,8 @@ When the current dir is a git repo with remotes on `github.com`, those repos get
 - The proxy checks each request against the rules as they are when the request arrives. This holds for every request on an open connection too.
 - A request that was allowed runs to its end. A change never closes a connection.
 - The first rule added to a session without a `github` section starts the list. Denials then say `no github rule matches`.
-- An added rule counts like a rule from the config. It wins over the default grant for its repos, also when it grants less.
-- A remove never removes the default grant. Removing the last rule leaves the default grant in place.
+- An added rule counts like a rule from the config.
+- Removing the last rule denies all GitHub access, the current repo included.
 - Rule numbers in deny messages and in `cfg=<n>` log lines refer to the list at the time of the request. The log shows the whole list after each change.
 - The node lookup cache stays. It holds repo names, not decisions.
 - Nothing is written back to the config file.
@@ -102,9 +103,7 @@ When the current dir is a git repo with remotes on `github.com`, those repos get
 | GraphQL query | each root field and each `isRequired(pullRequestId)`, see [GraphQL queries](#graphql-queries) |
 | GraphQL mutation | the node id in the input, resolved by the proxy, see [GraphQL mutations](#graphql-mutations) |
 
-A session reads only the repos its rules match, plus the repos the [default grant](#default-grant) covers. This holds for git, REST and GraphQL alike. A public repo needs a rule or the default grant, like a private one. A read that would show repo data without naming the repo is denied.
-
-In every repo check below, search and GraphQL roots included, a repo that no rule matches and that the default grant covers with `read` or `write` counts as matched. Its default level then decides the permission, as for git and REST.
+A session reads only the repos its rules match. This holds for git, REST and GraphQL alike. A public repo needs a rule, like a private one. A read that would show repo data without naming the repo is denied.
 
 The repo-less read list is closed. It holds `GET` and `HEAD` on exactly these paths:
 
@@ -121,7 +120,7 @@ Everything else at account level is denied, because it lists or shows repos outs
 
 The first three segments of every REST path must have no `%`, and the `repos` segment is compared ignoring case. A path that is neither under `/repos/{owner}/{repo}`, nor a search, nor in this list is denied. So an escape like `/%72epos` or a repo-scoped path outside `/repos/` cannot slip past the repo check.
 
-A repo-less read is allowed when at least one rule exists or the default grant gives `read` or `write` to at least one repo. Writes with no repo are always denied.
+A repo-less read is allowed when at least one rule exists, a placeholder rule included. Writes with no repo are always denied.
 
 A renamed or transferred repo is matched under the name in the request. The proxy does not follow redirects. GitHub answers an old name with a 301 to `/repositories/{id}/...`. That path is denied with `repo-unknown`, so the client fails. Use the new name.
 
@@ -176,7 +175,7 @@ The `repo:` qualifier:
 - The `repo:` of that word is lowercase. `REPO:o/r` and `Repo:o/r` count as `repo:` words but are denied, in case GitHub does not read them as a qualifier.
 - The value runs up to the next whitespace. So in `repo:a/b,c/d` the value is `a/b,c/d`, and in `repo:a/b)` it is `a/b)`. Both fail the name rules.
 - The name follows the [name rules](#path-rules). It has no wildcard.
-- The repo needs a rule with `read`, or the default grant, like any other read. A public repo with neither is denied.
+- The repo needs a rule with `read`, like any other read. A public repo without one is denied.
 
 Other words:
 
@@ -217,7 +216,7 @@ A search that breaks these rules is denied with rule `search`, in the `no rule a
 
 These rules apply to requests inside an intercepted `CONNECT` to `github.com:443`, `api.github.com:443` or `uploads.github.com:443`. Every other `CONNECT` target is a plain tunnel with no token, see [Interception and tunnels](#interception-and-tunnels). Inside an intercepted connection, everything not listed here is denied. The decision uses the host, the method, the path, the query and, for GraphQL and git push, the body. `gh` never sends a body with a REST read, so a `GET` or `HEAD` on `api.github.com` with a body is denied. This also holds for a chunked body of unknown length.
 
-Every allow below also needs a matching [access rule](#access-rules), a placeholder rule included, or the [default grant](#default-grant), with the permission shown. Rows marked write need the `write` permission, all others need `read`.
+Every allow below also needs a matching [access rule](#access-rules), a placeholder rule included, with the permission shown. Rows marked write need the `write` permission, all others need `read`.
 
 | Host | Request | Permission | Rule name |
 | --- | --- | --- | --- |
@@ -292,12 +291,12 @@ Root fields:
   - `name` is a string literal, not a variable
   - the selection holds only `name`, `enumValues` and `fields`
   - `enumValues` and `fields` take only the argument `includeDeprecated` and select only `name`
-- Aliases are fine. Several roots in one document are fine, also for different repos. Each repo needs a rule with `read`, or the default grant. The first repo that fails decides the denial.
+- Aliases are fine. Several roots in one document are fine, also for different repos. Each repo needs a rule with `read`. The first repo that fails decides the denial.
 - Arguments that name a repo or a node are string literals or variables that hold strings. The `ids` argument of `nodes` is a list of strings, as a literal or in a variable. An empty list denies the document, it has no repo to tie. Owner and repo names follow the [name rules](#path-rules).
 - `repository` takes only `owner` and `name`, each once. Any other argument is denied, also `followRenames`.
 - `search` takes only `query`, `type`, `first`, `last` and `after`, each once. `query` is required and is a string literal or a variable that holds a string. Any other argument is denied.
 - `repository` follows renames. An old name that a rule matches can return the renamed repo, even when no rule matches its new name. This is an accepted risk, see [overview.md](overview.md). The REST rule is stricter, see [How a request is tied to a repo](#how-a-request-is-tied-to-a-repo).
-- `isRequired(pullRequestId)` on a status check (`gh pr checks`) names a pull request by node id. The id is a string literal or a variable that holds a string. It is looked up and decided like a node root id, in the same batched call: the node must be a PullRequest, and its repo must match a rule with `read`, or the default grant. A document is tied to every such repo too. `pullRequestNumber` is not allowed.
+- `isRequired(pullRequestId)` on a status check (`gh pr checks`) names a pull request by node id. The id is a string literal or a variable that holds a string. It is looked up and decided like a node root id, in the same batched call: the node must be a PullRequest, and its repo must match a rule with `read`. A document is tied to every such repo too. `pullRequestNumber` is not allowed.
 - `node` and `nodes` take Issue and PullRequest ids only. An id that cannot be resolved, or a node of another type, denies the document with rule `repo-unknown`. So `gh discussion` commands that read a comment through `node` with a DiscussionComment id fail.
 - A document holds at most 100 node ids, in `node`, `nodes` and `isRequired` together. Literal ids and ids in variables count, and so does every occurrence: a repeated id, or a fragment spread twice, counts each time. The lookup works as for [mutations](#graphql-mutations), with the same cache, but it is one upstream call per document:
   - PullRequest ids come from the cache when they are in it
@@ -306,7 +305,7 @@ Root fields:
   - each id writes its own `lookup` line
   - the answer is matched to the ids by position and count, not by id, because GitHub may answer an id in another format than the one asked. An answered id that equals a different asked id denies the document with rule `repo-unknown`, and nothing from that answer is cached
 - `viewer` is the developer's user. Its allowed fields are in the field allowlist below. Connections such as `repositories` or `organizations` are not in it.
-- When no rule exists at all and no default grant gives `read` or `write`, a query is denied before any lookup.
+- When no rule exists at all, a query is denied before any lookup.
 
 Field allowlist:
 
@@ -415,9 +414,9 @@ The real guard against bad pushes, for example to the default branch, is branch 
 - fragment definitions elsewhere in the document are denied, because the checked operation does not need them
 - the selection under the root field passes the field allowlist and the limits of [GraphQL queries](#graphql-queries). Its first place is the payload type of the mutation, for example `AddCommentPayload`. So a mutation reads back no more than a query could. `addComment` cannot reach other repos through `subject`.
 - the root field takes exactly one argument, `input: $input`, and `variables.input` is an object with a string in the id field named below. Inline input literals are denied. `variables` may hold the key `input` only. The declared type of `$input` is not checked, the GitHub server validates it.
-- the repo behind that id matches a rule with `write`, or has no matching rule and a default grant of `write`
+- the repo behind that id matches a rule with `write`
 
-The checks above run first. When no rule at all grants `write`, and the default grant gives `write` to no repo, the mutation is denied before any lookup.
+The checks above run first. When no rule at all grants `write`, the mutation is denied before any lookup.
 
 The proxy finds the repo itself. It sends a fixed GraphQL query for that node id with the host token. The query asks for the repo name with owner. The answer is cached for the session, keyed by id and type, for Repository and PullRequest ids only. A repo rename can make a cached name stale. This is an accepted risk, see [overview.md](overview.md). Issue and IssueComment ids can move to another repo by transfer, so they are looked up on every request. If the lookup fails, or the node is not of the expected type, the mutation is denied.
 
@@ -446,7 +445,7 @@ A denied request gets status 403, `text/plain`, and a body that says which rule 
 
 ```
 stillsuit: denied by GitHub proxy: POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read
-stillsuit: denied by GitHub proxy: POST /repos/up/r/releases needs permission write, the default for remote upstream grants read
+stillsuit: denied by GitHub proxy: POST /repos/up/r/releases needs permission write, rule 1 (@remotes) grants read
 stillsuit: denied by GitHub proxy: GET /repos/o/r/releases, no github rule matches o/r
 stillsuit: denied by GitHub proxy: GET /repos/o/r/releases, no github section in the config
 stillsuit: denied by GitHub proxy: DELETE /repos/o/r/issues/1 is never allowed
@@ -463,7 +462,7 @@ stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request 
 
 - Rules are counted from 1 in the order of the session list. It starts as the config list and changes with `stillsuit add github` and `remove github`. The text shows the number and the `match` value. A placeholder rule shows its placeholder: `POST /repos/me/app/releases needs permission write, rule 2 (@remotes) grants read`.
 - The last form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
-- The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule or the default grant matched with too little. `no github rule matches` and `no github section` mean that neither a rule nor the default grant covers the repo.
+- The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule matched with too little. `no github rule matches` and `no github section` mean that no rule covers the repo. No deny message names a remote.
 - A GraphQL query names the repo of the root that failed.
 - A repo found by the node lookup, for a mutation or a node id of a query, is not named. The text names the node id instead: `POST /graphql, no github rule matches the repo of node <id>`. Otherwise any node id would tell the client the name of a private repo the token can see. The repo is in the `lookup` line of the session log, which the container cannot read.
 - A request with no repo, such as `GET /user`, leaves the repo out: `GET /user, no github section in the config` or `GET /user, no github rule matches`.
@@ -479,8 +478,8 @@ stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request 
   1. request checks (host, path, headers, a body on a REST read)
   2. `never` (`is never allowed`)
   3. the table lookup (`no rule allows`)
-  4. for a GraphQL mutation, or a query with node ids, the node lookup. When no rule at all grants `write` and no default grant gives `write`, the mutation is denied here before any lookup, with `no rule grants write`. When no rule exists at all and no default grant gives `read` or `write`, the query is denied here before any lookup, with the text of step 5.
-  5. the config rule, then the default grant (`no github rule matches`, `no github section`)
+  4. for a GraphQL mutation, or a query with node ids, the node lookup. When no rule at all grants `write`, the mutation is denied here before any lookup, with `no rule grants write`. When no rule exists at all, the query is denied here before any lookup, with the text of step 5.
+  5. the config rule (`no github rule matches`, `no github section`)
   6. the permission (`needs permission`)
   7. body checks of a push (`is never allowed: <reason>`), because the body is read last
 
@@ -556,7 +555,7 @@ When the host is behind an upstream proxy, the GitHub proxy sends its outbound t
 
 ## Logging
 
-One line per request goes to the session log, see [session.md](session.md). It holds the decision, the method, the host, the path and the matched rule. The path has no query. For a request tied to a repo it also holds `cfg=<n>`, the number of the matching config rule, `cfg=default` for the default grant, or `cfg=none`. A default of `no` logs `cfg=none`. An allowed GraphQL query tied to several repos holds one value per root tied to a repo, joined by commas, for example `cfg=2,default`. A deny for a missing permission holds `need=<permission>`. The token is never logged.
+One line per request goes to the session log, see [session.md](session.md). It holds the decision, the method, the host, the path and the matched rule. The path has no query. For a request tied to a repo it also holds `cfg=<n>`, the number of the matching config rule, or `cfg=none`. An allowed GraphQL query tied to several repos holds one value per root tied to a repo, joined by commas, for example `cfg=2,1`. A deny for a missing permission holds `need=<permission>`. The token is never logged.
 
 ```
 ghproxy: allow GET api.github.com /user rule=rest-read

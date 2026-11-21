@@ -9,7 +9,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Component | What it does | Runs on |
 | --- | --- | --- |
 | GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to allowed ones. See [github-proxy.md](spec/github-proxy.md). | host |
-| GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules and the default grant of the current repo into project ids, mints the session token, swaps it for a new one when the rules change during the session, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git and `glab` in the container, and sets `STILLSUIT_GITLAB_HOST`. With a context root it also sets `STILLSUIT_GITLAB_ROOT`. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
+| GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules, placeholder rules for the current repo included, into project ids, mints the session token, swaps it for a new one when the rules change during the session, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git and `glab` in the container, and sets `STILLSUIT_GITLAB_HOST`. With a context root it also sets `STILLSUIT_GITLAB_ROOT`. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
 | SSH agent filter | Serves a filtered ssh-agent to the container over TCP. Checks binds and sign requests against the `user@host` allowlist and passes allowed ones to the host agent. See [ssh.md](spec/ssh.md). | host |
 | CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
 | Image build | Builds the image from an embedded Containerfile. Bakes in the stillsuit CA, the optional upstream proxy CA, the `gh` wrapper and the `glab` wrapper. Installs `glab` from its release `.deb` with a checksum check. See [image.md](spec/image.md). | host (podman build) |
@@ -27,7 +27,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 
 ### A git or gh request
 
-The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules start as the `github` section of the config and change with `stillsuit add github` and `remove github`. The default grant for the current repo comes after the rules and stays for the whole session. Each request is checked against the rules as they are when it arrives. With no rule and no default grant, every GitHub request is denied.
+The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules start as the `github` section of the config and change with `stillsuit add github` and `remove github`. Placeholder rules name the current repo. Their sets are fixed at start. Each request is checked against the rules as they are when it arrives. With no rule, every GitHub request is denied.
 
 ```
 container                      GitHub proxy (host)                 GitHub
@@ -42,9 +42,9 @@ git / gh
  <---- TLS (stillsuit CA) ---->
  GET /owner/repo/info/refs --> check the rules: host,
                                method, path, query, body,
-                               then the repo rule or
-                               the default grant and
-                               its permission
+                               then the first repo rule
+                               that matches and its
+                               permission
                                  deny:  403 to the container
                                  allow: drop client auth,
                                         add the real token ------>  real TLS,
@@ -60,11 +60,11 @@ git / gh
 
 ### A write
 
-Writes take the same path. They need a repo rule with `write`, or the default grant `write` when no rule matches the repo.
+Writes take the same path. They need a repo rule with `write`.
 
 - git push: the proxy reads the ref commands at the start of the receive-pack body. It refuses ref deletes, moved tags and refs outside branches and tags, then streams the pack. A force push of a branch cannot be detected and passes.
 - Release: `gh release create` creates the release on `api.github.com` and uploads assets to `uploads.github.com`.
-- GraphQL mutation: the body names a node id, not a repo. The proxy asks GitHub which repo the node belongs to, then checks the rule or the default grant for that repo. It caches the answer only for Repository and PullRequest ids.
+- GraphQL mutation: the body names a node id, not a repo. The proxy asks GitHub which repo the node belongs to, then checks the rule for that repo. It caches the answer only for Repository and PullRequest ids.
 
 See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
@@ -104,7 +104,7 @@ start                                       stop (also after a failed start)
    preflight (GitLab host token from glab,
    podman storage dirs, ro dir mounts),
    write the pin,
-   print the default grants,
+   print the start lines,
    sweep dead sessions                      3. stop the GitHub proxy and the SSH agent filter
 4. create the session dir,                  4. revoke the GitLab session tokens
    write `session.json`                     5. delete the session dir, `stopping` last
@@ -291,9 +291,9 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | Package | Component |
 | --- | --- |
 | `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove`, `exec` and `prune`. A `kindCmd` per kind holds the values and the output of that kind |
-| `internal/app` | start and stop order, preflight, the mise volume step of the start (read of the host global tools and their generated files, lock, in-use and stamp check, wipe, install step, lock release once the container runs) and the volume prune after a build, the pin check and the default grants of the current repo (read once, converted to the types of `ghproxy/rules` and `gitlab`), project and added dir guard, the mode suffix of `--add-dir` and of `add dir` (`ParseDirMode`) and the overlap planner that gives each dir its mode and mount and orders the mounts, the preflight check that refuses a `ro` added dir with a mount below it (the host mounts from `/proc/self/mountinfo` on Linux, the shares from the podman machine config on macOS), finding the known_hosts files with `ssh -G` |
-| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) and the `current_repo` levels |
-| `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the default level per repo, builds the `@origin` and `@remotes` sets, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
+| `internal/app` | start and stop order, preflight, the mise volume step of the start (read of the host global tools and their generated files, lock, in-use and stamp check, wipe, install step, lock release once the container runs) and the volume prune after a build, the pin check, the placeholder sets and the start lines of the current repo (read once, handed to `ghproxy/rules` and `gitlab`), project and added dir guard, the mode suffix of `--add-dir` and of `add dir` (`ParseDirMode`) and the overlap planner that gives each dir its mode and mount and orders the mounts, the preflight check that refuses a `ro` added dir with a mount below it (the host mounts from `/proc/self/mountinfo` on Linux, the shares from the podman machine config on macOS), finding the known_hosts files with `ssh -G` |
+| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic) and the placeholder names |
+| `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the remote that messages name per repo, builds the `@origin` and `@remotes` sets, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
 | `internal/session` | session dir, lock, log, sweep, shared types |
 | `internal/control` | control channel: server, client transport, session record, kind registry |
 | `internal/ghproxy` | GitHub proxy |
@@ -307,7 +307,7 @@ Each component is a package under `internal/`. `cmd/stillsuit` parses arguments 
 | `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
 | `internal/claudetoken` | Claude token |
 | `internal/awscreds` | AWS credential writer and the `aws` kind of the control channel |
-| `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint with the default grants, revoke, the `gitlab/` dir and the git config, the `gitlab` kind that swaps the token on `add` and `remove` |
+| `internal/gitlab` | GitLab token: host token from `glab`, host API calls, token records, cleanup, mint, the start lines of the current repo projects, revoke, the `gitlab/` dir and the git config, the `gitlab` kind that swaps the token on `add` and `remove` |
 | `internal/gitlab/rules` | project path matching and the permission sets, no I/O |
 | `internal/container` | container run, with the read-only mount and env for the global mise config in the install step and the session |
 | `internal/misevol` | mise volume store: the volume name from the project dir, label, create, wipe, the in-use check, the stamp files, the volume lock and prune with the stale rule. Runs no container. The podman calls are behind the `misevol.Podman` interface |
@@ -324,12 +324,12 @@ Import rules:
 - `internal/app` owns the start and stop order. `cmd/stillsuit` only calls it.
 - `internal/ghproxy` may import `internal/ca`, `internal/proxyenv` and `internal/control`. It implements the `github` kind of the control channel.
 - `internal/ghproxy` imports `internal/config` for the rule list and its checks, and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
-- The default grants reach `internal/ghproxy/rules` in its own `rules.Config`, as a plain list of repo, level and escaped remote name. `internal/ghproxy` passes them through and keeps them when the rules change during the session. Neither imports `internal/currentrepo`.
+- The placeholder sets reach `internal/ghproxy/rules` in its own `rules.Config`, as plain lists of repos per placeholder. `internal/ghproxy` passes them through and keeps them when the rules change during the session. Neither imports `internal/currentrepo`.
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation, or a query with node ids (`node`, `nodes`, `isRequired`), it returns "needs lookup" with the node ids and types. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
 - `internal/misevol` imports only `internal/session`, for the state dir and `EnsurePrivateDir`. The name prefix, the label key, the image repo of the stale rule and the dir of the lock and stamp files come in its `Config`. Tests use `misevol.TestConfig`, with the `stillsuit-test` names and their own dir. Under the `integration` build tag its tests import `internal/image` for the shared test image.
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the package imports `internal/config` for the test helper `HostProxyCA` and `internal/ca` for the test image helpers `TestCA`, `TestProxyCA` and `TestImage`.
-- `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy` or `internal/currentrepo`. It takes the default grants as its own `DefaultGrant` list. `internal/gitlab/rules` imports no other stillsuit package.
+- `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/proxyenv` for the upstream proxy settings and `internal/logscrub` for the log writer. It does not import `internal/ghproxy` or `internal/currentrepo`. It takes the placeholder sets as plain lists and the current repo projects as its own `Repo` list. `internal/gitlab/rules` imports no other stillsuit package.
 - `internal/logscrub` and `internal/proxyenv` import no other stillsuit package.
 - `internal/picker` imports no other stillsuit package. It is the only user of `charm.land/bubbletea/v2` and `charm.land/bubbles/v2`. Their import sends no terminal query. The v1 package asked for the background color in its `init`, which would have hit every command on a terminal, so stillsuit uses v2. While a picker runs, `bubbletea` sends a few mode and keyboard queries at start and never waits for the replies. When the picker closes, it sends one DA1 query and waits up to 1 s for the reply. Terminals reply in order, so the late replies are then in and do not leak into the shell. Keys typed in that window are dropped.
 - `internal/miseglobal` imports no other stillsuit package. It takes the host env as a function and the home dir as a value, so tests pass fakes and never read the real host config. Its warning holds only the file name and the line, never the error text of the TOML library. `internal/app` calls it for the refused dir check at start and at `add dir`, and at step 10 to read the host file and write the session dir files.
@@ -338,7 +338,7 @@ Import rules:
 - `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. It imports `internal/picker` for the menus and `picker.Sanitize` for lines that it writes as is. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `gitlab` command side imports `internal/config` for the rule checks and `internal/gitlab` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types. `prune` imports `internal/misevol`.
 - `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
-- `internal/currentrepo` imports `internal/config` for the `current_repo` levels, the `gitlab` host and the placeholder names, `internal/session` for the `insteadOf` rewrites of the container (`GitHubRewrites`, `GitLabRewrites`), which `internal/container` and `internal/gitlab` use too, and `internal/ghproxy/rules` for the GitHub owner and repo name rules (`ValidOwner`, `ValidRepo`), so the URL parser and the proxy apply the same rules. `rules` stays pure and imports no other stillsuit package. `internal/ghproxy/rules`, `internal/gitlab` and `internal/gitlab/rules` do not import `currentrepo`. They take default grants in their own types and the placeholder sets as plain lists of paths keyed by placeholder, and `internal/app` converts. `internal/app` reads the remotes once and builds the grants and the sets from that read. That read runs the `get-url` calls a second time for the container view of the URLs, which only the SSH remote check uses. The grants never come from that second view.
+- `internal/currentrepo` imports `internal/config` for the `gitlab` host and the placeholder names, `internal/session` for the `insteadOf` rewrites of the container (`GitHubRewrites`, `GitLabRewrites`), which `internal/container` and `internal/gitlab` use too, and `internal/ghproxy/rules` for the GitHub owner and repo name rules (`ValidOwner`, `ValidRepo`), so the URL parser and the proxy apply the same rules. `rules` stays pure and imports no other stillsuit package. `internal/ghproxy/rules`, `internal/gitlab` and `internal/gitlab/rules` do not import `currentrepo`. They take the placeholder sets as plain lists of paths keyed by placeholder, and `internal/gitlab` the current repo projects in its own type. `internal/app` converts. `internal/app` reads the remotes once and builds the sets and the start lines from that read. That read runs the `get-url` calls a second time for the container view of the URLs, which only the SSH remote check uses. The sets never come from that second view.
 - `internal/sshagent` imports `internal/config` for the `ssh_hosts` list and `internal/control` for the `ssh` kind. `internal/app` injects the checks of `add ssh`, which reuse the preflight checks. `internal/sshagent/rules` imports no other stillsuit package.
 - The SSH relay in the image and `internal/sshagent` share the env names `STILLSUIT_SSH_AGENT` and `STILLSUIT_SSH_AGENT_PASSWORD`, defined in `internal/session`.
 - `session.EnvGitHubProxy` is the contract between `internal/ghproxy`, the `gh` wrapper in the image and `internal/container`.

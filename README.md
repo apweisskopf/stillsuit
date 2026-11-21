@@ -49,6 +49,18 @@ Run `stillsuit` in a project dir. On the first run it does three things:
 
 On macOS, start `podman machine` first. The machine must share your home dir, which is the default. Keep your projects under the home dir.
 
+For GitHub access, copy this into `~/.config/stillsuit/config.json` before you start:
+
+```json
+{
+  "github": [
+    { "match": "@origin", "permissions": "write" }
+  ]
+}
+```
+
+Without a config the agent gets no GitHub access, not even to the repo in the current dir. Other remotes, like the upstream of a fork, get no access until you add a rule such as `@remotes read`, see [Config file](#config-file). With a direct clone, `origin` is the shared repo and the agent can push to it. Branch protection on the server guards that.
+
 ## Start a session
 
 ```
@@ -122,13 +134,14 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 ## Config file
 
-`~/.config/stillsuit/config.json`. A missing file means defaults. `--config PATH` reads another file instead. That file must exist.
+`~/.config/stillsuit/config.json`. A missing file means no rules, so no GitHub or GitLab access. `--config PATH` reads another file instead. That file must exist.
 
 ```json
 {
   "github": [
+    { "match": "@origin", "permissions": "write" },
     { "match": "myorg/*", "permissions": "write" },
-    { "match": "*/*", "permissions": "read" }
+    { "match": "@remotes", "permissions": "read" }
   ],
   "aws_profiles": ["dev-readonly"],
   "ssh_hosts": ["deploy@build.example.com", "deploy@db.example.com:2222"],
@@ -145,16 +158,15 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 | Key | Meaning |
 | --- | --- |
-| `github` | Ordered rules. The first match wins. No match means no GitHub access, except for the repo in the current dir, see `current_repo`. |
+| `github` | Ordered rules. The first match wins. No match means no GitHub access, the repo in the current dir included. See [Current repo](#current-repo). |
 | `gitlab` | One self-hosted host and ordered rules for projects. `rules` is optional. No key means GitLab is off. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
 | `ssh_hosts` | SSH logins the agent may use. Flags replace this list. |
-| `current_repo` | Access levels for the repo in the current dir, without a rule. See [Current repo](#current-repo). |
 | `proxy_ca_file` | PEM file with extra CA certificates, absolute or starting with `~/`. |
 
 ## GitHub
 
-Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included. The repo in the current dir gets the default grant, see [Current repo](#current-repo).
+Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included. That holds for the repo in the current dir too, see [Current repo](#current-repo).
 
 - `read`: clone, fetch, REST reads and GraphQL queries.
 - `write`: also push, releases, and create, edit, close, reopen and comment on PRs and issues through `gh`.
@@ -164,8 +176,8 @@ These stay denied, also with `write`: merge, any delete, changes to repo setting
 What to watch out for:
 
 - A force push or a changed workflow file in a push passes. Branch protection on the server is the real guard.
-- Public repos need a rule too, unless the default grant covers them.
-- Search works only within one repo with a rule or the default grant, for example `gh search issues --repo owner/repo`.
+- Public repos need a rule too.
+- Search works only within one repo with a rule, for example `gh search issues --repo owner/repo`.
 - `gh repo list`, `gh org list`, notifications and `gh discussion` comment reads are denied.
 - GraphQL queries are checked against a list of the fields `gh` reads. A new `gh` version can need a field the list does not have yet. The command then fails with `denied by GitHub proxy`.
 - git, tools that call git, and `gh` use the proxy. A plain `curl https://api.github.com` does not and fails with an auth error.
@@ -178,24 +190,15 @@ Details: [docs/spec/github-proxy.md](docs/spec/github-proxy.md).
 
 ## Current repo
 
-When the current dir is the top level of a git repo, the session gets access to that repo on GitHub and on the configured GitLab host without a rule.
+A rule names the repos of the current dir with a placeholder as its `match`. There is no access without a rule, the current repo included. The config to start with is in [First run](#first-run).
 
-```json
-{
-  "current_repo": {
-    "github": { "origin": "write", "other_remotes": "read" },
-    "gitlab": { "origin": "read", "other_remotes": "no" }
-  }
-}
-```
-
-- `origin` sets the level for the `origin` remote, `other_remotes` for all other remotes. Each level is `no`, `read` or `write`.
-- Every missing level is `read`, so an empty config gives read access to the current repo.
-- The GitLab default needs `gitlab.host` in the config. Without it, GitLab support is off and the start prints a hint for each remote host other than github.com.
-- A rule that matches the repo wins over the default. That includes rules added with `stillsuit add github`. Removing rules never removes the default.
-- On GitHub a default grant also opens the few reads with no repo, such as your own profile. Set both GitHub levels to `no` for a session without GitHub access.
+- `@origin` stands for the repos behind the `origin` remote, `@remotes` for the repos behind every remote. Both work in `github` and `gitlab` rules, for example `@origin read` under `gitlab.rules`.
+- Add `@remotes read` to also read the other remotes, like upstream.
+- `@remotes write` also gives write to upstream. For a fork, write `@origin write` then `@remotes read`, as in [Config file](#config-file).
+- A placeholder rule is an ordinary rule. The first match wins, so `*/* read` in front of `@origin write` gives the origin repo `read`.
+- Every start prints one line per repo of the current dir with its level and the rule that decides, or why it gets no access.
+- Without `gitlab.host` in the config, GitLab support is off and the start prints a hint for each remote host other than github.com.
 - The first start in a dir pins its remotes in `~/.config/stillsuit/pins.json`. A later start fails if a remote changed. Delete the entry of the dir to accept the change.
-- `stillsuit ps` shows the GitHub count as `N+D`, `D` the number of default grants. `list github` shows each default as a line with `-` instead of a number.
 
 Details: [docs/spec/current-repo.md](docs/spec/current-repo.md).
 

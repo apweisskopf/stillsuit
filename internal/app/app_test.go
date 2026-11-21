@@ -1056,7 +1056,7 @@ func TestRunGitLabLiveWithoutMint(t *testing.T) {
 	r := &recorder{}
 	r.home = t.TempDir()
 	st := r.steps(t, newCA(t))
-	live := liveGitLab{fakeGitLabToken{r}, gitlab.NewKind(nil, nil, nil)}
+	live := liveGitLab{fakeGitLabToken{r}, gitlab.NewKind(nil, nil)}
 	st.gitlabStart = func(_ context.Context, c gitlab.Config) (gitlabToken, error) {
 		r.gitlabConfig = c
 		r.events = append(r.events, "gitlab")

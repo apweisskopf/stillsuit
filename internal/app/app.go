@@ -2,9 +2,9 @@
 // and stop order.
 //
 // Start: project dir and added dir guard, log, pin check of the current
-// repo, preflight with the GitLab host token, pin write and default
-// grant lines, container sweep, dir sweep, session and session record,
-// GitHub token, GitLab setup, cleanup, mint and token file, Claude token, CA,
+// repo, preflight with the GitLab host token, pin write and start
+// lines with the placeholder sets, container sweep, dir sweep, session
+// and session record, GitHub token, GitLab setup, cleanup, mint and token file, Claude token, CA,
 // image, mise volume and install step, AWS credentials, Claude dir, GitHub
 // proxy, SSH dir and SSH agent filter, control channel, NFS check,
 // container, dir record and mise volume lock release. The cheap
@@ -80,9 +80,6 @@ type Options struct {
 	// GitHubRules are the access rules for the GitHub proxy, from
 	// ghproxy.RulesFromConfig. The zero value denies all GitHub access.
 	GitHubRules rules.Config
-	// CurrentRepo holds the default grant levels for the repo in the
-	// current dir. The zero value counts as read for every level.
-	CurrentRepo config.CurrentRepo
 	// GitLab is the gitlab section of the config. Nil turns GitLab
 	// support off: no glab call, no GitLab step, no mount.
 	GitLab *config.GitLab
@@ -460,9 +457,10 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		writable = append(writable, d.Path)
 	}
 	writable = append(writable, claudedir.ProjectDir(home, o.ProjectDir))
-	// The remotes of the current dir are read once, here. The default
-	// grants come from this read. The check has no side effect apart from
-	// a mode fix, so a changed remote ends the start before any other step.
+	// The remotes of the current dir are read once, here. The start lines
+	// and the placeholder sets come from this read. The check has no side
+	// effect apart from a mode fix, so a changed remote ends the start
+	// before any other step.
 	repo, err := st.repoCheck(startCtx, o)
 	if err != nil {
 		return fail(err)
@@ -485,9 +483,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 
 	// The first start in the dir writes its pin. The second of two first
 	// starts compares here and can fail.
-	defaults := buildDefaults(repo.remotes, repo.sshCheckErr, o)
+	info := buildRepoInfo(repo.remotes, repo.sshCheckErr, o)
 	if repo.gitErr != nil {
-		w := fmt.Sprintf("current repo: %v, no default grant", repo.gitErr)
+		w := fmt.Sprintf("current repo: %v, @origin and @remotes match no repo", repo.gitErr)
 		fmt.Fprintf(o.Stderr, "stillsuit: warning: %s\n", w)
 		fmt.Fprintf(log, "warning: %s\n", w)
 	}
@@ -501,17 +499,17 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			fmt.Fprintln(log, strings.TrimPrefix(l, "stillsuit: "))
 		}
 	}
-	for _, l := range defaults.ignored {
+	for _, l := range info.ignored {
 		fmt.Fprintln(log, l)
 	}
-	for _, l := range defaults.setLines {
+	for _, l := range info.setLines {
 		fmt.Fprintln(log, l)
 	}
-	for _, l := range defaults.lines {
+	for _, l := range info.lines {
 		fmt.Fprintf(o.Stderr, "stillsuit: %s\n", l)
 		fmt.Fprintln(log, l)
 	}
-	for _, w := range defaults.warnings {
+	for _, w := range info.warnings {
 		fmt.Fprintf(o.Stderr, "stillsuit: warning: %s\n", w)
 		fmt.Fprintf(log, "warning: %s\n", w)
 	}
@@ -577,7 +575,6 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// mount, env and git config are always set, also when no project
 	// matched, because the env of a running container cannot change.
 	var gitlabC session.Contribution
-	var gitlabDefaults []gitlab.ListDefault
 	var gitlabTok gitlabToken
 	if o.GitLab != nil {
 		if gitlabC, err = st.setupGitLab(s, *o.GitLab); err != nil {
@@ -585,8 +582,8 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		}
 		tok, err := st.gitlabStart(startCtx, gitlab.Config{
 			GitLab:      o.GitLab,
-			Sets:        defaults.sets[currentrepo.GitLab],
-			Defaults:    defaults.gitlab,
+			Sets:        info.sets[currentrepo.GitLab],
+			Repos:       info.gitlab,
 			HostToken:   gitlabHostToken,
 			SessionID:   filepath.Base(s.Dir),
 			Home:        home,
@@ -594,7 +591,6 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			Log:         log,
 			Stderr:      o.Stderr,
 			TokenFile:   gitlab.TokenFile(s.Dir),
-			OnDefaults:  func(d []gitlab.ListDefault) { gitlabDefaults = d },
 		})
 		gitlabTok = tok
 		// Registered after the session dir, so the revoke runs before the
@@ -672,11 +668,10 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("claude dir: %w", err))
 	}
 
-	// The proxy outlives startCtx. It stops through Close. The default
-	// grants join the rules here, see the live rules of ghproxy.
+	// The proxy outlives startCtx. It stops through Close. The placeholder
+	// sets join the rules here, see the live rules of ghproxy.
 	proxyRules := o.GitHubRules
-	proxyRules.Defaults = defaults.github
-	proxyRules.Sets = defaults.sets[currentrepo.GitHub]
+	proxyRules.Sets = info.sets[currentrepo.GitHub]
 	px, err := st.startProxy(context.Background(), ghproxy.Config{
 		CA:          authority,
 		Token:       ghTok,
@@ -727,7 +722,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	}
 	// The GitLab state of the session is the kind. Without a gitlab
 	// section the kind lists only.
-	gitlabKind := gitlab.NewKind(o.GitLab, gitlabDefaults, s.Log)
+	gitlabKind := gitlab.NewKind(o.GitLab, s.Log)
 	if k, ok := gitlabTok.(control.Kind); ok {
 		gitlabKind = k
 	}

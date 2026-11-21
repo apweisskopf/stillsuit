@@ -206,23 +206,6 @@ func TestNodeDecisions(t *testing.T) {
 		})
 	}
 
-	t.Run("default grant", func(t *testing.T) {
-		cfg := Config{Defaults: []DefaultGrant{{Repo: "o/r", Permission: PermRead, Remote: "origin"}}}
-		req := mutReq(t, q, nil)
-		if d := Decide(req, cfg); d.Pending != NeedLookup {
-			t.Fatalf("got %+v", d)
-		}
-		req.Nodes = nodesAt("o/r", "I_1", "PR_2")
-		d := Decide(req, cfg)
-		if !d.Allow || !d.Default || !reflect.DeepEqual(d.Cfgs, []int{0, 0}) {
-			t.Errorf("got %+v", d)
-		}
-		req.Nodes = nodesAt("p/q", "I_1", "PR_2")
-		if d := Decide(req, cfg); d.Allow || !strings.Contains(d.Reason, "no github section in the config") {
-			t.Errorf("got %+v", d)
-		}
-	})
-
 	// Step 6 for a node root: a rule that matches the node repo but
 	// grants nothing denies.
 	t.Run("rule grants none", func(t *testing.T) {
@@ -241,8 +224,7 @@ func TestNodeDecisions(t *testing.T) {
 }
 
 // TestNodeDeniedBeforeLookup checks that a query with node roots is
-// denied before any lookup when no rule exists and no default grant
-// gives read or write.
+// denied before any lookup when no rule exists.
 func TestNodeDeniedBeforeLookup(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -251,7 +233,6 @@ func TestNodeDeniedBeforeLookup(t *testing.T) {
 	}{
 		{"no section", cfgNone, "no github section in the config"},
 		{"empty list", cfgEmpty, "no github rule matches"},
-		{"default without access", Config{Defaults: []DefaultGrant{{Repo: "o/r", Permission: "no", Remote: "origin"}}}, "no github section in the config"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := Decide(mutReq(t, `{ node(id: "I_1") { id } }`, nil), c.cfg)
@@ -260,13 +241,6 @@ func TestNodeDeniedBeforeLookup(t *testing.T) {
 				t.Errorf("got %+v", d)
 			}
 		})
-	}
-	// A default grant of write or read lets the lookup run.
-	for _, p := range []Permission{PermRead, PermWrite} {
-		cfg := Config{Defaults: []DefaultGrant{{Repo: "o/r", Permission: p, Remote: "origin"}}}
-		if d := Decide(mutReq(t, `{ node(id: "I_1") { id } }`, nil), cfg); d.Pending != NeedLookup {
-			t.Errorf("default %s: got %+v", p, d)
-		}
 	}
 }
 

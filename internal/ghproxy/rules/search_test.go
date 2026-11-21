@@ -311,8 +311,6 @@ func TestGraphQLSearch(t *testing.T) {
 		{"last and after", cfgOR, search(`type: ISSUE, last: 10, after: "c", query: "repo:o/r"`), nil, "graphql-query", ""},
 		{"aliased", cfgOR, `{ a: search(query: "repo:o/r", type: ISSUE, first: 1) { n: issueCount } }`, nil, "graphql-query", ""},
 		{"edges", cfgOR, `{ search(query: "repo:o/r", type: ISSUE, first: 1) { edges { node { ... on PullRequest { title } } } } }`, nil, "graphql-query", ""},
-		{"default grant", Config{Defaults: []DefaultGrant{{Repo: "o/r", Permission: PermRead, Remote: "origin"}}},
-			withVar, textVar("repo:o/r"), "graphql-query", ""},
 
 		// The search text.
 		{"no repo", cfgOR, withVar, textVar("is:open"), "search", "no rule allows POST /graphql: search needs exactly one repo: qualifier"},

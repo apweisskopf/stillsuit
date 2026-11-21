@@ -72,10 +72,10 @@ type pinsDoc struct {
 // Start is the result of Check.
 type Start struct {
 	// Repo is what git reported. It is zero when git did not run or failed.
-	// Grants takes Repo.Remotes.
+	// Repos takes Repo.Remotes.
 	Repo Repo
-	// GitErr is ErrGitMissing or a *GitError. The start goes on with no
-	// default grant and nothing is pinned. The caller prints one line.
+	// GitErr is ErrGitMissing or a *GitError. The start goes on with empty
+	// placeholder sets and nothing is pinned. The caller prints one line.
 	GitErr error
 
 	pins Pins
@@ -83,13 +83,6 @@ type Start struct {
 	cfg  config.Config
 	// pending is the entry to write on a first start, else nil.
 	pending *entry
-}
-
-// HintLevel tells whether the GitLab hint can show: there is no gitlab
-// section and a GitLab level is not "no".
-func HintLevel(cfg config.Config) bool {
-	l := cfg.CurrentRepo.GitLab
-	return cfg.GitLab == nil && (Level(l, originRemote) != config.LevelNo || Level(l, "") != config.LevelNo)
 }
 
 // Check reads the remotes of dir with the host git and compares them with

@@ -47,10 +47,9 @@ type Config struct {
 	// placeholder, for example "@origin". The paths have no context root.
 	// They are fixed at start.
 	Sets map[string][]string
-	// Defaults are the default grants for the current repo. They apply to
-	// a project that no rule matches. The caller builds them from the
-	// remotes of the current dir. Empty when there is none.
-	Defaults []DefaultGrant
+	// Repos are the GitLab projects of the current repo, for the start
+	// lines. The caller sorts them.
+	Repos []Repo
 	// HostToken is the token from HostToken, read in the preflight. Kept
 	// in memory only.
 	HostToken string
@@ -75,11 +74,6 @@ type Config struct {
 	// deletes it. The start does not write it, that is up to the caller.
 	TokenFile string
 
-	// OnDefaults, when set, gets the default grants whose project is in
-	// the project list, also when no token is minted. It runs before the
-	// mint. See NewKind.
-	OnDefaults func([]ListDefault)
-
 	// Test hooks.
 	//
 	// dialOverride maps "<host>:443" to the address that is dialed
@@ -93,13 +87,11 @@ type Config struct {
 	now func() time.Time
 }
 
-// DefaultGrant is the default grant of one project of the current repo.
-type DefaultGrant struct {
+// Repo is one GitLab project of the current repo.
+type Repo struct {
 	// Path is the project path without the context root. It is compared
 	// without case.
 	Path string
-	// Level is rules.Read, rules.Write or "no". "no" grants nothing.
-	Level string
 	// Remote is the remote name for messages. The caller has escaped it
 	// and cut it to length. It is printed as it is.
 	Remote string
@@ -273,65 +265,22 @@ func anyResolved(rs []rules.Rule, placeholders map[string][]string) bool {
 	return slices.ContainsFunc(rs, func(r rules.Rule) bool { return !unresolved(r.Match, placeholders) })
 }
 
-// hasDefault reports whether a default grant gives read or write.
-func hasDefault(ds []DefaultGrant) bool {
-	for _, d := range ds {
-		if d.Level != "no" {
-			return true
+// repoLines returns the start line of each project of the current repo:
+// its level and the rule that decides, or why it gets no access.
+func repoLines(repos []Repo, rs []rules.Rule, placeholders map[string][]string, projects []project) []string {
+	var lines []string
+	for _, r := range repos {
+		i, ok := rules.Find(rs, placeholders, r.Path)
+		switch {
+		case !ok:
+			lines = append(lines, fmt.Sprintf("gitlab no access for %s (remote %s), no gitlab rule matches", clean(r.Path), r.Remote))
+		case !slices.ContainsFunc(projects, func(p project) bool { return strings.EqualFold(p.Path, r.Path) }):
+			lines = append(lines, fmt.Sprintf("gitlab no access for %s (remote %s), not in project list", clean(r.Path), r.Remote))
+		default:
+			lines = append(lines, fmt.Sprintf("gitlab %s for %s (remote %s), rule %d (%s)", clean(rs[i].Permissions), clean(r.Path), r.Remote, i+1, clean(rs[i].Match)))
 		}
 	}
-	return false
-}
-
-// firstDefaults returns the defaults with a level other than no. The first
-// default of a project wins. Later ones are ignored.
-func firstDefaults(ds []DefaultGrant) []DefaultGrant {
-	var out []DefaultGrant
-	var seen []string
-	for _, d := range ds {
-		if d.Level == "no" {
-			continue
-		}
-		if slices.ContainsFunc(seen, func(s string) bool { return strings.EqualFold(s, d.Path) }) {
-			continue
-		}
-		seen = append(seen, d.Path)
-		out = append(out, d)
-	}
-	return out
-}
-
-// projectIndex is the index of the project with this path, or -1.
-func projectIndex(projects []project, path string) int {
-	return slices.IndexFunc(projects, func(p project) bool { return strings.EqualFold(p.Path, path) })
-}
-
-// applyDefaults adds the projects of the default grants that no rule
-// matches to sets, keeping each set sorted by project id. A default that
-// names no project of the list gets a warning. It returns the defaults
-// that were applied. Each gets one log line.
-// warnf gets each warning, logf each log line.
-func applyDefaults(ds []DefaultGrant, rs []rules.Rule, placeholders map[string][]string, projects []project, sets map[string][]project, warnf, logf func(string)) ([]DefaultGrant, error) {
-	var granted []DefaultGrant
-	for _, d := range firstDefaults(ds) {
-		if _, ok := rules.TokenPermissions(d.Level); !ok {
-			return nil, fmt.Errorf("gitlab: default grant for %s has unknown level %q", clean(d.Path), d.Level)
-		}
-		i := projectIndex(projects, d.Path)
-		if i < 0 {
-			warnf(fmt.Sprintf("gitlab: default not in project list for %s (remote %s)", clean(d.Path), d.Remote))
-			continue
-		}
-		p := projects[i]
-		if _, ok := rules.Find(rs, placeholders, p.Path); ok {
-			continue
-		}
-		sets[d.Level] = append(sets[d.Level], p)
-		slices.SortFunc(sets[d.Level], func(a, b project) int { return cmp.Compare(a.ID, b.ID) })
-		logf(fmt.Sprintf("gitlab: default %s for %s (remote %s)", d.Level, clean(d.Path), d.Remote))
-		granted = append(granted, d)
-	}
-	return granted, nil
+	return lines
 }
 
 // scope is one entry of granular_scopes in the mint request. The user

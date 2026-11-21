@@ -1,5 +1,5 @@
 // Package currentrepo reads the remotes of the repo in the current dir with
-// the host git and turns them into default grants. See
+// the host git and turns them into the placeholder sets. See
 // docs/spec/current-repo.md.
 package currentrepo
 
@@ -55,8 +55,8 @@ const (
 	// NotRepo is a dir that is not in a git repo.
 	NotRepo Kind = iota
 	// NotTopLevel is a dir inside a repo that is not the top level of a work
-	// tree: a subdir, a bare repo or a dir inside .git. It gets no default
-	// grant.
+	// tree: a subdir, a bare repo or a dir inside .git. Its placeholder
+	// sets are empty.
 	NotTopLevel
 	// TopLevel is the top level of a work tree, a linked worktree included.
 	TopLevel
@@ -211,7 +211,7 @@ func (g *git) read(ctx context.Context) (Repo, error) {
 
 // containerURLs fills ContainerURLs of each remote. On the first error it
 // stops, empties every ContainerURLs and returns the error. Only the SSH
-// warning uses them, so the error never touches the grants or the pins.
+// warning uses them, so the error never touches the sets or the pins.
 func (g *git) containerURLs(ctx context.Context, remotes []Remote) error {
 	env := g.containerEnv()
 	for i, r := range remotes {

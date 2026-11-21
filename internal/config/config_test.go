@@ -18,6 +18,7 @@ func loadString(t *testing.T, body string) (Config, error) {
 func TestLoadRejects(t *testing.T) {
 	for name, body := range map[string]string{
 		"unknown field":  `{"aws_profile":["a"]}`,
+		"current_repo":   `{"current_repo":{}}`,
 		"empty profile":  `{"aws_profiles":["a",""]}`,
 		"dup profile":    `{"aws_profiles":["a","a"]}`,
 		"relative proxy": `{"proxy_ca_file":"ca.pem"}`,

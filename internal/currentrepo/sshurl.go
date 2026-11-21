@@ -23,10 +23,10 @@ type SSHRemote struct {
 // plain ssh, and it fails on the host key check or in the agent filter.
 //
 // Without a gitlab section, a URL on a host that gets the GitLab hint is
-// left to the hint, see HintLevel and HintHosts.
+// left to the hint, see HintHosts.
 func SSHWarnings(remotes []Remote, cfg config.Config, hosts []config.SSHHost) []SSHRemote {
 	hinted := map[string]bool{}
-	if HintLevel(cfg) {
+	if cfg.GitLab == nil {
 		for _, h := range HintHosts(remotes) {
 			hinted[h] = true
 		}

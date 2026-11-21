@@ -59,8 +59,8 @@ func TestSets(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			grants, _ := Grants(tc.remotes, tc.cfg)
-			if got := Sets(grants); !reflect.DeepEqual(got, tc.want) {
+			repos, _ := Repos(tc.remotes, tc.cfg.GitLab)
+			if got := Sets(repos); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got %v, want %v", got, tc.want)
 			}
 		})

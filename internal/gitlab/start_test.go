@@ -293,7 +293,7 @@ func TestStartNoProjectMatches(t *testing.T) {
 	}
 	want := "stillsuit: warning: gitlab: rule 1 (a/b) matches no project\n" +
 		"stillsuit: warning: gitlab: rule 2 (c/**) matches no project\n" +
-		"stillsuit: warning: gitlab: no project matches any rule or default grant, no token minted\n"
+		"stillsuit: warning: gitlab: no project matches any rule, no token minted\n"
 	if stderr.String() != want {
 		t.Errorf("stderr %q", stderr.String())
 	}
@@ -305,13 +305,18 @@ func TestStartNoProjectMatches(t *testing.T) {
 func TestStartEmptyRules(t *testing.T) {
 	f := newFakeGitLab(t)
 	f.addNamed(project{4, "team/app"})
+	var stderr bytes.Buffer
 	cfg := f.testConfig(t, nil)
+	cfg.Stderr = &stderr
 	tok, err := Start(context.Background(), cfg)
 	if tok != nil || err != nil {
 		t.Fatalf("got %v %v", tok, err)
 	}
 	if n := len(f.requestsTo(http.MethodPost, "/api/v4/user/personal_access_tokens")); n != 0 {
 		t.Errorf("%d mints", n)
+	}
+	if stderr.String() != "" {
+		t.Errorf("stderr %q", stderr.String())
 	}
 }
 

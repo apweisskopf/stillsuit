@@ -52,7 +52,6 @@ func TestSSHWarnings(t *testing.T) {
 		{"allowed host no user", "build.example.test:app.git", config.Config{GitLab: gl}, true},
 		// Without a gitlab section the hint covers other hosts.
 		{"no section other host", "gitlab@gitlab.example.test:g/p.git", config.Config{}, false},
-		{"no section hint off", "gitlab@gitlab.example.test:g/p.git", levelsConfig("", "", "no", "no", nil), true},
 		// Without a gitlab section, a URL that gets no hint warns.
 		{"no section git+ssh", "git+ssh://git@git.example.test/g/p", config.Config{}, true},
 		{"no section ssh+git", "ssh+git://git@git.example.test/g/p", config.Config{}, true},
@@ -126,14 +125,6 @@ func TestSSHWarningsContainerURLs(t *testing.T) {
 	hinted := []Remote{{Name: "o", URLs: []string{"https://git.example.test/g/p"}, ContainerURLs: []string{"git@git.example.test:g/p"}}}
 	if got := SSHWarnings(hinted, config.Config{}, nil); len(got) != 0 {
 		t.Errorf("hinted: got %+v", got)
-	}
-}
-
-// The levels play no part in the warning.
-func TestSSHWarningsAllLevelsNo(t *testing.T) {
-	no := levelsConfig("no", "no", "no", "no", nil)
-	if got := SSHWarnings([]Remote{sshRemote("origin", "me@github.com:me/app.git")}, no, nil); len(got) != 1 {
-		t.Errorf("got %+v", got)
 	}
 }
 

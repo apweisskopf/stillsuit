@@ -6,8 +6,8 @@
 //   - github.com:443, api.github.com:443 and uploads.github.com:443: TLS
 //     is terminated with a leaf from the stillsuit CA. Each request is
 //     checked with rules.Decide against the rules of the session as they
-//     are when the request arrives, and the default grant of the current
-//     repo. Allowed requests get the real token, denied ones get a 403.
+//     are when the request arrives. Allowed requests get the real token,
+//     denied ones get a 403.
 //   - any other host: a plain TCP tunnel, no TLS termination, no token.
 package ghproxy
 
@@ -66,12 +66,11 @@ type Config struct {
 	// Log gets one line per request. Never the token.
 	Log io.Writer
 	// Rules are the access rules from the github section of the config
-	// and the default grants of the current repo. The zero value has no
-	// section and no default grant, so all GitHub access is denied.
-	// RulesFromConfig builds the rules. The caller adds the default
-	// grants. They are the rules at start. The control kind of
-	// Proxy.Kind changes the rules during the session. The default grants
-	// stay.
+	// and the placeholder sets of the current repo. The zero value has no
+	// section, so all GitHub access is denied. RulesFromConfig builds the
+	// rules. The caller adds the sets. They are the rules at start. The
+	// control kind of Proxy.Kind changes the rules during the session.
+	// The sets stay.
 	Rules rules.Config
 	// ExtraCAFile is an optional PEM file with CA certificates that
 	// upstream TLS trusts on top of the system store. Use it if an HTTP

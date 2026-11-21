@@ -342,44 +342,42 @@ true
 		}
 	})
 
-	// The project dir is a git repo with a remote for the fake repo and the
-	// config has no github section. The default grant gives read.
+	// The project dir is a git repo with a remote for the fake repo. The
+	// rule @remotes read gives read.
+	remotesRead := rules.Rule{Match: "@remotes", Permission: rules.PermRead}
 	t.Run("current repo read", func(t *testing.T) {
 		fake := fakegithub.New(t)
 		h.projRemotes = map[string]string{"origin": fakegithub.RepoURL}
 		defer func() { h.projRemotes = nil }()
-		out, logData, _ := h.run(t, fake, rules.Config{}, currentRepoScript)
-		for _, want := range []string{"LSREMOTE_OK", fake.Head + "\tHEAD", "denied by GitHub proxy", "needs permission write", "the default for remote origin", "push_exit=128"} {
+		out, logData, _ := h.run(t, fake, rules.Config{HasSection: true, Rules: []rules.Rule{remotesRead}}, currentRepoScript)
+		for _, want := range []string{"LSREMOTE_OK", fake.Head + "\tHEAD", "denied by GitHub proxy", "needs permission write", "rule 1 (@remotes) grants read", "push_exit=128"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q", want)
 			}
 		}
 		if strings.Contains(out, "push_exit=0") || fake.Ref(t, "refs/heads/t") != "" {
-			t.Error("the push worked with a read default")
+			t.Error("the push worked with a read rule")
 		}
-		if !strings.Contains(h.stderr, "stillsuit: default github read for "+fakegithub.Repo+" (remote origin)") {
-			t.Errorf("stderr lacks the default line:\n%s", tail(h.stderr))
+		if !strings.Contains(h.stderr, "stillsuit: github read for "+fakegithub.Repo+" (remote origin), rule 1 (@remotes)") {
+			t.Errorf("stderr lacks the start line:\n%s", tail(h.stderr))
 		}
 		for _, want := range []string{"stillsuit: pinned the remotes of ", "stillsuit:   origin " + fakegithub.RepoURL} {
 			if !strings.Contains(h.stderr, want) {
 				t.Errorf("stderr lacks the pin line %q:\n%s", want, tail(h.stderr))
 			}
 		}
-		if !strings.Contains(logData, "cfg=default") {
-			t.Error("log lacks cfg=default")
+		if !strings.Contains(logData, "cfg=1") {
+			t.Error("log lacks cfg=1")
 		}
 	})
 
-	// Same, with the origin level set to write.
+	// Same, with @origin write in front.
 	t.Run("current repo write", func(t *testing.T) {
 		fake := fakegithub.NewWrite(t)
 		h.projRemotes = map[string]string{"origin": fakegithub.RepoURL}
-		h.currentRepo = config.CurrentRepo{
-			GitHub: config.ForgeLevels{Origin: config.PermWrite, OtherRemotes: config.PermRead},
-			GitLab: config.DefaultCurrentRepo().GitLab,
-		}
-		defer func() { h.projRemotes, h.currentRepo = nil, config.CurrentRepo{} }()
-		out, _, _ := h.run(t, fake, rules.Config{}, currentRepoScript)
+		defer func() { h.projRemotes = nil }()
+		rc := rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "@origin", Permission: rules.PermWrite}, remotesRead}}
+		out, _, _ := h.run(t, fake, rc, currentRepoScript)
 		for _, want := range []string{"LSREMOTE_OK", "push_exit=0"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q", want)
@@ -390,8 +388,8 @@ true
 		if got := fake.Ref(t, "refs/heads/t"); got == "" || got != pushed {
 			t.Errorf("pushed branch in the fake repo = %q, want %q", got, pushed)
 		}
-		if !strings.Contains(h.stderr, "stillsuit: default github write for "+fakegithub.Repo+" (remote origin)") {
-			t.Errorf("stderr lacks the default line:\n%s", tail(h.stderr))
+		if !strings.Contains(h.stderr, "stillsuit: github write for "+fakegithub.Repo+" (remote origin), rule 1 (@origin)") {
+			t.Errorf("stderr lacks the start line:\n%s", tail(h.stderr))
 		}
 	})
 
@@ -816,10 +814,8 @@ type sessionHarness struct {
 	sshHosts []config.SSHHost
 	ssh      sshSetup
 	// projRemotes, if set, make the project dir of the next run a git repo
-	// with these remotes. currentRepo are the default grant levels of the
-	// run.
+	// with these remotes.
 	projRemotes map[string]string
-	currentRepo config.CurrentRepo
 	// editSpec, if set, changes the container spec of the next run.
 	editSpec func(*container.Spec)
 	// started, if set, is called when the container of the next run
@@ -991,7 +987,6 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		SSHHosts:    h.sshHosts,
 		ProxyCAFile: h.proxyCAFile,
 		GitHubRules: rc,
-		CurrentRepo: h.currentRepo,
 		ClaudeArgs:  []string{script},
 		Stdin:       strings.NewReader(""),
 		Stdout:      &stdout,

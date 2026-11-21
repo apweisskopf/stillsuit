@@ -35,7 +35,7 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 
 Session control comes in three features. The first two are specified, see [spec/control.md](spec/control.md). The second covers GitLab rules and dirs in a running session.
 
-- Feature 3: guided setup on first start, with the reserved command word `init`. To be discussed. It may not be needed now that the current-dir feature grants access to the repo in the current dir.
+- Feature 3: guided setup on first start, with the reserved command word `init`. To be discussed. A fresh config has no rules, so it could offer `@remotes read` for the repo in the current dir.
 
 ## Later
 
@@ -66,6 +66,11 @@ GitLab:
 - let `glab mr note` work. In glab 1.128.0 it fails with a fine-grained token error that asks for the project permission `Work Item: Create`. The write permission set does not include it, see [spec/gitlab.md](spec/gitlab.md). Comments through `glab api` on the merge request `/discussions` endpoint work today and need no extra permission. Open points:
   - check what `Work Item: Create` allows, in particular whether it would let the agent create issues, before adding it to the write set
   - or tell the agent to comment through the discussions endpoint and document that
+
+Current repo:
+
+- `@remote:NAME`, a placeholder for the repos behind one named remote. It would cover "origin no, other remotes read", which cannot be written today, see [spec/current-repo.md](spec/current-repo.md#accepted-risks).
+- a default rule list for a missing `github` section or GitLab `rules` key, for example `@remotes read`. Today a missing section means no rules. Adding the default later is a small change.
 
 Claude dir:
 

@@ -14,7 +14,7 @@
 
 GitHub has no way to narrow your own token. Nothing GitHub enforces meets all the requirements in [overview.md](overview.md). The only universal option is a proxy on the host that holds the token and enforces an allowlist. See [github-proxy.md](github-proxy.md).
 
-The host token is the same for every repo. The `github` section of the config and the default grant for the current repo decide which repos the proxy lets it reach, and whether with `read` or `write`. `stillsuit add github` and `remove github` change the rules of a running session, see [control.md](control.md#github). The default grant stays for the whole session. See [github-proxy.md](github-proxy.md#access-rules), [current-repo.md](current-repo.md) and [cli.md](cli.md). The proxy only narrows what the token can do. It cannot grant more. With no rule and no default grant, the token is read at start but never sent.
+The host token is the same for every repo. The `github` section of the config decides which repos the proxy lets it reach, and whether with `read` or `write`. The current repo is no exception, a rule names it with a placeholder. `stillsuit add github` and `remove github` change the rules of a running session, see [control.md](control.md#github). See [github-proxy.md](github-proxy.md#access-rules), [current-repo.md](current-repo.md) and [cli.md](cli.md). The proxy only narrows what the token can do. It cannot grant more. With no rule, the token is read at start but never sent.
 
 The container side:
 
@@ -24,10 +24,10 @@ The container side:
 
 ## GitLab
 
-GitLab enforces the scope, like AWS. At start stillsuit mints a fine-grained personal access token from the developer's host token, for the projects in the `gitlab` rules and the default grant for the current repo only. The token goes into the container as a file. git and `glab` use it for the GitLab host only. stillsuit revokes it at exit and revokes leftovers of crashed sessions at the next start. See [gitlab.md](gitlab.md).
+GitLab enforces the scope, like AWS. At start stillsuit mints a fine-grained personal access token from the developer's host token, for the projects that the `gitlab` rules match only, placeholder rules for the current repo included. The token goes into the container as a file. git and `glab` use it for the GitLab host only. stillsuit revokes it at exit and revokes leftovers of crashed sessions at the next start. See [gitlab.md](gitlab.md).
 
 - The host token comes from `glab`, also when `glab` keeps it in the keyring. No env var or file fallback. It stays on the host.
-- The agent can read and copy the session token. It reaches the configured projects and the current repo only, through git, REST and GraphQL, plus the developer's own profile. It lives at most 48 hours.
+- The agent can read and copy the session token. It reaches the projects of the rules only, through git, REST and GraphQL, plus the developer's own profile. It lives at most 48 hours.
 - The `glab` wrapper reads the token from the file on each call and passes it to `glab` only. It is not in the env of the agent, see [gitlab.md](gitlab.md#glab).
 - A record in the state dir holds the token id, never the token.
 - Without a `gitlab` section, `glab` is not called on the host and nothing is minted.

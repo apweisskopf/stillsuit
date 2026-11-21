@@ -1031,47 +1031,6 @@ func TestChange401GlabFails(t *testing.T) {
 	}
 }
 
-// The default grants of the start apply to every change. A rule wins over
-// a default grant, and a remove brings it back.
-func TestChangeDefaults(t *testing.T) {
-	f := newFakeGitLab(t)
-	f.addNamed(project{4, "team/app"}, project{5, "team/lib"})
-	log := &syncBuffer{}
-	cfg := f.testConfig(t, log)
-	cfg.Defaults = []DefaultGrant{{Path: "team/app", Level: "write", Remote: "origin"}, {Path: "gone/x", Level: "read", Remote: "up"}}
-	dir := t.TempDir()
-	os.Mkdir(filepath.Join(dir, "gitlab"), 0o700)
-	cfg.TokenFile = TokenFile(dir)
-	l, err := Open(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lt := &liveTest{t: t, f: f, cfg: cfg, l: l, log: log}
-	res, err := lt.add("team/*", "read", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Read != 2 || res.Write != 0 {
-		t.Errorf("result %+v", res)
-	}
-	if len(res.Warnings) != 1 || res.Warnings[0] != "gitlab: default not in project list for gone/x (remote up)" {
-		t.Errorf("warnings %q", res.Warnings)
-	}
-	rr, err := lt.remove("team/*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rr.Write != 1 || rr.Read != 0 || rr.NoProject {
-		t.Errorf("result %+v", rr)
-	}
-	if got := listOf(t, l).Defaults; len(got) != 1 || got[0].Path != "team/app" {
-		t.Errorf("defaults %+v", got)
-	}
-	if l.DefaultCount() != 1 {
-		t.Error("default count")
-	}
-}
-
 // A real control server closes while a GitLab call of a change hangs. The
 // close does not wait for the call, the command learns that the session
 // is ending, and Close revokes by the records.

@@ -94,9 +94,6 @@ func (gitlabCmd) FormatList(items json.RawMessage) ([]string, error) {
 	for i, r := range l.Rules {
 		rows = append(rows, []string{strconv.Itoa(i + 1), r.Match, r.Permissions, r.Source})
 	}
-	for _, d := range l.Defaults {
-		rows = append(rows, []string{"-", d.Path, d.Permissions, "default for remote " + d.Remote})
-	}
 	return columns(rows), nil
 }
 

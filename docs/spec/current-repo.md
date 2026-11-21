@@ -1,42 +1,63 @@
 # Current repo
 
-When the current dir is a git repo with a remote on GitHub or on the configured GitLab host, the session gets access to that repo without a config rule. This is the default grant. The level is a global setting per forge: `no`, `read` or `write`. With no setting, the level is `read`. So an empty config gives read access to the repo you start in.
+The repos behind the remotes of the current dir are ordinary rule targets. A rule names them with a placeholder, `@origin` or `@remotes`, see [Placeholders](#placeholders). The first matching rule decides, for the current repo like for any other repo. There is no implicit access. No rules means no access, the current repo included.
 
-Explicit rules win. The default grant applies only to a repo that no rule matches.
-
-On GitHub a default grant also opens the few reads that are not tied to a repo, such as `GET /user`, like any rule does. Searches and GraphQL queries on the current repo work as with a rule. Other repos stay denied, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
+A fresh setup adds `{ "match": "@remotes", "permissions": "read" }` to the `github` list to read the repo it starts in. On GitHub, a rule that matches a repo also opens the few reads that are not tied to a repo, such as `GET /user`, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
 
 The project dir is mounted, so the agent can edit `.git/config` and point a remote at another repo. A pins file on the host guards against this, see [Pins](#pins).
 
-Only the current dir counts. Dirs given with `--add-dir` get no default grant. They can hold many repos.
+Only the current dir counts. Repos in dirs given with `--add-dir` are never in a placeholder set. Those dirs can hold many repos.
 
-## Levels
+## Placeholders
 
-The `current_repo` key of the config file sets the levels, see [cli.md](cli.md#the-current_repo-section).
+A rule can name the repos of the current dir with a placeholder as its whole `match`, in the `github` list and in the `gitlab` rules. The parse rules are in [cli.md](cli.md#the-github-section).
 
 ```json
-"current_repo": {
-  "github": { "origin": "write", "other_remotes": "read" },
-  "gitlab": { "origin": "read", "other_remotes": "no" }
-}
+"github": [
+  { "match": "@origin", "permissions": "write" },
+  { "match": "@remotes", "permissions": "read" }
+]
 ```
 
-- There are two levels per forge. `origin` is for the remote named `origin`. `other_remotes` is for every other remote, for example `upstream`.
-- The use case: write to your own fork, but never touch upstream.
-- Each level is `no`, `read` or `write`, lowercase. `read` and `write` are the permission sets of the forge, see [github-proxy.md](github-proxy.md#access-rules) and [gitlab.md](gitlab.md#rules). `no` grants nothing.
-- A missing key, a missing forge object or a missing `current_repo` means `read`.
-- The GitLab levels need a `gitlab` section. Without it, GitLab support is off and the GitLab levels grant nothing. Both at `no` only turn off the hint, see [Output](#output).
-- The levels are fixed at start, like the rest of the config. A remote changed during the session changes nothing until the next start.
+- `@origin` stands for the repos behind the remote named exactly `origin`, with case.
+- `@remotes` stands for the repos behind every remote, `origin` included.
+- Each takes the repo of every fetch and push URL of its remotes, read at start as in [Remotes](#remotes). Every other URL is ignored.
+- A placeholder in a `github` rule covers only GitHub repos. In a `gitlab` rule it covers only projects on the configured GitLab host.
+- A repo behind several remotes is in `@remotes` once. It is in `@origin` when one of its remotes is `origin`.
+- A placeholder rule matches a repo in its set, compared without case: `<owner>/<repo>` on GitHub, the project path without the context root on GitLab.
+- Only the current dir counts. Repos in `--add-dir` dirs and in dirs added during the session are never in a set.
+- The sets are fixed at start. A placeholder rule added during the session uses them. The session never reads `.git/config` again.
+- A placeholder rule is an ordinary rule. The first matching rule decides. A wildcard rule in front of it wins for the current repo: with `*/* read` then `@origin write`, the origin repo gets `read`.
+- `@remotes write` gives write to every repo behind a remote, upstream included. For a fork, write `@origin write` then `@remotes read`.
+
+A placeholder is unresolved when its set is empty for its forge:
+
+- the current dir is not the top level of a git work tree, or not in a git repo
+- `git` is missing on the host, or git fails
+- the repo has no `origin` remote, for `@origin`
+- no URL of the remotes points at that forge
+
+An unresolved placeholder rule matches nothing. It never acts as a wildcard. It keeps its rule number, so the numbers of later rules do not shift. In the `gitlab` rules it gets no `matches no project` warning.
+
+The session log gets one line per placeholder and forge with its set, on every start. Several repos are joined with `, ` in byte order of the lowercase path. The GitLab lines need a `gitlab` section. The lines never go to stderr.
+
+```
+current repo: github @origin = me/app
+current repo: github @remotes = me/app, up/app
+current repo: gitlab @origin = none
+current repo: gitlab @remotes = none
+```
 
 ## The repo
 
 stillsuit asks the host `git` about the current dir at start, before the slow steps.
 
-- The current dir counts only when it is the top level of a git work tree. A subdir of a repo gets no default grant. The container sees only the current dir, so git in the container cannot use a repo above it anyway. Walking up could also find an unrelated repo, for example one in a parent of the project.
+- The current dir counts only when it is the top level of a git work tree. For a subdir of a repo every placeholder is unresolved. The container sees only the current dir, so git in the container cannot use a repo above it anyway. Walking up could also find an unrelated repo, for example one in a parent of the project.
 - A linked worktree counts. Its top level is the worktree dir, and its remotes come from the shared repo config.
-- A dir that is not in a git repo gets no default grant. Nothing is printed.
-- `git` missing on the host: no default grant. One stderr line says so. The start goes on.
-- Any other git error, for example a repo that git refuses because of its owner: no default grant. One stderr line holds the git error. The start goes on.
+- A dir that is not in a git repo: every placeholder is unresolved. Nothing is printed.
+- `git` missing on the host: every placeholder is unresolved. One stderr line says so. The start goes on.
+- Any other git error, for example a repo that git refuses because of its owner: every placeholder is unresolved. One stderr line holds the git error. The start goes on.
+- The line reads `stillsuit: warning: current repo: <git error>, @origin and @remotes match no repo`.
 
 How git runs:
 
@@ -83,17 +104,14 @@ Rules for both:
 
 The repo is compared without case: `<owner>/<repo>` on GitHub, the project path on GitLab without the context root.
 
-Known limits. These URLs get no default grant, because their host is not `github.com` or the configured GitLab host:
+Known limits. These URLs are in no placeholder set, because their host is not `github.com` or the configured GitLab host:
 
 - `ssh://git@ssh.github.com:443/<owner>/<repo>`, ssh over the HTTPS port
 - `https://www.github.com/<owner>/<repo>`
 - a GitLab SSH URL whose host name differs from the host name in `gitlab.host`
 
-Which level a repo gets:
+Remote names:
 
-- A repo behind `origin` gets the `origin` level.
-- A repo behind any other remote gets the `other_remotes` level.
-- A repo behind `origin` and another remote gets the `origin` level.
 - Remote names are compared exactly, with case. `Origin` is not `origin`.
 - Messages and log lines name one remote per repo: `origin` when the repo is behind it, else the first of its remotes in byte order of the name.
 
@@ -115,72 +133,30 @@ git compares the rewrite prefixes with case. So `git@GitHub.com:` and `ssh://git
 
 Other rules:
 
-- One warning line per URL, on stderr and in the log, after the default lines and the GitLab hint: ``stillsuit: warning: remote origin uses the SSH URL git.example.com:g/p.git, which git in the session cannot use. Switch the remote to HTTPS with `git remote set-url`.``
+- One warning line per URL, on stderr and in the log, after the GitHub start lines and the GitLab hint: ``stillsuit: warning: remote origin uses the SSH URL git.example.com:g/p.git, which git in the session cannot use. Switch the remote to HTTPS with `git remote set-url`.``
 - The remote name and URL are escaped, and the URL has no user or password, see [Output](#output).
 - Without a `gitlab` section, an SSH URL on a host that gets the GitLab hint gets no warning. The hint covers that host. An SSH URL that gets no hint warns, for example a `git+ssh` URL or a URL with `%`.
-- The levels play no part. The check also runs when all levels are `no`.
-- The default grants and the pins still use the URLs as the host git resolves them, see [Remotes](#remotes).
-- When a second `get-url` call fails, the check is skipped with one warning line that holds the git error: `stillsuit: warning: current repo: <git error>, SSH remote check skipped`. The default grants and the pins do not change, and the start goes on.
-
-## Placeholders
-
-A rule can name the repos of the current dir with a placeholder as its whole `match`, in the `github` list and in the `gitlab` rules. The parse rules are in [cli.md](cli.md#the-github-section).
-
-```json
-"github": [
-  { "match": "@origin", "permissions": "write" },
-  { "match": "@remotes", "permissions": "read" }
-]
-```
-
-- `@origin` stands for the repos behind the remote named exactly `origin`, with case.
-- `@remotes` stands for the repos behind every remote, `origin` included.
-- Each takes the repo of every fetch and push URL of its remotes, read at start as in [Remotes](#remotes). Every other URL is ignored.
-- A placeholder in a `github` rule covers only GitHub repos. In a `gitlab` rule it covers only projects on the configured GitLab host.
-- A repo behind several remotes is in `@remotes` once. It is in `@origin` when one of its remotes is `origin`.
-- A placeholder rule matches a repo in its set, compared without case: `<owner>/<repo>` on GitHub, the project path without the context root on GitLab.
-- Only the current dir counts. Repos in `--add-dir` dirs and in dirs added during the session are never in a set.
-- The sets are fixed at start. A placeholder rule added during the session uses them. The session never reads `.git/config` again.
-- A placeholder rule is an ordinary rule. The first matching rule decides. A wildcard rule in front of it wins for the current repo: with `*/* read` then `@origin write`, the origin repo gets `read`.
-- `@remotes write` gives write to every repo behind a remote, upstream included. For a fork, write `@origin write` then `@remotes read`.
-
-A placeholder is unresolved when its set is empty for its forge:
-
-- the current dir is not the top level of a git work tree, or not in a git repo
-- `git` is missing on the host, or git fails
-- the repo has no `origin` remote, for `@origin`
-- no URL of the remotes points at that forge
-
-An unresolved placeholder rule matches nothing. It never acts as a wildcard. It keeps its rule number, so the numbers of later rules do not shift. In the `gitlab` rules it gets no `matches no project` warning.
-
-The session log gets one line per placeholder and forge with its set, on every start. Several repos are joined with `, ` in byte order of the lowercase path. The GitLab lines need a `gitlab` section. The lines never go to stderr.
-
-```
-current repo: github @origin = me/app
-current repo: github @remotes = me/app, up/app
-current repo: gitlab @origin = none
-current repo: gitlab @remotes = none
-```
+- The check runs at every start that read the remotes, whatever the rules.
+- The placeholder sets and the pins still use the URLs as the host git resolves them, see [Remotes](#remotes).
+- When a second `get-url` call fails, the check is skipped with one warning line that holds the git error: `stillsuit: warning: current repo: <git error>, SSH remote check skipped`. The placeholder sets and the pins do not change, and the start goes on.
 
 ## Order versus rules
 
-The default grant is the last step of the access decision. It applies only when no rule matches.
+There is no step after the rules. A repo of the current dir gets what the first matching rule gives it, like any other repo.
 
-- Placeholder rules are rules too. A repo that a placeholder rule matches gets no default.
-- GitHub: the proxy checks the session rules first. These are the config rules plus the rules added to a running session. The first matching rule decides, even when it grants less than the default. Only a repo that no rule matches gets the default level, see [github-proxy.md](github-proxy.md#access-rules).
-- GitLab: a project that a rule matches gets the level of the rule. A project that no rule matches gets the default level, see [gitlab.md](gitlab.md#mint).
-- A default of `no` takes nothing away from a rule.
-- In a running session, an added GitHub or GitLab rule can lower a default grant, for example to `read` for a repo whose default is `write`. A default grant cannot be removed in a running session. To get rid of it, set the level to `no` in the config and start again.
+- GitHub: the proxy checks the session rules in order. These are the config rules plus the rules added to a running session. A repo that no rule matches is denied, see [github-proxy.md](github-proxy.md#access-rules).
+- GitLab: a project that no rule matches is left out of the token, see [gitlab.md](gitlab.md#mint).
+- In a running session, `add` and `remove` change the access to the current repo like to any other repo. A remove can widen access.
 
 ## Pins
 
-The pins file records the remotes of each dir at its first start. Later starts compare. If a remote on GitHub or the configured GitLab host changed, the start fails. The levels play no part.
+The pins file records the remotes of each dir at its first start. Later starts compare. If a remote on GitHub or the configured GitLab host changed, the start fails. This holds in every config, with or without a placeholder rule.
 
 ### File
 
 - Path: `~/.config/stillsuit/pins.json`, mode 0600, in a dir with mode 0700. `--config` does not change it.
 - The agent cannot reach it. `~/.config/stillsuit` is a refused dir, see [cli.md](cli.md#refused-dirs).
-- stillsuit never writes to the config file. The levels come from the config, never from the pins file.
+- stillsuit never writes to the config file. The rules come from the config, never from the pins file.
 - Format:
 
 ```json
@@ -201,7 +177,7 @@ The pins file records the remotes of each dir at its first start. Later starts c
 - `remotes` holds every remote of the repo with all its fetch and push URLs, on any host. The remote name is stored as git has it.
 - The user part and password are removed from every URL before it is stored or printed. This holds for all forms: `https://me:secret@github.com/me/app.git` becomes `https://github.com/me/app.git`, `git@github.com:up/app.git` becomes `github.com:up/app.git`.
 - `pinned_at` is the UTC time of the write. It is for the reader only.
-- JSON cannot hold bytes that are not valid UTF-8. When the dir path, a remote name or a remote URL is not valid UTF-8, the start fails with exit code 1 before the pins file is read. The message names the bad value, escaped. It says to rename the dir or remote or to fix the URL, or to start from another dir. Nothing is written. This holds for every start, whatever the levels.
+- JSON cannot hold bytes that are not valid UTF-8. When the dir path, a remote name or a remote URL is not valid UTF-8, the start fails with exit code 1 before the pins file is read. The message names the bad value, escaped. It says to rename the dir or remote or to fix the URL, or to start from another dir. Nothing is written. This holds for every start.
 
 ### First start
 
@@ -209,7 +185,7 @@ The first start in a dir is a start with no entry for that dir.
 
 - stillsuit adds an entry for the dir with its current remotes.
 - It also adds an entry when the dir is not a git repo, is not the top level of a work tree or has no remotes. Not the top level means a subdir of a repo, a bare repo or a dir inside `.git`. `remotes` is then empty. So a remote that the agent adds later is caught at the next start. The cost is one hand delete after the developer runs `git init` and a first `git remote add`.
-- It also adds an entry when all levels are `no`.
+- It adds an entry in every config, also with no rule.
 - When git is missing or fails, no entry is written.
 - stillsuit prints the pinned remotes, see [Output](#output).
 
@@ -222,14 +198,14 @@ A first start trusts the remotes as they are. This also holds when earlier sessi
 
 ### Later starts
 
-At every later start, stillsuit checks each remote URL on GitHub or, with a `gitlab` section, on the configured GitLab host. The levels play no part.
+At every later start, stillsuit checks each remote URL on GitHub or, with a `gitlab` section, on the configured GitLab host, whatever the rules.
 
 - The pinned URLs and the current URLs are both parsed with the current config, as in [Remotes](#remotes).
 - The URL passes when the entry holds the same remote name, compared exactly, with a URL for the same repo. Same repo means the same forge and the same repo path, compared without case, whatever the URL form. For GitLab the context root is not part of the repo path. So a switch from HTTPS to ssh passes.
 - A pinned URL that does not parse as a forge URL never matches.
 - A remote missing from the entry fails the check.
 - A remote with a URL for another repo fails the check.
-- Explicit rules do not matter here. A URL fails even when a rule matches its repo. The rules of a running session can change, so the start cannot know which repos they will cover.
+- The rules do not matter here. A URL fails even when no rule uses a placeholder. The rules of a running session can change, and a placeholder can be added, so the start cannot know which repos they will cover.
 - Remotes on other hosts and removed remotes never fail. Without a `gitlab` section, every GitLab host counts as another host. The entry still holds those URLs.
 - The check never changes the entry. There are no prompts and no merging.
 
@@ -273,16 +249,48 @@ Deleting the whole file is not the same. It trusts the current remotes of every 
 
 ## Output
 
-- At every start, one stderr line per GitHub repo with a default grant of `read` or `write`: `stillsuit: default github write for me/app (remote origin)`. These lines come right after the pin write.
-- The GitLab lines come after the project list of the mint, see [gitlab.md](gitlab.md#mint): `stillsuit: default gitlab read for g/p (remote origin)`. A project that is not in the project list gets only the warning of [gitlab.md](gitlab.md#failures), no default line.
-- No line for a repo that a config rule matches at start. The rule decides.
-- No line for a level of `no`.
-- Without a `gitlab` section, one hint line per remote host, in the same place as the GitHub lines: `stillsuit: GitLab support is off, so remote host git.example.com gets no access. Set gitlab.host in the config to turn it on.` Nothing is granted. The rules:
-  - Only hosts of URLs in the forms of [Remotes](#remotes) count, with a host other than `github.com`. Local paths, other schemes and URLs with no host give no hint.
-  - The host is lowercase, with no user, password or port. It is escaped like a URL. Two remotes or URLs on one host give one line.
-  - No hint when both GitLab levels are `no`.
-  - The hint also shows when both GitHub levels are `no`.
-  - No hint when git is missing or fails, and none for a dir that is not the top level of a repo.
+At every start, one stderr line per forge repo of the current repo, also when it gets no access. One line per repo, not per remote or URL. The remote named is the one of [Remotes](#remotes). Lines are in byte order of the lowercase repo path.
+
+GitHub, right after the pin write. With the rules `@origin write`, `me/* read` and `@remotes read`, and the remotes `origin`, `vendor` and `upstream`:
+
+```
+stillsuit: github write for me/app (remote origin), rule 1 (@origin)
+stillsuit: github read for me/lib (remote vendor), rule 2 (me/*)
+stillsuit: github read for up/app (remote upstream), rule 3 (@remotes)
+```
+
+The forms for no access:
+
+```
+stillsuit: github no access for up/app (remote upstream), no github rule matches
+stillsuit: github no access for me/app (remote origin), no github section
+```
+
+- The level is the permission of the first matching config rule, or `no access`.
+- The rule is named by number and match, as in deny messages. It may be a plain rule.
+- `no github section` when the section is missing. `no github rule matches` for an empty list or no match.
+
+GitLab, after the project list of the mint, only with a `gitlab` section, see [gitlab.md](gitlab.md#mint):
+
+```
+stillsuit: gitlab read for g/app (remote origin), rule 1 (@remotes)
+stillsuit: gitlab no access for g/old (remote upstream), not in project list
+stillsuit: gitlab no access for g/lib (remote vendor), no gitlab rule matches
+```
+
+- `no gitlab rule matches` for a missing `rules` key, an empty list or no match.
+- `not in project list` when a rule matches but the project is not in the project list.
+- When the project list fails, the start fails before these lines.
+
+GitLab hint:
+
+- Without a `gitlab` section, one hint line per remote host, after the GitHub lines: `stillsuit: GitLab support is off, so remote host git.example.com gets no access. Set gitlab.host in the config to turn it on.` It shows in every config. Nothing is granted.
+- Only hosts of URLs in the forms of [Remotes](#remotes) count, with a host other than `github.com`. Local paths, other schemes and URLs with no host give no hint.
+- The host is lowercase, with no user, password or port. It is escaped like a URL. Two remotes or URLs on one host give one line.
+- No hint when git is missing or fails, and none for a dir that is not the top level of a repo.
+
+Other output:
+
 - The first start prints the pinned remotes. One line names the file, then one line per remote URL, ignored remotes included. A dir with no remotes gets `stillsuit: pinned /work/app with no remotes in ~/.config/stillsuit/pins.json`.
 - The session log gets the same lines, plus one line per remote that was ignored, with the reason.
 
@@ -299,22 +307,31 @@ Remote names and URLs come from `.git/config`, which the agent can write. Every 
 - A remote name is written as it is when it has only letters, digits, `.`, `_` and `-`. Any other name is written in double quotes. Inside the quotes, `"`, `\`, spaces and bytes outside printable ASCII are written as `\xNN`. The raw name is cut to 64 bytes first, then escaped. A cut name gets `...` right after it.
 - In a URL, `"`, `\`, spaces and bytes outside printable ASCII are written as `\xNN`. The raw URL is cut to 256 bytes first, then escaped. A cut URL gets `...` right after it.
 - The dir path in the pin lines and in the failure message is escaped like a URL, but never cut.
-- This also holds for the GitHub proxy deny message and log lines that name a remote, see [github-proxy.md](github-proxy.md#default-grant).
+- This also holds for the GitHub and GitLab start lines.
 
 ## Accepted risks
 
 | Risk | Why accepted |
 | --- | --- |
-| The first start with no entry trusts the remotes as they are, also when earlier sessions ran in that dir without a pin. An agent that changed `.git/config` before that start gets the default for the repo it chose. See [First start](#first-start) for the cases. | There is nothing to compare against. The first start prints every pinned remote with its URLs, so the developer can check them. |
-| A level of `write` lets the agent push to the current repo with no rule written. | That is the point of the feature. The guards of `write` still apply, see [github-proxy.md](github-proxy.md#write-rules) and [gitlab.md](gitlab.md#accepted-risks). |
-| A default grant cannot be removed in a running session. An added rule can only lower it to `read`. | Set the level to `no` in the config and start again. |
+| The first start with no entry trusts the remotes as they are, also when earlier sessions ran in that dir without a pin. An agent that changed `.git/config` before that start gets what the placeholder rules give the repo it chose. See [First start](#first-start) for the cases. | There is nothing to compare against. The first start prints every pinned remote with its URLs, so the developer can check them. |
+| `@remotes write` gives write to every repo behind a remote, also upstream. The agent can then push to and write on upstream as far as the token allows. | It is written by the developer. The guards of `write` still apply, see [github-proxy.md](github-proxy.md#write-rules) and [gitlab.md](gitlab.md#accepted-risks). |
+| A changed remote fails the start also when no rule uses a placeholder. | A placeholder can be added during the session. The fix is one hand delete in `pins.json`. |
+| Placeholders keep the remotes of the start. A remote the agent changes during the session changes nothing until the next start, where the pin check catches it. | Re-reading `.git/config` during the session would let the agent steer what an added placeholder covers. |
+| A fresh setup without rules has no GitHub access, the current repo included. | Simpler rules, no implicit access. Adding `@remotes read` is one line, and the start line shows `no access`. |
+| "origin no, other remotes read" cannot be written. There is no rule that denies, and `@remotes` includes `origin`. | Rare case. `@remote:NAME` stays a roadmap idea and would cover it. |
 | Without working file locks, a pin of one dir can get lost when two first starts in different dirs write at the same time. | Rare. The lost dir is pinned at its next start. |
 
 ## Rejected ideas
 
 | Idea | Why not |
 | --- | --- |
-| Writing pins into the config file | Rules are not tied to a dir, so they cannot detect a changed remote. The config is often kept in dotfiles. Pinned rules would freeze the levels. |
-| Defaults limited to `no` and `read` | Write is the main point of the feature. |
+| Writing pins into the config file | Rules are not tied to a dir, so they cannot detect a changed remote. The config is often kept in dotfiles. |
+| Implicit access to the current repo next to the rules: as a notice only, as a floor, always first, or with exact rules beating it | Two mechanisms stay hard to read. A rule could no longer lower or raise the access to the current repo. |
+| An implicit `@remotes read` appended to a written list | Hidden access. A written list is the whole list. |
+| `@parent` or any fork lookup through the forge API | The cases are remote names. An API lookup adds calls and trusts forge data. |
+| An unresolved placeholder that matches every repo, or is dropped and shifts the numbers | Fails open, or changes which rule a number names. |
+| Re-reading the remotes at `add` or `remove` | The agent can edit `.git/config` during the session. Only start-time remotes are pinned. |
+| A permission set that matches and grants nothing, as a deny rule | Not needed for the cases of today. `@remote:NAME` is the later answer. |
+| Skipping the pins file for a dir that is not valid UTF-8 | One rule, no exception. The error names the fix. |
 | A `--repin` flag, prompts or merging of changed remotes | Remote changes are rare. Deleting the entry by hand is enough, and the error message names it. |
-| Default grants for dirs added with `--add-dir` | They can hold many repos. Only the current dir counts. |
+| Placeholder sets for dirs added with `--add-dir` | They can hold many repos. Only the current dir counts. |

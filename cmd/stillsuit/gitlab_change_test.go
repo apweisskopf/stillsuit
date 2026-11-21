@@ -183,8 +183,7 @@ func TestGitLabRemove(t *testing.T) {
 		t.Errorf("no values: %d", code)
 	}
 
-	// The menu shows the rules and no default grant, a choice sends its match.
-	k.list.Defaults = []gitlab.ListDefault{{Path: "g/app", Permissions: "read", Remote: "origin"}}
+	// The menu shows the rules, a choice sends its match.
 	h.env.Interactive = true
 	h.script(pickItem(1))
 	if code := h.run("", "remove", "gitlab"); code != 0 {
@@ -195,10 +194,10 @@ func TestGitLabRemove(t *testing.T) {
 	if !reflect.DeepEqual(k.removes, wantRm) {
 		t.Errorf("removes %+v", k.removes)
 	}
-	// Only default grants: nothing to choose, exit 1.
+	// No rule: nothing to choose, exit 1.
 	k.list.Rules = nil
 	if code := h.run("", "remove", "gitlab"); code != 1 || !strings.Contains(h.errb.String(), "no item to choose") {
-		t.Errorf("only defaults: %d %q", code, h.errb.String())
+		t.Errorf("no rule: %d %q", code, h.errb.String())
 	}
 }
 
@@ -249,15 +248,14 @@ func (h *harness) startKindsSession(kinds map[string]control.Kind) {
 }
 
 // The kind menu has gitlab only when the session has a section. The
-// remove menu numbers items across kinds and leaves default grants out.
+// remove menu numbers items across kinds.
 func TestGitLabMenus(t *testing.T) {
 	useFakeCmds(t)
 	kindCmds[control.KindGitLab] = gitlabCmd{}
 	h := newHarness(t)
 	h.env.Interactive = true
 	aws := &sessionKind{items: []string{"dev"}}
-	gl := &gitlabSessionKind{list: gitlab.ListItems{Section: true, Rules: gitlabRules.Rules,
-		Defaults: []gitlab.ListDefault{{Path: "g/app", Permissions: "read", Remote: "origin"}}}}
+	gl := &gitlabSessionKind{list: gitlab.ListItems{Section: true, Rules: gitlabRules.Rules}}
 	h.startKindsSession(map[string]control.Kind{
 		control.KindAWS: aws, control.KindGitHub: &sessionKind{}, control.KindGitLab: gl, control.KindSSH: &sessionKind{items: []string{"u@h"}}})
 

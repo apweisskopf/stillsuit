@@ -71,9 +71,6 @@ type ListItems struct {
 	// Section is false when the session has no gitlab section.
 	Section bool       `json:"section"`
 	Rules   []ListRule `json:"rules"`
-	// Defaults are the default grants whose project is in the project
-	// list. They have no number.
-	Defaults []ListDefault `json:"defaults,omitempty"`
 }
 
 // ListRule is one rule of the gitlab section.
@@ -84,26 +81,15 @@ type ListRule struct {
 	Source string `json:"source"`
 }
 
-// ListDefault is one default grant that applies to a project of the
-// project list.
-type ListDefault struct {
-	// Path is the project path, already escaped.
-	Path        string `json:"path"`
-	Permissions string `json:"permissions"`
-	// Remote is the remote name, already escaped.
-	Remote string `json:"remote"`
-}
-
 // NewKind returns the gitlab kind of a session without a Live: one with
 // no gitlab section. It lists only. A change fails with exit code 1 and a
-// fail line in log. gl is nil without a gitlab section. defaults are the
-// ones that Config.OnDefaults got. A session with a section uses its Live
-// as the kind, see Open.
-func NewKind(gl *config.GitLab, defaults []ListDefault, log io.Writer) control.Kind {
+// fail line in log. gl is nil without a gitlab section. A session with a
+// section uses its Live as the kind, see Open.
+func NewKind(gl *config.GitLab, log io.Writer) control.Kind {
 	if log == nil {
 		log = io.Discard
 	}
-	k := &gitlabKind{defaults: slices.Clone(defaults), log: log}
+	k := &gitlabKind{log: log}
 	if gl != nil {
 		k.section = true
 		for _, r := range gl.Rules {
@@ -114,10 +100,9 @@ func NewKind(gl *config.GitLab, defaults []ListDefault, log io.Writer) control.K
 }
 
 type gitlabKind struct {
-	section  bool
-	rules    []ListRule
-	defaults []ListDefault
-	log      io.Writer
+	section bool
+	rules   []ListRule
+	log     io.Writer
 }
 
 func (k *gitlabKind) Add(context.Context, json.RawMessage) (json.RawMessage, error) {
@@ -142,7 +127,7 @@ func (k *gitlabKind) cannot(op string) error {
 }
 
 func (k *gitlabKind) List() (json.RawMessage, error) {
-	out := ListItems{Section: k.section, Rules: slices.Clone(k.rules), Defaults: k.defaults}
+	out := ListItems{Section: k.section, Rules: slices.Clone(k.rules)}
 	if out.Rules == nil {
 		out.Rules = []ListRule{}
 	}
@@ -151,21 +136,3 @@ func (k *gitlabKind) List() (json.RawMessage, error) {
 
 // Count is the number of rules. ok is false without a gitlab section.
 func (k *gitlabKind) Count() (int, bool) { return len(k.rules), k.section }
-
-// DefaultCount is the number of default lines for ps.
-func (k *gitlabKind) DefaultCount() int { return len(k.defaults) }
-
-// listDefaults returns the default grants for the list: a level of read or
-// write, and a project that is in the project list. The first default of a
-// project wins. A rule does not hide the line, as with github. The path
-// and the remote are escaped as in the start line.
-func listDefaults(ds []DefaultGrant, projects []project) []ListDefault {
-	var out []ListDefault
-	for _, d := range firstDefaults(ds) {
-		if projectIndex(projects, d.Path) < 0 {
-			continue
-		}
-		out = append(out, ListDefault{Path: clean(d.Path), Permissions: d.Level, Remote: d.Remote})
-	}
-	return out
-}

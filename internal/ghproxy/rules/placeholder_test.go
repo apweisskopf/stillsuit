@@ -38,11 +38,11 @@ func TestPlaceholderFirstMatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := Decide(r("POST", api, tc.path, ""), tc.cfg)
-			if d.Allow != tc.allow || d.Cfg != tc.cfgN || d.Default {
+			if d.Allow != tc.allow || d.Cfg != tc.cfgN {
 				t.Fatalf("got %+v", d)
 			}
-			if tc.want != "" && d.Reason != pre+tc.want {
-				t.Errorf("reason %q, want %q", d.Reason, pre+tc.want)
+			if tc.want != "" && d.Reason != denyPrefix+tc.want {
+				t.Errorf("reason %q, want %q", d.Reason, denyPrefix+tc.want)
 			}
 		})
 	}
@@ -56,13 +56,13 @@ func TestPlaceholderUnresolved(t *testing.T) {
 		{Match: "o/*", Permission: PermRead},
 	}, Sets: map[string][]string{"@origin": nil}}
 	d := Decide(r("POST", api, "/repos/o/r/releases", ""), cfg)
-	if want := pre + "POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read"; d.Reason != want || d.Cfg != 2 {
+	if want := denyPrefix + "POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read"; d.Reason != want || d.Cfg != 2 {
 		t.Errorf("got %+v", d)
 	}
 	// No set at all, as in a config built without the sets.
 	cfg.Sets = nil
 	d = Decide(r("GET", api, "/repos/me/app/pulls", ""), cfg)
-	if want := pre + "GET /repos/me/app/pulls, no github rule matches me/app"; d.Allow || d.Reason != want {
+	if want := denyPrefix + "GET /repos/me/app/pulls, no github rule matches me/app"; d.Allow || d.Reason != want {
 		t.Errorf("got %+v", d)
 	}
 	// The match itself is never a repo.
