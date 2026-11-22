@@ -108,7 +108,7 @@ func TestNodesCache(t *testing.T) {
 	h.up.setNode("I_1", "Issue", "p/q")
 	before := len(h.up.requests())
 	code, body := h.send("POST", gqlURL, "application/json", nodeQ("I_1"))
-	if code != 403 || body != "stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches the repo of node I_1\n" {
+	if code != 403 || body != denyJSON("stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches the repo of node I_1") {
 		t.Errorf("after transfer: got %d %q", code, body)
 	}
 	// Only the lookup reached the upstream, the query was not forwarded.
@@ -129,7 +129,7 @@ func TestNodesRuleDenyNotForwarded(t *testing.T) {
 	h.up.setNode("I_1", "Issue", "o/r")
 	h.up.setNode("I_2", "Issue", "secret/repo")
 	code, body := h.send("POST", gqlURL, "application/json", nodesQ("I_1", "I_2"))
-	if code != 403 || body != "stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches the repo of node I_2\n" {
+	if code != 403 || body != denyJSON("stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches the repo of node I_2") {
 		t.Errorf("got %d %q", code, body)
 	}
 	if got, lk := len(h.up.requests()), len(h.up.lookups()); got != 1 || lk != 1 {

@@ -119,7 +119,7 @@ func TestLiveAddOnOpenConnection(t *testing.T) {
 		{"/user", "GET /user, no github section in the config"},
 		{"/repos/o/r/releases", "GET /repos/o/r/releases, no github section in the config"},
 	} {
-		if code, body := c.get(tc.path); code != 403 || body != denyPre+tc.want+"\n" {
+		if code, body := c.get(tc.path); code != 403 || body != denyJSON(denyPre+tc.want) {
 			t.Errorf("before %s: got %d %q", tc.path, code, body)
 		}
 	}
@@ -133,7 +133,7 @@ func TestLiveAddOnOpenConnection(t *testing.T) {
 			t.Errorf("after %s: got %d %q", p, code, body)
 		}
 	}
-	if code, body := c.get("/repos/x/y/releases"); code != 403 || body != denyPre+"GET /repos/x/y/releases, no github rule matches x/y\n" {
+	if code, body := c.get("/repos/x/y/releases"); code != 403 || body != denyJSON(denyPre+"GET /repos/x/y/releases, no github rule matches x/y") {
 		t.Errorf("other repo: got %d %q", code, body)
 	}
 	if n, ok := h.p.Kind().Count(); !ok || n != 1 {
@@ -168,7 +168,7 @@ func TestLiveNumbering(t *testing.T) {
 	)
 
 	code, body := h.send("POST", "https://api.github.com/repos/o/r/releases", "application/json", "{}")
-	if want := denyPre + "POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read\n"; code != 403 || body != want {
+	if want := denyJSON(denyPre + "POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read"); code != 403 || body != want {
 		t.Errorf("deny: got %d %q", code, body)
 	}
 	c.get("/repos/x/y/releases")
@@ -228,7 +228,7 @@ func TestLiveRemoveOnOpenConnection(t *testing.T) {
 	if res.Left != 1 || !reflect.DeepEqual(res.Removed, []ListRule{{"o/r", "write", SourceConfig}, {"O/R", "read", SourceConfig}}) {
 		t.Errorf("remove: %+v", res)
 	}
-	if code, body := c.get("/repos/o/r/releases"); code != 403 || body != denyPre+"GET /repos/o/r/releases, no github rule matches o/r\n" {
+	if code, body := c.get("/repos/o/r/releases"); code != 403 || body != denyJSON(denyPre+"GET /repos/o/r/releases, no github rule matches o/r") {
 		t.Errorf("after remove: %d %q", code, body)
 	}
 	if code, _ := c.get("/repos/x/y/releases"); code != 200 {
@@ -248,7 +248,7 @@ func TestLiveRemoveOnOpenConnection(t *testing.T) {
 		{"/user", "GET /user, no github rule matches"},
 		{"/repos/x/y/releases", "GET /repos/x/y/releases, no github rule matches x/y"},
 	} {
-		if code, body := c.get(tc.path); code != 403 || body != denyPre+tc.want+"\n" {
+		if code, body := c.get(tc.path); code != 403 || body != denyJSON(denyPre+tc.want) {
 			t.Errorf("empty list %s: got %d %q", tc.path, code, body)
 		}
 	}
@@ -381,7 +381,7 @@ func TestLivePlaceholders(t *testing.T) {
 		t.Errorf("up/app: got %d %q", code, body)
 	}
 	code, body := release("me/app")
-	if want := denyPre + "POST /repos/me/app/releases needs permission write, rule 1 (@origin) grants read\n"; code != 403 || body != want {
+	if want := denyJSON(denyPre + "POST /repos/me/app/releases needs permission write, rule 1 (@origin) grants read"); code != 403 || body != want {
 		t.Errorf("me/app: got %d %q", code, body)
 	}
 	h.wantLog("control: github rules 1=@origin:read 2=@remotes:write",

@@ -360,6 +360,7 @@ Details:
 - Creating a release can create its tag. This is accepted.
 - No body is inspected on these routes. The proxy does not check what a release says.
 - Pull request, issue and comment endpoints and `POST .../git/refs` are not in v1. They are denied with the normal no-rule message. GraphQL mutations and push cover the day-to-day flow. See [../roadmap.md](../roadmap.md).
+- Each write is allowed over one path only, the one `gh` uses. Reads work over REST and GraphQL. The supported surface for agents is `gh` commands, not raw `gh api` calls.
 - Fields like labels, assignees, milestone and projects inside an allowed GraphQL mutation pass. Only the separate mutations for them are denied.
 - `generate-notes` is used by `gh release create --generate-notes`.
 - Merging a PR is not in the list, so it stays denied. This includes `PUT .../pulls/{n}/merge`, auto merge and `merge-upstream`.
@@ -441,7 +442,14 @@ The list is the minimum for creating and editing PRs, issues and comments. The "
 
 ## Deny messages
 
-A denied request gets status 403, `text/plain`, and a body that says which rule or missing permission caused the denial. The upstream is not contacted. The one exception is the node lookup for a GraphQL mutation or the node ids of a query (`node`, `nodes`, `isRequired`), see [GraphQL mutations](#graphql-mutations). It is the only upstream call made before a deny. The formats:
+A denied request gets status 403. The reason says which rule or missing permission caused the denial.
+
+- Git protocol requests on `github.com` get the reason and a newline as `text/plain; charset=utf-8`. git prints a 403 body only when it is text/plain.
+- Everything else in an intercepted connection gets a JSON body in the GitHub error format, `{"message": "<reason>"}`, with `Content-Type: application/json; charset=utf-8`. `gh api` and other clients parse the body, so they show the reason.
+
+A denial before the request is classified, such as a bad request target or Host header, follows the CONNECT host.
+
+The upstream is not contacted. The one exception is the node lookup for a GraphQL mutation or the node ids of a query (`node`, `nodes`, `isRequired`), see [GraphQL mutations](#graphql-mutations). It is the only upstream call made before a deny. The formats:
 
 ```
 stillsuit: denied by GitHub proxy: POST /repos/o/r/releases needs permission write, rule 2 (o/*) grants read
@@ -466,14 +474,14 @@ stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request 
 - A GraphQL query names the repo of the root that failed.
 - A repo found by the node lookup, for a mutation or a node id of a query, is not named. The text names the node id instead: `POST /graphql, no github rule matches the repo of node <id>`. Otherwise any node id would tell the client the name of a private repo the token can see. The repo is in the `lookup` line of the session log, which the container cannot read.
 - A request with no repo, such as `GET /user`, leaves the repo out: `GET /user, no github section in the config` or `GET /user, no github rule matches`.
-- All denial bodies start with `stillsuit: denied by GitHub proxy`.
-- One deny has another format: a GraphQL query denied because it selects `projectItems` or `projectCards`. It answers 403 with `Content-Type: application/json` and a body like this one, with the usual deny text and `, Resource not accessible by proxy rules` at the end:
+- All denial reasons start with `stillsuit: denied by GitHub proxy`. The formats above show the reason, not the whole body.
+- One deny has another reason: a GraphQL query denied because it selects `projectItems` or `projectCards`. The body is JSON as for every deny, with the usual deny text plus `, Resource not accessible by proxy rules` at the end:
 
   ```
   {"message":"stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Issue.projectItems is not allowed, Resource not accessible by proxy rules"}
   ```
 
-  `gh issue view`, `gh pr view` and `gh pr edit` send that query on its own. `gh` fails the whole command on a plain text 403, but ignores a project error whose text contains `Resource not accessible by`. So the issue or pull request shows without project info. The project data stays denied. This relies on that `gh` string match, the pinned fixture version catches a change on a bump. The rule name in the log is `graphql-project`.
+  `gh issue view`, `gh pr view` and `gh pr edit` send that query on its own. `gh` fails the whole command on any other 403, but ignores a project error whose text contains `Resource not accessible by`. So the issue or pull request shows without project info. The project data stays denied. This relies on that `gh` string match, the pinned fixture version catches a change on a bump. The rule name in the log is `graphql-project`.
 - Decision order, for table tests:
   1. request checks (host, path, headers, a body on a REST read)
   2. `never` (`is never allowed`)

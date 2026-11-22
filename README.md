@@ -169,6 +169,8 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 ## GitHub
 
+The rules are built for git and `gh`. Writes are allowed only the way `gh` makes them. The same write as a raw REST call with `gh api` is denied.
+
 Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included. That holds for the repo in the current dir too, see [Current repo](#current-repo).
 
 - `read`: clone, fetch, REST reads and GraphQL queries.

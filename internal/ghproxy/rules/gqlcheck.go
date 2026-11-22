@@ -76,8 +76,8 @@ type gqlCheck struct {
 
 // ruleProject is the rule of a query denied for projectItems or
 // projectCards. gh sends them in a query of its own and fails the whole
-// command on a plain text 403. It ignores an error whose text holds
-// "Resource not accessible by", so the proxy answers these with JSON.
+// command on any other 403. It ignores an error whose text holds
+// "Resource not accessible by", so the proxy adds that text.
 const ruleProject = "graphql-project"
 
 // checkQuery checks every query of doc against the root fields and the

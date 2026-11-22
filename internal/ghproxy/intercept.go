@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -83,24 +84,28 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 	deny := func(rule, extra, reason string) {
 		p.log.printf("ghproxy: deny %s %s %s rule=%s%s", clean(r.Method), host, clean(path), rule, extra)
 		h := w.Header()
-		h.Set("Content-Type", "text/plain; charset=utf-8")
 		h.Set("X-Content-Type-Options", "nosniff")
+		if host == hostGit {
+			// Every request on github.com is git smart HTTP. git shows
+			// a 403 body only when it is text/plain.
+			h.Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprintln(w, reason)
+			return
+		}
+		h.Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
-		io.WriteString(w, reason+"\n")
+		// The GitHub error format, which gh and other clients parse.
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		enc.Encode(map[string]string{"message": reason})
 	}
 	// denyProject answers a query denied for a project field. gh fails
-	// the whole command on a plain text 403, but ignores a project error
+	// the whole command on any other 403, but ignores a project error
 	// whose text contains "Resource not accessible by". That text holds
-	// the raw response body. The body stays JSON, see the spec. The data
-	// stays denied.
+	// the raw response body. The data stays denied.
 	denyProject := func(rule, extra, reason string) {
-		msg, _ := json.Marshal(map[string]string{"message": reason + ", Resource not accessible by proxy rules"})
-		p.log.printf("ghproxy: deny %s %s %s rule=%s%s", clean(r.Method), host, clean(path), rule, extra)
-		h := w.Header()
-		h.Set("Content-Type", "application/json")
-		h.Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusForbidden)
-		w.Write(append(msg, '\n'))
+		deny(rule, extra, reason+", Resource not accessible by proxy rules")
 	}
 
 	if r.URL.IsAbs() || r.URL.Host != "" || r.URL.Opaque != "" || !strings.HasPrefix(r.RequestURI, "/") {

@@ -239,6 +239,21 @@ func (h *harness) client() *http.Client {
 	}
 }
 
+// denyJSON is the body of a deny with this reason.
+func denyJSON(reason string) string {
+	b, _ := json.Marshal(map[string]string{"message": reason})
+	return string(b) + "\n"
+}
+
+// denyBody is the deny body for a request to url. git on github.com gets
+// the plain reason, everything else gets JSON.
+func denyBody(url, reason string) string {
+	if strings.HasPrefix(url, "https://github.com/") {
+		return reason + "\n"
+	}
+	return denyJSON(reason)
+}
+
 func (h *harness) do(req *http.Request) (int, string) {
 	h.t.Helper()
 	resp, err := h.client().Do(req)
@@ -420,7 +435,18 @@ func TestDeniedNeverReachesUpstream(t *testing.T) {
 		if resp.StatusCode != 403 || !strings.Contains(string(b), c.want) {
 			t.Errorf("%s %s: got %d %q", c.method, c.url, resp.StatusCode, b)
 		}
-		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		if strings.HasPrefix(c.url, "https://github.com/") {
+			// git prints a 403 body only when it is text/plain.
+			if ct := resp.Header.Get("Content-Type"); ct != "text/plain; charset=utf-8" || !strings.HasPrefix(string(b), "stillsuit: denied by GitHub proxy") || !strings.HasSuffix(string(b), "\n") {
+				t.Errorf("%s %s: want a text/plain reason, got %q %q", c.method, c.url, ct, b)
+			}
+			continue
+		}
+		var m struct{ Message string }
+		if err := json.Unmarshal(b, &m); err != nil || !strings.HasPrefix(m.Message, "stillsuit: denied by GitHub proxy") || !strings.Contains(m.Message, c.want) {
+			t.Errorf("%s %s: body is not a JSON message with the reason: %q (%v)", c.method, c.url, b, err)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "application/json; charset=utf-8" {
 			t.Errorf("%s %s: content type %q", c.method, c.url, ct)
 		}
 	}
@@ -532,7 +558,7 @@ func TestGraphQLQueryLogsCfgPerRoot(t *testing.T) {
 	}
 	other := `{"query":"{ a: repository(owner: \"o\", name: \"r\") { name } b: repository(owner: \"p\", name: \"s\") { name } }"}`
 	code, body := h.send("POST", gqlURL, "application/json", other)
-	if code != 403 || body != "stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches p/s\n" {
+	if code != 403 || body != denyJSON("stillsuit: denied by GitHub proxy: POST /graphql, no github rule matches p/s") {
 		t.Errorf("other repo: got %d %q", code, body)
 	}
 	h.wantLog(
@@ -541,10 +567,10 @@ func TestGraphQLQueryLogsCfgPerRoot(t *testing.T) {
 	)
 }
 
-// TestGraphQLProjectDenyIsJSON checks that a query denied for a project
-// field gets a JSON 403 with a message gh ignores, and that any other
-// deny stays plain text.
-func TestGraphQLProjectDenyIsJSON(t *testing.T) {
+// TestGraphQLProjectDenySuffix checks that a query denied for a project
+// field gets a message gh ignores, and that any other deny has the plain
+// reason without the suffix.
+func TestGraphQLProjectDenySuffix(t *testing.T) {
 	h := newHarness(t, withRules(rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "o/*", Permission: rules.PermRead}}}))
 	post := func(query string) (*http.Response, string) {
 		b, _ := json.Marshal(map[string]string{"query": query})
@@ -560,7 +586,7 @@ func TestGraphQLProjectDenyIsJSON(t *testing.T) {
 	}
 	for _, field := range []string{"projectItems", "projectCards"} {
 		resp, body := post(`{ repository(owner: "o", name: "r") { issue(number: 1) { ` + field + `(first: 1) { totalCount } } } }`)
-		if resp.StatusCode != 403 || resp.Header.Get("Content-Type") != "application/json" {
+		if resp.StatusCode != 403 || resp.Header.Get("Content-Type") != "application/json; charset=utf-8" {
 			t.Fatalf("%s: got %d %q", field, resp.StatusCode, resp.Header.Get("Content-Type"))
 		}
 		var m struct{ Message string }
@@ -573,8 +599,8 @@ func TestGraphQLProjectDenyIsJSON(t *testing.T) {
 		}
 	}
 	resp, body := post(`{ repository(owner: "o", name: "r") { forks { totalCount } } }`)
-	if resp.StatusCode != 403 || resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" ||
-		body != "stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Repository.forks is not allowed\n" {
+	if resp.StatusCode != 403 || resp.Header.Get("Content-Type") != "application/json; charset=utf-8" ||
+		body != `{"message":"stillsuit: denied by GitHub proxy: no rule allows POST /graphql: field Repository.forks is not allowed"}`+"\n" {
 		t.Errorf("other deny: got %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}
 	if n := len(h.up.requests()); n != 0 {

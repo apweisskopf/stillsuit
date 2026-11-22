@@ -286,7 +286,7 @@ echo "push_exit=$?"
 		script := `
 git ls-remote ` + fakegithub.RepoURL + ` HEAD 2>&1
 echo "lsremote_exit=$?"
-gh api user >/dev/null 2>&1
+gh api user 2>&1
 echo "gh_exit=$?"
 [ -e "$HOME/.ssh" ] && echo home_ssh_exists
 [ -f /etc/stillsuit/ssh/known_hosts ] && [ ! -s /etc/stillsuit/ssh/known_hosts ] && echo ssh_known_hosts_empty
@@ -304,7 +304,7 @@ true
 `
 		out, logData, _ := h.run(t, fake, rules.Config{}, script)
 
-		for _, want := range []string{"denied by GitHub proxy", "no github section in the config"} {
+		for _, want := range []string{"denied by GitHub proxy", "no github section in the config", "GET /user, no github section in the config"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q", want)
 			}

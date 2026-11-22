@@ -396,7 +396,7 @@ func TestMutationDeniedBeforeLookup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, withRules(rc))
 			code, body := h.send("POST", gqlURL, "application/json", mutation("createIssue", "repositoryId", "R_1"))
-			want := "stillsuit: denied by GitHub proxy: POST /graphql createIssue needs permission write, no rule grants write\n"
+			want := denyJSON("stillsuit: denied by GitHub proxy: POST /graphql createIssue needs permission write, no rule grants write")
 			if code != 403 || body != want {
 				t.Errorf("got %d %q", code, body)
 			}
@@ -432,7 +432,7 @@ func TestNoSectionAndEmptyList(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, withRules(c.rc))
 			code, body := h.send("GET", "https://api.github.com/user", "", "")
-			if code != 403 || body != "stillsuit: denied by GitHub proxy: "+c.user+"\n" {
+			if code != 403 || body != denyJSON("stillsuit: denied by GitHub proxy: "+c.user) {
 				t.Errorf("/user: got %d %q", code, body)
 			}
 			code, body = h.send("GET", "https://github.com/o/r.git/info/refs?service=git-upload-pack", "", "")
@@ -490,7 +490,7 @@ func TestDenyTextsFromProxy(t *testing.T) {
 		{"GET", "https://api.github.com/repositories/1/releases", "", "GET /repositories/1/releases, could not tie the request to a repo"},
 	} {
 		code, body := h.send(c.method, c.url, "", c.body)
-		if code != 403 || body != pre+c.want+"\n" {
+		if code != 403 || body != denyBody(c.url, pre+c.want) {
 			t.Errorf("%s %s: got %d %q, want %q", c.method, c.url, code, body, pre+c.want)
 		}
 	}
