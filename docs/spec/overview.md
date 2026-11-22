@@ -165,7 +165,7 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Run without `--userns=keep-id` | Nested mounts on NFS would work, but files in the project would not belong to the developer. |
 | Move the session dir to `$XDG_RUNTIME_DIR` | It needs a fallback when it is unset. podman machine on macOS shares only the home dir. Mode 0711 on the dirs stillsuit creates solves the problem with less change. |
 | Make the session `claude/` dir 0711 only on NFS | One mode on every host is simpler and gets tested everywhere. The session dir and the state dir stay 0700. |
-| A `stillsuit resume` command | Resume is a claude argument and stays passthrough: `stillsuit --resume` or `stillsuit -- --resume`. |
+| A `stillsuit resume` command | Resume is a claude argument and stays passthrough: `stillsuit -- --resume`. |
 | Login shells in the container | Debian's `/etc/profile` resets `PATH` there, which drops the mise shims and the wrapper dir. No stillsuit entry point starts one and nothing in a session needs one. See [image.md](image.md#wrappers-and-mise). |
 | `mise activate` in the container | The shims are already on `PATH` and nothing in a session needs it. It puts the tool dirs before the wrapper dir, so a mise `gh` or `glab` would win over the wrappers. |
 | Keeping or recycling containers between sessions | Every session starts from the image and ends with no container. |

@@ -109,7 +109,6 @@ Facts about the token:
 | Quota | counts against the developer's subscription |
 | Leak impact | inference on the developer's quota until revoked or expired |
 | Terms | a developer using their own token with the unmodified binary looks fine. Team setups that route usage through one subscription need API keys and the Commercial Terms. |
-| `--bare` | ignores the token, so stillsuit refuses it |
 
 Expiry:
 

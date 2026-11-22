@@ -176,7 +176,7 @@ The rules become project ids at start and again at each `add gitlab` during the 
 Token facts:
 
 - The `stillsuit-` prefix shows the developer which tokens stillsuit made.
-- GitLab ends a token at midnight UTC at the start of its expiry date. So the token lives at least 24 hours and at most 48 hours, even when no revoke happens. A session longer than that loses GitLab access. Quit and run `stillsuit --resume` for a new token, or make a change, for example `stillsuit add gitlab` with an existing rule. Every change mints a token with a new expiry date.
+- GitLab ends a token at midnight UTC at the start of its expiry date. So the token lives at least 24 hours and at most 48 hours, even when no revoke happens. A session longer than that loses GitLab access. Quit and run `stillsuit -- --resume` for a new token, or make a change, for example `stillsuit add gitlab` with an existing rule. Every change mints a token with a new expiry date.
 - The token has no permission on personal access tokens. The agent holds it, but cannot list, mint or revoke tokens with it. stillsuit uses the host token for that.
 - The token has no permission on issues, project settings, member changes or other users' profiles.
 - `--resume` is a new session and mints a new token.

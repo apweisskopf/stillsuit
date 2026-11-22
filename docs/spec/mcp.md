@@ -38,7 +38,7 @@ stillsuit login [--config PATH] [mcp [NAME]]
 `login` is a reserved command word. It acts on no session, like `prune`. `mcp` is its only kind. The other kinds are unknown kinds for `login`, exit 2.
 
 - `login` reads the config file to find the server. This is the one command that reads it. `--config PATH` works as at a session start, the `=` form too.
-- `--config` is a flag of `login`. Like every command flag it stands anywhere after the command word, see [control.md](control.md#commands). In front of the command word it is a startup flag, so `stillsuit --config x login` is a session start with the bare word `login`, refused with exit 2.
+- `--config` is a flag of `login`. Like every command flag it stands anywhere after the command word, see [control.md](control.md#commands). In front of the command word it is a startup flag, so `stillsuit --config x login` is a session start with the stray argument `login`, refused with exit 2.
 - `-s` and the other startup flags are unknown flags for `login`, exit 2.
 - A missing kind or name follows the prompt rules of [control.md](control.md#prompts). In a terminal the kind menu has one choice and is skipped. A missing name shows a menu of the configured servers, with the name and the `url` of each. With no configured server that menu has nothing to choose, exit 1. Without a terminal a missing value is exit 2.
 - A name that is not in the config is exit 2. The message lists the configured names.

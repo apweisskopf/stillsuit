@@ -1,13 +1,13 @@
 # CLI
 
 ```
-stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [claude args...]
+stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [-- claude args...]
 stillsuit COMMAND ...
 ```
 
 stillsuit runs in the current dir. That dir is the project. `--add-dir` mounts more dirs next to it, see [Added dirs](#added-dirs).
 
-The second form runs a command, mostly on a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` and `init`, as the first argument. `--` as the first argument always starts a session. Any other bare word as the first argument is refused, see the rules below. See [control.md](control.md#commands).
+The second form runs a command, mostly on a running session. COMMAND is one of the reserved words `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` and `init`, as the first argument. `--` as the first argument always starts a session. See [control.md](control.md#commands).
 
 ## Flags
 
@@ -24,13 +24,11 @@ The second form runs a command, mostly on a running session. COMMAND is one of t
 
 Rules:
 
-- A reserved word as the first argument is a command, see [control.md](control.md#commands). A reserved word anywhere else is a bare word like any other, see the next rule.
-- The first argument that is not a stillsuit flag or the value of one must start with `-`. A bare word there, for example `stillsuit help` or `stillsuit --rebuild-image help`, is refused with exit code 2. The message names the word and says to put `--` in front to send it to claude. This catches a mistyped command that would start claude with it as the prompt. A bare word that is a reserved word is refused too unless it is the very first argument, where it is a command. An empty first argument, `stillsuit ""`, is refused as `unknown command ""`.
-- Only that one argument is checked. A claude flag and everything after it goes to claude, so `stillsuit -p "fix it"` and `stillsuit --resume ID` work. To start with a prompt, put it after `--`, for example `stillsuit -- "fix it"`.
-- Every other argument goes to `claude` unchanged and in order.
-- If the host Claude `settings.json` sets `model`, stillsuit puts `--model <model>` in front of the claude args. A `--model X` or `--model=X` before a bare `--` wins, then stillsuit adds nothing. If `env.ANTHROPIC_MODEL` in that file is a non-empty string, stillsuit adds nothing either. See [container.md](container.md#model).
-- stillsuit flags are found anywhere before a bare `--`. After `--`, nothing is parsed.
-- A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild-image`.
+- A reserved word as the first argument is a command, see [control.md](control.md#commands).
+- Only the args after a bare `--` go to claude. They go unchanged and in order, and nothing after `--` is parsed. For example `stillsuit -- --resume ID` and `stillsuit -- -p "fix it"`. A bare `--` with nothing after it starts claude with no args. A second `--` goes to claude like any other arg.
+- Any other argument before `--`, one that is not a stillsuit flag or the value of one, is refused with exit code 2, for example `stillsuit --version`, `stillsuit -p "fix it"`, `stillsuit help` or `stillsuit --rebuild-image help`. The message names the argument and says that only args after `--` go to claude. This stops a claude flag from being taken for a stillsuit one. A reserved word is refused too unless it is the very first argument, where it is a command. An empty first argument, `stillsuit ""`, is refused as `unknown argument ""`.
+- If the host Claude `settings.json` sets `model`, stillsuit puts `--model <model>` in front of the claude args. A `--model X` or `--model=X` in the claude args wins, then stillsuit adds nothing. If `env.ANTHROPIC_MODEL` in that file is a non-empty string, stillsuit adds nothing either. See [container.md](container.md#model).
+- stillsuit flags are found anywhere before a bare `--`.
 - `--rebuild` is removed. Using it is a bad-arguments error, exit 2. The message names `--rebuild-image`, `--rebuild-all` and `--rebuild-mise`.
 - The three rebuild flags take no value. `--rebuild-mise=x` is a bad-arguments error, like any other flag without a value.
 - `--rebuild-mise` combines with either image flag. The image is built first, then the volume is wiped and refilled. A new image ID would force the refill anyway.
@@ -39,10 +37,9 @@ Rules:
 - An empty `--aws-profile` value, or one that starts with `-`, is an error. A duplicate counts once.
 - An empty `--ssh-host` value, one that starts with `-`, or one that breaks the [SSH host rules](#ssh-hosts), is an error. A duplicate counts once.
 - An empty `--add-dir` value, or one that starts with `-`, is an error. Write `./-dir` for a dir whose name starts with `-`. An empty path before a mode, for example `:ro`, is an error too.
-- `--add-dir` takes one value, unlike claude's own `--add-dir`. In `--add-dir a b`, `b` is a claude argument. If it is the first argument that is not a stillsuit flag or value, it is refused like any bare word. The message then also says that `--add-dir` takes one value and to repeat the flag.
+- `--add-dir` takes one value, unlike claude's own `--add-dir`. In `--add-dir a b`, `b` is refused like any other stray argument. The message then also says that `--add-dir` takes one value and to repeat the flag.
 - `--add-dir` after a bare `--` goes to claude unchanged. stillsuit mounts nothing for it.
-- `--bare` before `--` is refused. It ignores `CLAUDE_CODE_OAUTH_TOKEN`, so claude would start without a login.
-- `--version` is left to claude.
+- stillsuit has no `--version`. `stillsuit --version` is refused like any other stray argument. For the claude version, run `stillsuit -- --version`.
 
 ## Added dirs
 
@@ -206,7 +203,7 @@ These are the codes of a session start. Commands have their own, see [control.md
 | claude's code | claude ran and exited |
 | 0 | `--help` |
 | 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, MCP proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. Also `:` or `,` in the project path, an added dir path or the home path, see [Refused dirs](#refused-dirs), a `ro` added dir with a host mount or a machine share below it, and machine shares that cannot be read for that check, see [container.md](container.md#host-mounts-below-a-ro-dir). |
-| 2 | bad arguments, `--bare`, `--rebuild`, a bad `--add-dir` mode, the same dir given with different modes, a refused project dir or added dir (list below), the host mise dir and the symlink target dirs of the global mise files included, or an added dir that does not exist or is not a dir |
+| 2 | bad arguments, `--rebuild`, a bad `--add-dir` mode, the same dir given with different modes, a refused project dir or added dir (list below), the host mise dir and the symlink target dirs of the global mise files included, or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
 | 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only when the session has SSH hosts at start. With an empty allowlist a relay failure is a warning, see [control.md](control.md#setup-at-start). A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |

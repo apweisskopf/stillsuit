@@ -60,9 +60,9 @@ stillsuit remove dir [PATH...]
 
 Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` and `init`.
 
-- A reserved word counts only as the very first argument. `stillsuit ps` is a command. `stillsuit -p ps` sends `-p ps` to claude.
-- Any other first argument that starts with `-` starts a session, see [cli.md](cli.md). A bare word that is not a reserved word is refused with exit code 2. Startup flags such as `--config` come after `stillsuit` and before the claude args, never in front of a command word. `stillsuit --config x login` is a session start with the bare word `login`, refused with exit code 2. `login` takes its `--config` after the command word.
-- `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `-- ps`. `stillsuit -- prune` sends `prune` to claude the same way. This is the way to send a reserved word or any other prompt to claude as a first argument.
+- A reserved word counts only as the very first argument. `stillsuit ps` is a command. `stillsuit -p ps` is refused, and `stillsuit -- -p ps` sends `-p ps` to claude.
+- Any other first argument that starts with `-` starts a session, see [cli.md](cli.md). An argument that is not a stillsuit flag, for example `stillsuit help`, is refused with exit code 2. Startup flags such as `--config` come after `stillsuit` and before the `--`, never in front of a command word. `stillsuit --config x login` is a session start with the stray argument `login`, refused with exit code 2. `login` takes its `--config` after the command word.
+- `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `ps`. `stillsuit -- prune` sends `prune` to claude the same way. This is the way to send a reserved word or any other prompt to claude as a first argument.
 - `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
 
 Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2. `mcp` is a kind of `login` only. For `add`, `remove` and `list` it is an unknown kind, and the other kinds are unknown kinds for `login`.
@@ -78,7 +78,7 @@ Flags and arguments:
 - Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--config`, `--rebuild-image`, `--rebuild-all`, `--rebuild-mise`) after a command word are unknown flags. So is the removed `--rebuild`. A command never reads the config file. The exception is `login`: it reads the config file to find the server, and `--config PATH` is a flag of `login`, see [mcp.md](mcp.md#login).
 - A command refuses to run as root, like a session start.
 
-Resume stays a claude argument, for example `stillsuit --resume` or `stillsuit -- --resume`. There is no `resume` command.
+Resume stays a claude argument, for example `stillsuit -- --resume`. There is no `resume` command.
 
 ### Output
 
@@ -766,7 +766,7 @@ The cleanup guarantee in [session.md](session.md#stop) also covers the control c
 
 | Idea | Why not |
 | --- | --- |
-| A `stillsuit resume` command | Resume is a claude argument and stays passthrough: `stillsuit --resume` or `stillsuit -- --resume`. |
+| A `stillsuit resume` command | Resume is a claude argument and stays passthrough: `stillsuit -- --resume`. |
 | Keeping or recycling containers between sessions | Every session starts from the image and ends with no container. A kept container would carry what the agent left in it. |
 | A control channel on a TCP port | The container reaches the host loopback. |
 | Writing changes back to the config file | Changes are for the running session. Saved setups come as per-project profiles, see [../roadmap.md](../roadmap.md). |

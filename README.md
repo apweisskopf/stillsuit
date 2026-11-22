@@ -65,15 +65,15 @@ Without a config the agent gets no GitHub access, not even to the repo in the cu
 ## Start a session
 
 ```
-stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [claude args...]
+stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [-- claude args...]
 ```
 
 Examples:
 
 ```
 stillsuit                              # like claude, in the current dir
-stillsuit -p "explain this repo"       # arguments go to claude
-stillsuit --resume
+stillsuit -- -p "explain this repo"    # arguments after -- go to claude
+stillsuit -- --resume
 stillsuit --add-dir ../shared-lib      # repeatable, mounted read-only
 stillsuit --add-dir ../other:rw        # mounted read-write
 stillsuit --aws-profile dev-readonly   # repeatable
@@ -84,10 +84,8 @@ stillsuit --rebuild-mise               # wipe and refill the mise tools of this 
 ```
 
 - The words `add`, `list`, `remove`, `exec`, `ps`, `prune`, `init` and `login` as the first argument are commands, see the next section. `prune` is under [Logs and cleanup](#logs-and-cleanup). `login` is under [MCP servers](#mcp-servers). To send one to claude as a prompt, start with `--`, for example `stillsuit -- ps`.
-- Any other bare word as the first argument, for example `stillsuit help`, is refused with exit code 2. This catches a mistyped command. To start with a prompt, write `stillsuit -- "fix it"` or `stillsuit -p "fix it"`.
-- Every other argument goes to `claude` unchanged.
-- A claude value that looks like a stillsuit flag must come after `--`, for example `stillsuit -p -- --rebuild-image`.
-- `--bare` is refused. It ignores the Claude token.
+- Stillsuit flags go before `--`. Everything after `--` goes to `claude` unchanged. To start with a prompt, write `stillsuit -- "fix it"`.
+- Any other argument before `--`, for example `stillsuit help` or `stillsuit --version`, is refused with exit code 2.
 - `--rebuild` is gone. Use `--rebuild-image`.
 - The project dir and `--add-dir` refuse your home dir, `~/.ssh`, `~/.aws`, `~/.claude`, `/tmp`, system dirs and the podman storage dirs.
 - Two sessions can run in the same project dir.
@@ -215,7 +213,7 @@ Set the `gitlab` section and log in with `glab auth login --hostname gitlab.exam
 - `read`: clone, fetch, and reads of projects, merge requests, pipelines and jobs.
 - `write`: also push, and create, edit and comment on merge requests. Issues are not covered.
 - At start, stillsuit mints a token for the matching projects. Only projects you are a member of are covered. Membership through a group counts. It revokes the token at exit.
-- The agent can read and copy the token. It lives 24 to 48 hours. A longer session loses GitLab access. Quit and run `stillsuit --resume`.
+- The agent can read and copy the token. It lives 24 to 48 hours. A longer session loses GitLab access. Quit and run `stillsuit -- --resume`.
 - One inactive `stillsuit-<id>` token per session stays in your token list.
 - Projects created during the session are not covered until the next start.
 - A push is not checked. Protected branches and tags are the guard.

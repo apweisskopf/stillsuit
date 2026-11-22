@@ -85,8 +85,8 @@ func TestParseLogin(t *testing.T) {
 	}
 }
 
-// --config in front of the word is a startup flag, so login is a bare word
-// of a session start.
+// --config in front of the word is a startup flag, so login is a stray arg
+// of a session start and refused.
 func TestLoginAfterStartupFlag(t *testing.T) {
 	for _, argv := range [][]string{
 		{"--config", "c.json", "login"},
@@ -97,7 +97,7 @@ func TestLoginAfterStartupFlag(t *testing.T) {
 			t.Errorf("%q starts a command", argv)
 		}
 		_, err := parseArgs(argv)
-		if err == nil || !strings.Contains(err.Error(), `unknown command "login"`) {
+		if err == nil || !strings.Contains(err.Error(), `unknown argument "login"`) {
 			t.Errorf("%q: %v", argv, err)
 		}
 	}

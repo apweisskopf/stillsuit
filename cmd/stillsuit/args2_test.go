@@ -11,7 +11,7 @@ import (
 )
 
 func TestParseArgsAfterDoubleDash(t *testing.T) {
-	in := []string{"-p", "--", "--rebuild-image", "--rebuild-all", "--aws-profile", "x", "--bare", "-h"}
+	in := []string{"--", "-p", "--rebuild-image", "--rebuild-all", "--aws-profile", "x", "-h"}
 	a, err := parseArgs(in)
 	if err != nil {
 		t.Fatal(err)
@@ -19,7 +19,7 @@ func TestParseArgsAfterDoubleDash(t *testing.T) {
 	if a.RebuildImage || a.RebuildAll || a.Help || len(a.AWSProfiles) != 0 {
 		t.Errorf("got %+v", a)
 	}
-	if !reflect.DeepEqual(a.ClaudeArgs, in) {
+	if !reflect.DeepEqual(a.ClaudeArgs, in[1:]) {
 		t.Errorf("claude args: %v", a.ClaudeArgs)
 	}
 }
@@ -34,12 +34,6 @@ func TestParseArgsBadProfile(t *testing.T) {
 		if _, err := parseArgs(args); err == nil {
 			t.Errorf("%q accepted", args)
 		}
-	}
-}
-
-func TestParseArgsBare(t *testing.T) {
-	if _, err := parseArgs([]string{"--resume", "--bare"}); err == nil {
-		t.Error("--bare accepted")
 	}
 }
 
@@ -67,8 +61,8 @@ func TestResolveProfiles(t *testing.T) {
 
 func TestParseArgsConfig(t *testing.T) {
 	for _, args := range [][]string{
-		{"--config", "c.json", "-p"},
-		{"-p", "--config=c.json"},
+		{"--config", "c.json", "--", "-p"},
+		{"--config=c.json", "--", "-p"},
 	} {
 		a, err := parseArgs(args)
 		if err != nil || a.Config != "c.json" || !reflect.DeepEqual(a.ClaudeArgs, []string{"-p"}) {
@@ -153,15 +147,15 @@ func TestUsageHasRebuildAll(t *testing.T) {
 }
 
 func TestParseArgsAddDir(t *testing.T) {
-	a, err := parseArgs([]string{"--add-dir", "../a", "-p", "--add-dir=~/b", "c", "--", "--add-dir", "d"})
+	a, err := parseArgs([]string{"--add-dir", "../a", "--add-dir=~/b", "--", "c", "-p", "--add-dir", "d"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(a.AddDirs, []string{"../a", "~/b"}) {
 		t.Errorf("add dirs: %v", a.AddDirs)
 	}
-	// One value only, so "c" goes to claude. After "--" nothing is parsed.
-	want := []string{"-p", "c", "--", "--add-dir", "d"}
+	// After "--" nothing is parsed.
+	want := []string{"c", "-p", "--add-dir", "d"}
 	if !reflect.DeepEqual(a.ClaudeArgs, want) {
 		t.Errorf("claude args: %v", a.ClaudeArgs)
 	}
@@ -195,7 +189,7 @@ func TestUsageHasAddDir(t *testing.T) {
 }
 
 func TestParseArgsSSHHost(t *testing.T) {
-	a, err := parseArgs([]string{"--ssh-host", "u@h", "-p", "--ssh-host=git@g.example.com:2222", "x", "--", "--ssh-host", "v@h"})
+	a, err := parseArgs([]string{"--ssh-host", "u@h", "--ssh-host=git@g.example.com:2222", "--", "-p", "x", "--ssh-host", "v@h"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +197,7 @@ func TestParseArgsSSHHost(t *testing.T) {
 	if !reflect.DeepEqual(a.SSHHosts, want) {
 		t.Errorf("ssh hosts: %+v", a.SSHHosts)
 	}
-	if !reflect.DeepEqual(a.ClaudeArgs, []string{"-p", "x", "--", "--ssh-host", "v@h"}) {
+	if !reflect.DeepEqual(a.ClaudeArgs, []string{"-p", "x", "--ssh-host", "v@h"}) {
 		t.Errorf("claude args: %v", a.ClaudeArgs)
 	}
 }
@@ -258,38 +252,39 @@ func TestUsageHasSSHHost(t *testing.T) {
 	}
 }
 
-func TestParseArgsBareFirstWord(t *testing.T) {
-	for _, args := range [][]string{
-		{"help"},
-		{"--rebuild-image", "help"},
-		{"--add-dir", "../a", "--config=c.json", "fix it"},
-		{"--add-dir", "a", "b"},
-		{"--rebuild-image", "ps"},
+func TestParseArgsStrayArg(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		stray string
+	}{
+		{[]string{"--version"}, "--version"},
+		{[]string{"help"}, "help"},
+		{[]string{"--rebuild-image", "-p", "fix it"}, "-p"},
+		{[]string{"--add-dir", "../a", "--config=c.json", "fix it"}, "fix it"},
 	} {
-		_, err := parseArgs(args)
+		_, err := parseArgs(tc.args)
 		if err == nil {
-			t.Errorf("%q accepted", args)
+			t.Errorf("%q accepted", tc.args)
 			continue
 		}
-		if !strings.Contains(err.Error(), args[len(args)-1]) {
-			t.Errorf("%q: message does not name the word: %v", args, err)
+		if !strings.Contains(err.Error(), `"`+tc.stray+`"`) || !strings.Contains(err.Error(), "after --") ||
+			!strings.Contains(err.Error(), "Only args after -- go to claude") {
+			t.Errorf("%q: bad message: %v", tc.args, err)
 		}
 	}
-	if code := run([]string{"help"}); code != 2 {
-		t.Errorf("run help: code %d, want 2", code)
+	if code := run([]string{"--version"}); code != 2 {
+		t.Errorf("run --version: code %d, want 2", code)
 	}
 }
 
-func TestParseArgsBareWordAllowed(t *testing.T) {
+func TestParseArgsAfterDashes(t *testing.T) {
 	for _, tc := range []struct {
 		in, want []string
 	}{
-		{[]string{"-p", "fix it"}, []string{"-p", "fix it"}},
-		{[]string{"--resume", "ID"}, []string{"--resume", "ID"}},
-		{[]string{"--rebuild-image", "-p", "fix it"}, []string{"-p", "fix it"}},
-		{[]string{"--", "fix it"}, []string{"--", "fix it"}},
-		{[]string{"--rebuild-image", "--", "help"}, []string{"--", "help"}},
-		{[]string{"-p", "--", "help"}, []string{"-p", "--", "help"}},
+		{[]string{"--", "-p", "fix it"}, []string{"-p", "fix it"}},
+		{[]string{"--", "--version"}, []string{"--version"}},
+		{[]string{"--rebuild-image", "--", "help"}, []string{"help"}},
+		{[]string{"--", "-p", "--", "help"}, []string{"-p", "--", "help"}},
 	} {
 		a, err := parseArgs(tc.in)
 		if err != nil || !reflect.DeepEqual(a.ClaudeArgs, tc.want) {
@@ -304,7 +299,7 @@ func TestParseArgsAddDirExtraValueHint(t *testing.T) {
 		{"--add-dir=a", "b"},
 	} {
 		_, err := parseArgs(in)
-		if err == nil || !strings.Contains(err.Error(), `unknown command "b"`) || !strings.Contains(err.Error(), "repeat the flag") {
+		if err == nil || !strings.Contains(err.Error(), `Unknown argument "b"`) || !strings.Contains(err.Error(), "repeat the flag") {
 			t.Errorf("%q: got %v", in, err)
 		}
 	}

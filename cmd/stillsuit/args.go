@@ -24,16 +24,14 @@ type Args struct {
 	// RebuildMise wipes and refills the mise volume of the project dir.
 	RebuildMise bool
 	Help        bool
-	// ClaudeArgs go to claude unchanged and in order.
+	// ClaudeArgs are the args after a bare "--", unchanged and in order.
 	ClaudeArgs []string
 }
 
-// parseArgs takes the stillsuit flags out of args. Everything else is kept
-// for claude. After a bare "--", nothing is parsed. Mixed order is allowed,
-// so a claude flag value that looks like a stillsuit flag needs "--" in
-// front of it. The first argument that is not a stillsuit flag or its value
-// must start with "-". A bare word there is refused, it is most likely a
-// mistyped command.
+// parseArgs takes the stillsuit flags out of args. Only the args after a
+// bare "--" go to claude, nothing there is parsed. Any other argument
+// before "--" is refused, so a claude flag such as --version is not taken
+// for a stillsuit one.
 func parseArgs(args []string) (Args, error) {
 	var a Args
 	// addDirAt is the index of the last --add-dir value, or -1.
@@ -42,15 +40,11 @@ func parseArgs(args []string) (Args, error) {
 		arg := args[i]
 		switch {
 		case arg == "--":
-			a.ClaudeArgs = append(a.ClaudeArgs, args[i:]...)
+			a.ClaudeArgs = append(a.ClaudeArgs, args[i+1:]...)
 			return a, nil
 		case arg == "-h" || arg == "--help":
 			a.Help = true
 			return a, nil
-		case arg == "--bare":
-			// --bare ignores CLAUDE_CODE_OAUTH_TOKEN, so claude would
-			// start without a login.
-			return a, errors.New("--bare is not supported, it ignores the Claude token")
 		case arg == "--rebuild" || strings.HasPrefix(arg, "--rebuild="):
 			return a, errors.New("--rebuild is removed, use --rebuild-image, --rebuild-all or --rebuild-mise")
 		case arg == "--rebuild-image":
@@ -120,13 +114,11 @@ func parseArgs(args []string) (Args, error) {
 			}
 			a.AWSProfiles = append(a.AWSProfiles, v)
 		default:
-			if len(a.ClaudeArgs) == 0 && !strings.HasPrefix(arg, "-") {
-				if addDirAt >= 0 && i == addDirAt+1 {
-					return a, fmt.Errorf("unknown command %q. stillsuit --add-dir takes one value, repeat the flag for more dirs. To send it to claude, put -- in front of it", arg)
-				}
-				return a, fmt.Errorf("unknown command %q. To send it to claude, put -- in front of it. Run stillsuit -h for the commands", arg)
+			msg := fmt.Sprintf("unknown argument %q. Only args after -- go to claude", arg)
+			if addDirAt >= 0 && i == addDirAt+1 {
+				msg = fmt.Sprintf("--add-dir takes one value, repeat the flag for more dirs. Unknown argument %q. Only args after -- go to claude", arg)
 			}
-			a.ClaudeArgs = append(a.ClaudeArgs, arg)
+			return a, errors.New(msg)
 		}
 	}
 	return a, nil
@@ -216,7 +208,7 @@ func resolveSSHHosts(cfg, flags []config.SSHHost) []config.SSHHost {
 	return config.DedupSSHHosts(flags)
 }
 
-const usage = `Usage: stillsuit [stillsuit flags] [claude args]
+const usage = `Usage: stillsuit [stillsuit flags] [-- claude args...]
        stillsuit COMMAND ...
 
 Runs Claude Code in a container for the current directory.
@@ -231,8 +223,6 @@ Run stillsuit COMMAND -h for the usage of one.
   prune   Remove the mise volumes that are no longer needed.
   login   Log in to a remote MCP server of the config file.
   init    Not available yet.
-A bare word as the first argument that is not a command is refused. Put "--"
-in front to send a prompt to claude, for example: stillsuit -- "fix it"
 
 Stillsuit flags:
   --add-dir PATH      Mount this dir too and give it to claude. Read-only by
@@ -253,9 +243,7 @@ Stillsuit flags:
   --rebuild-mise      Wipe and refill the mise tools of this project dir.
   -h, --help          Show this text.
 
-Everything else goes to claude unchanged. Stillsuit flags can be mixed with
-claude args. Put "--" in front of a claude arg that looks like a stillsuit
-flag, for example: stillsuit -p -- --rebuild-image
-
---bare is refused, it ignores the Claude token.
+Stillsuit flags go before "--". Everything after "--" goes to claude
+unchanged, for example: stillsuit --rebuild-image -- -p "fix it"
+Any other argument before "--" is refused.
 `

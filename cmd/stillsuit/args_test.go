@@ -7,7 +7,7 @@ import (
 )
 
 func TestParseArgs(t *testing.T) {
-	a, err := parseArgs([]string{"--aws-profile", "a", "--aws-profile", "b", "-p", "hi", "--resume"})
+	a, err := parseArgs([]string{"--aws-profile", "a", "--aws-profile", "b", "--", "-p", "hi", "--resume"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,14 +23,14 @@ func TestParseArgs(t *testing.T) {
 }
 
 func TestParseArgsMixed(t *testing.T) {
-	a, err := parseArgs([]string{"--resume", "--aws-profile=x", "--rebuild-image", "--rebuild-all", "--model", "opus", "--", "--rebuild-all"})
+	a, err := parseArgs([]string{"--aws-profile=x", "--rebuild-image", "--rebuild-all", "--", "--resume", "--model", "opus", "--rebuild-all"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(a.AWSProfiles, []string{"x"}) || !a.RebuildImage || !a.RebuildAll {
 		t.Errorf("got %+v", a)
 	}
-	want := []string{"--resume", "--model", "opus", "--", "--rebuild-all"}
+	want := []string{"--resume", "--model", "opus", "--rebuild-all"}
 	if !reflect.DeepEqual(a.ClaudeArgs, want) {
 		t.Errorf("claude args: %v", a.ClaudeArgs)
 	}
@@ -78,7 +78,7 @@ func TestParseArgsRebuildFlags(t *testing.T) {
 }
 
 func TestParseArgsRebuildRemoved(t *testing.T) {
-	for _, in := range [][]string{{"--rebuild"}, {"-p", "--rebuild"}, {"--rebuild=x"}} {
+	for _, in := range [][]string{{"--rebuild"}, {"--rebuild=x"}} {
 		_, err := parseArgs(in)
 		if err == nil {
 			t.Errorf("%q accepted", in)
@@ -106,9 +106,9 @@ func TestParseArgsRebuildWithValue(t *testing.T) {
 }
 
 func TestParseArgsRebuildFlagsAfterDoubleDash(t *testing.T) {
-	in := []string{"-p", "--", "--rebuild-image", "--rebuild-mise", "--rebuild-mise=x"}
+	in := []string{"--", "--rebuild-image", "--rebuild-mise", "--rebuild-mise=x"}
 	a, err := parseArgs(in)
-	if err != nil || a.RebuildImage || a.RebuildMise || !reflect.DeepEqual(a.ClaudeArgs, in) {
+	if err != nil || a.RebuildImage || a.RebuildMise || !reflect.DeepEqual(a.ClaudeArgs, in[1:]) {
 		t.Errorf("got %+v, %v", a, err)
 	}
 }
