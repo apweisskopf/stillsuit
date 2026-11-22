@@ -96,6 +96,10 @@ Other:
 
 - per-project profiles: a saved set of AWS profiles, GitHub rules, SSH hosts and dirs for a project, picked at start. A profile never lives in the project dir, because the agent can write there.
 - issue trackers and wikis, through a proxy or an MCP server
-- GitHub roadmap check: anything announced for downscoped tokens, a fine-grained PAT API or agent tokens
+- GitHub roadmap check: anything announced for downscoped tokens, a fine-grained PAT API or agent tokens. Last checked in November 2026: no API to create fine-grained tokens. Watch these:
+  - [cli/cli#2531](https://github.com/cli/cli/issues/2531), `gh` token create and revoke, open since 2020 and labeled `blocked` on a GitHub API
+  - [community discussion #148626](https://github.com/orgs/community/discussions/148626), no programmatic PAT creation
+  - [community discussion #36441](https://github.com/orgs/community/discussions/36441), fine-grained PAT feedback
+  - The 2026 agent token features cover Actions and Copilot only. Nothing covers a third-party agent on a developer machine.
 - check whether a GitHub-specific proxy already exists that filters git, REST and GraphQL by repo
 - SELinux hosts, for example Fedora: mount labels, shared mounts need `:z` not `:Z`
