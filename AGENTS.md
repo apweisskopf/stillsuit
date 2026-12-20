@@ -18,7 +18,7 @@ Describe the project, not a personal setup. No host names, IP addresses, user na
 
 ## Docs
 
-- `docs/spec/`: behavior. What stillsuit should do: observable behavior, rules, accepted risks and rejected ideas. Not a copy of the code. It changes together with the code. `overview.md` first, then `cli.md`, `current-repo.md`, `control.md`, `github-proxy.md`, `gitlab.md`, `mcp.md`, `ssh.md`, `credentials.md`, `image.md`, `container.md` and `session.md`.
+- `docs/spec/`: behavior. What stillsuit should do: observable behavior, rules, accepted risks and rejected ideas. Not a copy of the code. It changes together with the code. `overview.md` first, then `cli.md`, `current-repo.md`, `control.md`, `github-proxy.md`, `gitlab.md`, `mcp.md`, `ssh.md`, `credentials.md`, `tfc.md`, `image.md`, `container.md` and `session.md`.
 - `docs/architecture.md`: components, main flows, trust boundaries, code structure and import rules.
 - `docs/testing.md`: build and test commands, test levels, real service checks.
 - `docs/roadmap.md`: follow-ups.
