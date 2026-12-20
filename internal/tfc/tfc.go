@@ -294,7 +294,7 @@ func (s *Session) delete(ctx context.Context, t Team, m minted) error {
 		nil, nil, nil, http.StatusNoContent, http.StatusNotFound)
 	if err != nil {
 		fmt.Fprintf(s.cfg.Log, "tfc: token delete failed team=%s id=%s err=%v\n", t, m.id, err)
-		return fmt.Errorf("tfc: team %s: delete of token %s failed, it stays valid until %s: %w", t, m.id, clock(m.expires), err)
+		return fmt.Errorf("tfc: team %s: delete of token %s failed, it stays valid until %s: %w", t, m.id, Clock(m.expires), err)
 	}
 	fmt.Fprintf(s.cfg.Log, "tfc: token deleted team=%s id=%s\n", t, m.id)
 	return nil
@@ -319,8 +319,8 @@ func (s *Session) writeDefault() error {
 	return os.WriteFile(filepath.Join(s.cfg.Dir, "default.tfrc.json"), data, 0o600)
 }
 
-// clock is the local time of day of t, for messages.
-func clock(t time.Time) string { return t.Local().Format("15:04") }
+// Clock is the local time of day of t, for messages.
+func Clock(t time.Time) string { return t.Local().Format("15:04") }
 
 // call sends one request with the token tok and decodes the answer into
 // out. in is the JSON body, nil for none. It returns the status of the
@@ -382,3 +382,6 @@ func message(b []byte, tok string) string {
 	}
 	return m
 }
+
+// ContainerDir is the mount point of the tfc dir in the container.
+const ContainerDir = "/etc/stillsuit/tfc"

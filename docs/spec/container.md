@@ -45,9 +45,10 @@ Accepted risks:
 The container runs the start script `/usr/local/bin/stillsuit-ssh-start` in front of `claude` in every session, see [image.md](image.md#the-ssh-relay). In this order it:
 
 1. sets `HOME` to mode 0700, see [Home dir](#home-dir)
-2. starts the SSH relay, see [control.md](control.md#setup-at-start)
-3. runs `mise install` when the project dir has a mise config or there are global tools, see [mise install](#mise-install)
-4. runs `claude` and the args in its place. `claude` gets the claude args, see [cli.md](cli.md)
+2. creates `~/.terraform.d` and the link `credentials.tfrc.json -> /etc/stillsuit/tfc/default.tfrc.json`, see [tfc.md](tfc.md#in-the-container). On failure it prints a warning and goes on
+3. starts the SSH relay, see [control.md](control.md#setup-at-start)
+4. runs `mise install` when the project dir has a mise config or there are global tools, see [mise install](#mise-install)
+5. runs `claude` and the args in its place. `claude` gets the claude args, see [cli.md](cli.md)
 
 With no SSH host the relay still starts, so a later `add ssh` works. stillsuit passes `required` as the first argument when the session has SSH hosts at start, and `optional` when it has none. When the relay does not start, the script exits 122 with `required`, before claude runs. With `optional` it prints a warning and goes on.
 
@@ -380,6 +381,7 @@ The host mise dir and the symlink target dirs of the host file and the host lock
 | each added dir with a mount of its own, symlinks resolved, see [cli.md](cli.md#added-dirs) | same path | its mode, `ro` by default |
 | session `aws/`, empty files with no AWS profile | `~/.aws` | ro |
 | session `gitlab/` (only with a `gitlab` section, empty with no GitLab token), see [gitlab.md](gitlab.md#in-the-container) | `/etc/stillsuit/gitlab` | ro |
+| session `tfc/`, also with no team, see [tfc.md](tfc.md#in-the-container) | `/etc/stillsuit/tfc` | ro |
 | session `ssh/`, also with no SSH host, see [ssh.md](ssh.md#in-the-container) | `/etc/stillsuit/ssh` | ro |
 | session `ssh/config`, also with no SSH host | `/etc/ssh/ssh_config.d/stillsuit.conf` | ro |
 | session `claude/` | `~/.claude` | rw |

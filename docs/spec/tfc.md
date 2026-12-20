@@ -242,7 +242,7 @@ The log scrubber covers the session log file. It scrubs the personal token and e
 
 ## Failures
 
-Every error starts with `stillsuit: tfc:` and names the team where there is one.
+Every error starts with `stillsuit: tfc:` and names the team where there is one. Flag errors follow the flag style, like `--ssh-host`: `stillsuit: --tfc-team "x": ...`.
 
 | Case | Result |
 | --- | --- |

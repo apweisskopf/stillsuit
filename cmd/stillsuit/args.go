@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"stillsuit/internal/config"
@@ -16,6 +17,8 @@ type Args struct {
 	// SSHHosts are the --ssh-host values in order, checked but with
 	// duplicates.
 	SSHHosts []config.SSHHost
+	// TFCTeams are the --tfc-team values in order, without duplicates.
+	TFCTeams []config.TFCTeam
 	// Config is the --config value as given. Empty means the default path.
 	Config string
 	// RebuildImage and RebuildAll force an image rebuild. RebuildAll wins.
@@ -95,6 +98,18 @@ func parseArgs(args []string) (Args, error) {
 			if err := a.addSSHHost(strings.TrimPrefix(arg, "--ssh-host=")); err != nil {
 				return a, err
 			}
+		case arg == "--tfc-team":
+			if i+1 >= len(args) {
+				return a, errors.New("--tfc-team needs a value")
+			}
+			i++
+			if err := a.addTFCTeam(args[i]); err != nil {
+				return a, err
+			}
+		case strings.HasPrefix(arg, "--tfc-team="):
+			if err := a.addTFCTeam(strings.TrimPrefix(arg, "--tfc-team=")); err != nil {
+				return a, err
+			}
 		case arg == "--config":
 			if i+1 >= len(args) {
 				return a, errors.New("--config needs a value")
@@ -146,6 +161,19 @@ func (a *Args) addSSHHost(v string) error {
 	return nil
 }
 
+// addTFCTeam refuses a value that breaks the team name rule. A duplicate
+// counts once.
+func (a *Args) addTFCTeam(v string) error {
+	t, err := config.ParseTFCTeam(v)
+	if err != nil {
+		return fmt.Errorf("--tfc-team %q: %w", v, err)
+	}
+	if !slices.Contains(a.TFCTeams, t) {
+		a.TFCTeams = append(a.TFCTeams, t)
+	}
+	return nil
+}
+
 // checkAddDir refuses an empty value and a value that looks like a flag.
 func checkAddDir(v string) error {
 	if v == "" {
@@ -182,18 +210,18 @@ func loadConfig(dir, flag string) (config.Config, error) {
 	return config.Load(path, true)
 }
 
-// resolveProfiles returns the profiles from the flags if there are any,
-// else the ones from the config. A duplicate flag counts once.
-func resolveProfiles(cfg, flags []string) []string {
+// resolve returns the values from the flags if there are any, else the
+// ones from the config. A duplicate flag counts once.
+func resolve[T comparable](cfg, flags []T) []T {
 	if len(flags) == 0 {
 		return cfg
 	}
-	var out []string
-	seen := map[string]bool{}
-	for _, p := range flags {
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+	var out []T
+	seen := map[T]bool{}
+	for _, v := range flags {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
 		}
 	}
 	return out
@@ -234,6 +262,9 @@ Stillsuit flags:
                       Allow SSH logins as USER on HOST through the host
                       ssh-agent. USER@HOST:PORT works too. Repeat for more.
                       Replaces ssh_hosts from the config.
+  --tfc-team ORG/TEAM
+                      Give the session a token for this TFC team.
+                      Repeat for more. Replaces tfc_teams from the config.
   --config PATH       Read the config from this file instead of
                       ~/.config/stillsuit/config.json. The file must exist.
   --rebuild-image     Rebuild the image to get the newest gh, glab, Claude

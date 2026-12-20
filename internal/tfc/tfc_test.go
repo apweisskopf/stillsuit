@@ -379,7 +379,7 @@ func TestDelete(t *testing.T) {
 			continue
 		}
 		wantErr(t, err, "tfc: team example-org/team-a: delete of token at-3 failed, it stays valid until "+
-			clock(expires)+": DELETE /api/v2/authentication-tokens/at-3: 500")
+			Clock(expires)+": DELETE /api/v2/authentication-tokens/at-3: 500")
 		e.check(t, err.Error())
 		if !strings.Contains(e.log.String(), "tfc: token delete failed team=example-org/team-a id=at-3 err=") {
 			t.Errorf("log %q", e.log.String())

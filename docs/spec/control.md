@@ -75,7 +75,7 @@ Flags and arguments:
 - Flags of a command can stand anywhere after the command word and before a bare `--`. After `--`, nothing is parsed.
 - Only `exec` takes a bare `--`. After `add`, `remove` or `list` it is an error with exit code 2. For `exec`, a bare `--` with nothing after it is an error with exit code 2.
 - An unknown flag, a value after `list KIND` or an argument to `ps` or `prune` is an error with exit code 2. The message shows the usage of the command.
-- Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--config`, `--rebuild-image`, `--rebuild-all`, `--rebuild-mise`) after a command word are unknown flags. So is the removed `--rebuild`. A command never reads the config file. The exception is `login`: it reads the config file to find the server, and `--config PATH` is a flag of `login`, see [mcp.md](mcp.md#login).
+- Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--tfc-team`, `--config`, `--rebuild-image`, `--rebuild-all`, `--rebuild-mise`) after a command word are unknown flags. So is the removed `--rebuild`. A command never reads the config file. The exception is `login`: it reads the config file to find the server, and `--config PATH` is a flag of `login`, see [mcp.md](mcp.md#login).
 - A command refuses to run as root, like a session start.
 
 Resume stays a claude argument, for example `stillsuit -- --resume`. There is no `resume` command.
