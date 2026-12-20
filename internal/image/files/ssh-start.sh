@@ -1,17 +1,23 @@
 #!/bin/sh
-# Sets HOME to mode 0700, starts the SSH relay and waits up to 5 seconds
-# for its socket. Then it runs `mise install` if the project dir (the
-# working dir) has a mise config, or if /etc/stillsuit/mise/config.toml
-# exists (the global tools). Last it runs the args after the first in
-# its place. stillsuit passes claude and the claude args. The first arg
-# says what happens if the socket does not show up: required exits 122,
-# optional prints a warning and goes on. A failed `mise install` exits 123,
-# or with the mise exit code when that is above 128 (a signal).
+# Sets HOME to mode 0700, links the TFC default token, starts
+# the SSH relay and waits up to 5 seconds for its socket. Then it runs
+# `mise install` if the project dir (the working dir) has a mise config,
+# or if /etc/stillsuit/mise/config.toml exists (the global tools). Last it
+# runs the args after the first in its place. stillsuit passes claude and
+# the claude args. The first arg says what happens if the socket does not
+# show up: required exits 122, optional prints a warning and goes on. A
+# failed `mise install` exits 123, or with the mise exit code when that is
+# above 128 (a signal).
 #
 # podman creates the HOME volume with mode 0755 and has no option to
 # change it.
 if ! chmod 700 "$HOME"; then
     echo "stillsuit: warning: could not set $HOME to mode 0700" >&2
+fi
+# The link is the default team of the TFC tokens. The mount at
+# /etc/stillsuit/tfc is always there.
+if ! mkdir -p ~/.terraform.d || ! ln -sfn /etc/stillsuit/tfc/default.tfrc.json ~/.terraform.d/credentials.tfrc.json; then
+    echo "stillsuit: warning: could not link ~/.terraform.d/credentials.tfrc.json" >&2
 fi
 mode=$1
 shift

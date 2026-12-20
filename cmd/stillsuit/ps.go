@@ -85,7 +85,7 @@ func (e *cmdEnv) psLines(rows []psRow) (string, []string) {
 		if r.State != "" {
 			cells = append(cells, r.State)
 		} else {
-			for _, k := range listKinds {
+			for _, k := range psKinds {
 				cells = append(cells, count(r.Counts[k]))
 			}
 		}

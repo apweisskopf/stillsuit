@@ -1,7 +1,7 @@
 # CLI
 
 ```
-stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [-- claude args...]
+stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--tfc-team ORG/TEAM]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [-- claude args...]
 stillsuit COMMAND ...
 ```
 
@@ -16,6 +16,7 @@ The second form runs a command, mostly on a running session. COMMAND is one of t
 | `--add-dir PATH` | Mount this host dir into the container and give it to claude. Read-only by default, `PATH:rw` mounts it read-write. Takes exactly one value. Repeatable. `--add-dir=PATH` works too. Startup only, there is no config key. See [Added dirs](#added-dirs). |
 | `--aws-profile NAME` | Give the session credentials for this AWS profile. Repeatable. `--aws-profile=NAME` works too. Flags replace `aws_profiles` from the config file. |
 | `--ssh-host USER@HOST` | Allow SSH logins as this user on this host, through the host ssh-agent. Takes `USER@HOST` or `USER@HOST:PORT`. Repeatable. The `=` form works too. Flags replace `ssh_hosts` from the config file. See [ssh.md](ssh.md). |
+| `--tfc-team ORG/TEAM` | Give the session a token for this TFC team. Repeatable. The `=` form works too. Flags replace `tfc_teams` from the config file. A bad value is an error with exit code 2. A duplicate counts once. See [tfc.md](tfc.md). |
 | `--config PATH` | Read the config from this file instead of `~/.config/stillsuit/config.json`. `--config=PATH` works too. See [Config file](#config-file). |
 | `--rebuild-image` | Build the image even if the tag exists, to get the newest gh, glab, Claude Code and mise. The build uses `--pull=newer` and the layer cache. The other layers come from the cache, unless a newer base image redoes them all. See [image.md](image.md#tag-and-rebuild). |
 | `--rebuild-all` | Rebuild every layer of the image, also the Debian packages and the AWS CLI. A build with `--no-cache --pull=newer`. If given with `--rebuild-image`, `--rebuild-all` wins. |
@@ -100,6 +101,7 @@ What claude gets:
 | --- | --- | --- |
 | `aws_profiles` | none | List of AWS profile names used when no `--aws-profile` flag is given. Flags replace the list. |
 | `ssh_hosts` | none | List of `user@host` or `user@host:port` entries used when no `--ssh-host` flag is given. Flags replace the list. See [SSH hosts](#ssh-hosts) and [ssh.md](ssh.md). |
+| `tfc_teams` | none | List of `ORG/TEAM` values used when no `--tfc-team` flag is given. Flags replace the list. See [tfc.md](tfc.md#cli). |
 | `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS or a GitLab host with a private CA. A leading `~/` is expanded to the home dir. The GitHub proxy, the GitLab calls on the host, the image and the image build all trust it, see [image.md](image.md). |
 | `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied, the current repo included. See below. |
 | `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
@@ -115,6 +117,7 @@ The file is read strictly. These are errors, and the message names the file:
 - a `github` or `gitlab` match that starts with `@` and is not exactly `@origin` or `@remotes`, for example `@Origin`, `@upstream` or `@origin/*`: `github rule 2: unknown placeholder "@upstream"`
 - a `github` match that is not `owner/repo`, that has an empty part, that has a character other than letters, digits, `-`, `_`, `.` and `*`, or that has a `.` in the owner part. GitHub owner names have no dots.
 - a `gitlab` value that is not an object, unknown keys in it, a missing `host`, or a rule that breaks the [GitLab rules](#the-gitlab-section)
+- a `tfc_teams` value that is not a list of strings, an entry that breaks the [team name rule](tfc.md#cli), or a duplicate entry. A duplicate `--tfc-team` flag is not an error, it counts once.
 - an `ssh_hosts` value that is not a list of strings, an entry that breaks the [SSH host rules](#ssh-hosts), or a duplicate entry. A duplicate `--ssh-host` flag is not an error, it counts once. This is the same as for AWS profiles.
 - an `mcp_servers` value that is not a list of objects, an entry with unknown keys or a missing `name` or `url`, a `name` or `url` that breaks the [MCP config rules](mcp.md#config), or two entries with the same `name`
 
@@ -202,7 +205,7 @@ These are the codes of a session start. Commands have their own, see [control.md
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, image, mise volume lock or volume, proxy, MCP proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. Also `:` or `,` in the project path, an added dir path or the home path, see [Refused dirs](#refused-dirs), a `ro` added dir with a host mount or a machine share below it, and machine shares that cannot be read for that check, see [container.md](container.md#host-mounts-below-a-ro-dir). |
+| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, TFC login or team token mint, image, mise volume lock or volume, proxy, MCP proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. Also `:` or `,` in the project path, an added dir path or the home path, see [Refused dirs](#refused-dirs), a `ro` added dir with a host mount or a machine share below it, and machine shares that cannot be read for that check, see [container.md](container.md#host-mounts-below-a-ro-dir). |
 | 2 | bad arguments, `--rebuild`, a bad `--add-dir` mode, the same dir given with different modes, a refused project dir or added dir (list below), the host mise dir and the symlink target dirs of the global mise files included, or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
@@ -218,7 +221,7 @@ These rules apply to the project dir and to every added dir. stillsuit exits wit
 
 - `/`, the home dir, or a parent of the home dir
 - `~/.config` itself
-- equal to, a parent of or inside one of: `~/.config/stillsuit`, the stillsuit state dir, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.config/glab-cli`, `~/.claude`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/Library`
+- equal to, a parent of or inside one of: `~/.config/stillsuit`, the stillsuit state dir, `~/.ssh`, `~/.aws`, `~/.terraform.d`, `~/.config/gh`, `~/.config/glab-cli`, `~/.claude`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/Library`
 - equal to, a parent of or inside a podman storage dir: `graphroot` and the volume path from `podman info`
 - equal to, a parent of or inside the host mise dir, or the dir of the final target of the host global mise file or its lockfile when that is a symlink, see [Host global mise dirs](#host-global-mise-dirs)
 - equal to, a parent of or inside a system dir: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/tmp`, and on macOS also `/private` and `/System`

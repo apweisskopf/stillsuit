@@ -297,6 +297,9 @@ ssh-add -l >/dev/null 2>&1; echo "ssh_add_exit=$?"
 [ -f "$HOME/.aws/credentials" ] && [ ! -s "$HOME/.aws/credentials" ] && [ -f "$HOME/.aws/config" ] && [ ! -s "$HOME/.aws/config" ] && echo aws_files_empty
 touch "$HOME/.aws/x" 2>/dev/null && echo aws_writable
 [ -n "$AWS_PROFILE" ] && echo aws_profile_set
+touch "$HOME/.terraform.d/x" 2>/dev/null && echo tfc_home_writable
+[ "$(cat "$HOME/.terraform.d/credentials.tfrc.json" 2>/dev/null)" = "{}" ] && echo tfc_link_default
+touch /etc/stillsuit/tfc/x 2>/dev/null && echo tfc_mount_writable
 [ -e ` + gitlab.ContainerDir + ` ] && echo gitlab_dir_exists
 git config --list | grep -iE '^credential\.|followredirects|` + gitlab.ContainerDir + `' | sed 's/^/gitlab_git_config /'
 git config --get-regexp '^url\.' | grep -iv '^url\.https://github\.com/\.insteadof ' | sed 's/^/gitlab_git_config /'
@@ -321,12 +324,12 @@ true
 		}
 		// Without SSH hosts the SSH env, mounts and relay are there, with
 		// an empty allowlist. The filter denies even the list of keys.
-		for _, want := range []string{"ssh_known_hosts_empty", "ssh_config_ok", "ssh_relay_ok", "ssh_agent_env_set", "aws_files_empty"} {
+		for _, want := range []string{"ssh_known_hosts_empty", "ssh_config_ok", "ssh_relay_ok", "ssh_agent_env_set", "aws_files_empty", "tfc_home_writable", "tfc_link_default"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q without SSH hosts and AWS profiles", want)
 			}
 		}
-		for _, bad := range []string{"home_ssh_exists", "ssh_add_exit=0", "aws_writable", "aws_profile_set"} {
+		for _, bad := range []string{"home_ssh_exists", "ssh_add_exit=0", "aws_writable", "aws_profile_set", "tfc_mount_writable"} {
 			if strings.Contains(out, bad) {
 				t.Errorf("output has %q", bad)
 			}

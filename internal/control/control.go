@@ -41,6 +41,7 @@ const (
 // Kind names. Each one is registered by the package that owns the kind.
 const (
 	KindAWS    = "aws"
+	KindTFC    = "tfc"
 	KindGitHub = "github"
 	KindGitLab = "gitlab"
 	KindSSH    = "ssh"

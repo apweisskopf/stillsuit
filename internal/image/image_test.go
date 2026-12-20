@@ -511,8 +511,14 @@ func TestStartScriptMise(t *testing.T) {
 		!strings.Contains(start, "[ -f "+container.MiseConfigDir+"/config.toml ]") {
 		t.Error("start script does not run mise install when the global config exists")
 	}
+	if !strings.Contains(start, "mkdir -p ~/.terraform.d") ||
+		!strings.Contains(start, "ln -sfn /etc/stillsuit/tfc/default.tfrc.json ~/.terraform.d/credentials.tfrc.json") ||
+		!strings.Contains(start, "warning: could not link ~/.terraform.d/credentials.tfrc.json") {
+		t.Error("start script does not create ~/.terraform.d and the link with a warning")
+	}
 	order := []string{
 		"\nif ! chmod 700 \"$HOME\"; then\n",
+		"\nif ! mkdir -p ~/.terraform.d ",
 		"\nmode=$1\n",
 		"/usr/bin/python3 -I /usr/local/lib/stillsuit/ssh-relay.py &",
 		"\nwhile [ ! -S \"$sock\" ]; do\n",

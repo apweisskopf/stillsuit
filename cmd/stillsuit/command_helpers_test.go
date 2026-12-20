@@ -175,9 +175,10 @@ func useFakeCmds(t *testing.T) {
 	t.Helper()
 	old := kindCmds
 	kindCmds = map[string]kindCmd{}
-	for _, k := range listKinds {
+	for _, k := range psKinds {
 		kindCmds[k] = fakeCmd{k}
 	}
+	kindCmds[control.KindTFC] = tfcCmd{}
 	t.Cleanup(func() { kindCmds = old })
 }
 
@@ -361,7 +362,7 @@ func (h *harness) startSession(o sessionOpts) *testSession {
 		return ts
 	}
 	reg := control.NewRegistry()
-	for _, k := range listKinds {
+	for _, k := range psKinds {
 		if sk := o.kinds[k]; sk != nil {
 			if err := reg.Register(k, sk); err != nil {
 				h.t.Fatal(err)
@@ -380,7 +381,7 @@ func (h *harness) startSession(o sessionOpts) *testSession {
 // allKinds returns five empty fake kinds.
 func allKinds() map[string]*sessionKind {
 	m := map[string]*sessionKind{}
-	for _, k := range listKinds {
+	for _, k := range psKinds {
 		m[k] = &sessionKind{}
 	}
 	return m

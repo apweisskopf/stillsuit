@@ -3,30 +3,25 @@ package gitlab
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
 
-	"stillsuit/internal/proxyenv"
+	"stillsuit/internal/hostclient"
 )
 
 const (
 	// apiPrefix is the path of the REST API under the context root.
 	apiPrefix = "/api/v4"
-	// maxBody is the largest answer body the client reads.
-	maxBody = 10 << 20
-	// dialTimeout limits the TCP connect, inside callTimeout.
-	dialTimeout = 15 * time.Second
+	// maxBody is hostclient.MaxBody, kept for the tests of this package.
+	maxBody = hostclient.MaxBody
 )
 
 // callTimeout limits one API call, from the dial to the end of the body.
@@ -70,38 +65,12 @@ func newClient(o clientOptions) (*client, error) {
 		// Never put the token itself in the error.
 		return nil, errors.New("gitlab: host token has invalid characters")
 	}
-	roots, err := hostRoots(o.roots, o.extraCAFile)
+	hc, err := hostclient.New(hostclient.Options{
+		Host: o.host, ExtraCAFile: o.extraCAFile,
+		DialOverride: o.dialOverride, Proxy: o.proxy, Roots: o.roots,
+	})
 	if err != nil {
-		return nil, err
-	}
-	rawProxy := o.proxy
-	if rawProxy == nil {
-		// HTTPS_PROXY and NO_PROXY. HTTP_PROXY applies to http URLs only,
-		// and every URL here is https.
-		rawProxy = func(u *url.URL) (*url.URL, error) {
-			return http.ProxyFromEnvironment(&http.Request{URL: u})
-		}
-	}
-	proxyFor := proxyenv.SafeProxyFor(rawProxy)
-	// Resolve once, so a bad setting fails here and not on the first call.
-	if _, err := proxyFor(&url.URL{Scheme: "https", Host: o.host + ":443"}); err != nil {
 		return nil, fmt.Errorf("gitlab: %w", err)
-	}
-	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if a, ok := o.dialOverride[addr]; ok {
-			addr = a
-		}
-		d := net.Dialer{Timeout: dialTimeout}
-		return d.DialContext(ctx, network, addr)
-	}
-	tr := &http.Transport{
-		Proxy: func(r *http.Request) (*url.URL, error) {
-			return proxyFor(r.URL)
-		},
-		DialContext:       dial,
-		TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-		ForceAttemptHTTP2: true,
-		IdleConnTimeout:   90 * time.Second,
 	}
 	root := ""
 	if o.root != "" {
@@ -112,12 +81,7 @@ func newClient(o clientOptions) (*client, error) {
 		base:   "https://" + o.host + root,
 		prefix: root + apiPrefix,
 		token:  o.token,
-		http: &http.Client{
-			Transport: tr,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		http:   hc,
 	}, nil
 }
 
@@ -205,8 +169,6 @@ func (c *client) call(ctx context.Context, method, path string, q url.Values, in
 
 // callOnce sends one request. body is JSON, nil for none.
 func (c *client) callOnce(ctx context.Context, method, path string, q url.Values, in []byte, want []int) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
 	u := url.URL{Scheme: "https", Host: c.host, Path: path, RawQuery: q.Encode()}
 	var body io.Reader
 	if in != nil {
@@ -221,30 +183,16 @@ func (c *client) callOnce(ctx context.Context, method, path string, q url.Values
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	status, b, err := hostclient.Do(c.http, req, callTimeout)
 	if err != nil {
-		// The url.Error holds the full URL with the query. Keep only the
-		// cause.
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
 		return nil, fmt.Errorf("gitlab: %s %s: %w", method, path, err)
 	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	if err != nil {
-		return nil, fmt.Errorf("gitlab: %s %s: read body: %w", method, path, err)
-	}
-	if len(b) > maxBody {
-		return nil, fmt.Errorf("gitlab: %s %s: answer body larger than %d bytes", method, path, maxBody)
-	}
 	for _, w := range want {
-		if resp.StatusCode == w {
+		if status == w {
 			return b, nil
 		}
 	}
-	return nil, &statusError{Method: method, Path: path, Status: resp.StatusCode, Message: gitlabMessage(b)}
+	return nil, &statusError{Method: method, Path: path, Status: status, Message: gitlabMessage(b)}
 }
 
 // statusError is an answer with an unexpected status.
@@ -299,26 +247,5 @@ func gitlabMessage(b []byte) string {
 	return ""
 }
 
-// hostRoots returns the system roots, or base if set, plus the
-// certificates in extraCAFile.
-func hostRoots(base *x509.CertPool, extraCAFile string) (*x509.CertPool, error) {
-	pool := base
-	if pool == nil {
-		var err error
-		pool, err = x509.SystemCertPool()
-		if err != nil {
-			return nil, fmt.Errorf("gitlab: system cert pool: %w", err)
-		}
-	}
-	if extraCAFile != "" {
-		pem, err := os.ReadFile(extraCAFile)
-		if err != nil {
-			return nil, fmt.Errorf("gitlab: read extra CA file: %w", err)
-		}
-		pool = pool.Clone()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("gitlab: no certificates in %s", extraCAFile)
-		}
-	}
-	return pool, nil
-}
+// hostRoots is hostclient.Roots, kept for the tests of this package.
+var hostRoots = hostclient.Roots

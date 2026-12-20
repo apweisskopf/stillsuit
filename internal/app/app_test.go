@@ -33,6 +33,7 @@ import (
 	"stillsuit/internal/misevol"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
+	"stillsuit/internal/tfc"
 )
 
 type recorder struct {
@@ -125,6 +126,37 @@ type recorder struct {
 	installCode int
 	installErr  error
 	onInstall   func()
+	// tfcTeams are the Options teams. tfcMinted are the teams the fake
+	// minted. dirAtTFCDelete is the state of the session dir at the
+	// delete.
+	tfcTeams       []config.TFCTeam
+	tfcMinted      []tfc.Team
+	dirAtTFCDelete bool
+	// tfcCfg is the config that app passed to newTFC.
+	tfcCfg tfc.Config
+	// gitlab turns on the GitLab section of the Options.
+	gitlab bool
+}
+
+type fakeTFC struct{ r *recorder }
+
+func (f fakeTFC) Add(_ context.Context, t tfc.Team) (time.Time, error) {
+	if err := f.r.step("tfc mint " + t.String()); err != nil {
+		return time.Time{}, err
+	}
+	f.r.tfcMinted = append(f.r.tfcMinted, t)
+	return time.Now().Add(12 * time.Hour), nil
+}
+
+func (fakeTFC) Kind() control.Kind { return fakeKind{} }
+
+func (f fakeTFC) DeleteAll(context.Context, io.Writer) {
+	if len(f.r.tfcMinted) == 0 {
+		return
+	}
+	f.r.events = append(f.r.events, "tfc delete")
+	_, err := os.Stat(f.r.session.Dir)
+	f.r.dirAtTFCDelete = err == nil
 }
 
 // runnerFunc is a dirmount.Runner.
@@ -373,6 +405,10 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			}
 			return gitlab.WriteToken(s, token)
 		},
+		newTFC: func(c tfc.Config) (tfcSession, error) {
+			r.tfcCfg = c
+			return fakeTFC{r}, nil
+		},
 		revokeContext: revokeContext,
 		startProxy: func(context.Context, ghproxy.Config) (proxy, error) {
 			if err := r.step("proxy"); err != nil {
@@ -481,13 +517,18 @@ func doRun(t *testing.T, r *recorder, ctx context.Context) (int, error, string) 
 	t.Helper()
 	r.home = t.TempDir()
 	var stderr bytes.Buffer
-	code, err := run(ctx, ctx, r.steps(t, newCA(t)), Options{
+	o := Options{
 		ConfigDir:  t.TempDir(),
 		Home:       r.home,
 		ProjectDir: t.TempDir(),
 		ClaudeArgs: []string{"-p", "hi"},
+		TFCTeams:   r.tfcTeams,
 		Stderr:     &stderr,
-	})
+	}
+	if r.gitlab {
+		o.GitLab = &config.GitLab{Host: "gitlab.example.test"}
+	}
+	code, err := run(ctx, ctx, r.steps(t, newCA(t)), o)
 	return code, err, stderr.String()
 }
 
@@ -1417,5 +1458,91 @@ func TestSweepContainersPodman5JSON(t *testing.T) {
 	b, _ = os.ReadFile(log)
 	if strings.Contains(string(b), "rm\n") {
 		t.Errorf("rm called on empty output: %q", b)
+	}
+}
+
+func tfcMount(r *recorder) bool {
+	want := session.Mount{Host: filepath.Join(r.session.Dir, "tfc"), Container: "/etc/stillsuit/tfc", ReadOnly: true}
+	return slices.Contains(r.spec.Contribution.Mounts, want)
+}
+
+// A session without teams gets the tfc mount and has no tfc events. A
+// session with teams mints in order and deletes before the session dir goes.
+func TestTFCStartAndStopOrder(t *testing.T) {
+	none := &recorder{}
+	if code, err, _ := doRun(t, none, t.Context()); err != nil || code != 0 {
+		t.Fatalf("no teams: code=%d err=%v", code, err)
+	}
+	if !tfcMount(none) {
+		t.Errorf("no teams: no tfc mount in %+v", none.spec.Contribution.Mounts)
+	}
+	for _, e := range none.events {
+		if strings.HasPrefix(e, "tfc") {
+			t.Errorf("event %q in a session without teams", e)
+		}
+	}
+	r := &recorder{gitlab: true, tfcTeams: []config.TFCTeam{{Org: "o", Name: "a"}, {Org: "o", Name: "b"}}}
+	code, err, stderr := doRun(t, r, t.Context())
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if !tfcMount(r) {
+		t.Error("no tfc mount")
+	}
+	at := func(e string) int { return slices.Index(r.events, e) }
+	if !(at("gitlab mint") < at("tfc mint o/a") && at("tfc mint o/a") < at("tfc mint o/b") && at("tfc mint o/b") < at("image")) {
+		t.Errorf("mint order: %v", r.events)
+	}
+	if !(at("rm stillsuit-test") < at("tfc delete") && at("tfc delete") < at("revoke gitlab")) || !r.dirAtTFCDelete {
+		t.Errorf("delete order, session dir present %t: %v", r.dirAtTFCDelete, r.events)
+	}
+	if n := strings.Count(stderr, "stillsuit: tfc team o/"); n != 2 || !strings.Contains(stderr, "tfc team o/a valid until ") {
+		t.Errorf("stderr: %q", stderr)
+	}
+}
+
+// The tfc kind gets the name rule of the config package, because
+// internal/tfc may not import it.
+func TestTFCParseTeamIsConfigRule(t *testing.T) {
+	r := &recorder{}
+	if code, err, _ := doRun(t, r, t.Context()); err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if got, err := r.tfcCfg.ParseTeam("o/a"); err != nil || got.String() != "o/a" {
+		t.Errorf("o/a: %v, %v", got, err)
+	}
+	for _, v := range []string{"-a/b"} {
+		if _, err := r.tfcCfg.ParseTeam(v); err == nil {
+			t.Errorf("%q: no error", v)
+		}
+	}
+}
+
+// A failed first mint, as with a missing login, ends the start with exit 1
+// and deletes nothing, because nothing was minted.
+func TestTFCFirstMintFailsDeletesNothing(t *testing.T) {
+	r := &recorder{failAt: "tfc mint o/a", tfcTeams: []config.TFCTeam{{Org: "o", Name: "a"}}}
+	code, err, _ := doRun(t, r, t.Context())
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "tfc mint o/a failed") {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if slices.Contains(r.events, "image") || slices.Contains(r.events, "tfc delete") {
+		t.Errorf("start went on or deleted: %v", r.events)
+	}
+}
+
+// A failed mint ends the start with exit 1 and deletes the tokens minted
+// before it.
+func TestTFCFailedMintDeletes(t *testing.T) {
+	r := &recorder{failAt: "tfc mint o/b", tfcTeams: []config.TFCTeam{{Org: "o", Name: "a"}, {Org: "o", Name: "b"}}}
+	code, err, _ := doRun(t, r, t.Context())
+	if code != 1 || err == nil {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if slices.Contains(r.events, "image") || slices.Contains(r.events, "run") {
+		t.Errorf("start went on: %v", r.events)
+	}
+	if !(slices.Index(r.events, "tfc mint o/b") < slices.Index(r.events, "tfc delete")) || !r.dirAtTFCDelete {
+		t.Errorf("no delete after the failed mint: %v", r.events)
 	}
 }

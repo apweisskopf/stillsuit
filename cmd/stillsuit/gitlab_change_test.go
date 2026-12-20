@@ -235,7 +235,7 @@ func (h *harness) startKindsSession(kinds map[string]control.Kind) {
 	h.t.Helper()
 	s := h.startSession(sessionOpts{noServer: true})
 	reg := control.NewRegistry()
-	for _, name := range listKinds {
+	for _, name := range psKinds {
 		if k := kinds[name]; k != nil {
 			reg.Register(name, k)
 		}
@@ -352,12 +352,14 @@ func TestGitLabDone(t *testing.T) {
 	}
 }
 
-// A GitLab change waits 3 minutes, other changes 30 seconds.
+// A GitLab or tfc change waits 3 minutes, other changes 30 seconds.
 func TestGitLabChangeTimeout(t *testing.T) {
 	h := newHarness(t)
 	h.env.Client.Timeout = 30 * time.Second
-	if got := h.env.changeClient(control.KindGitLab).Timeout; got != 3*time.Minute {
-		t.Errorf("gitlab %v", got)
+	for _, kind := range []string{control.KindGitLab, control.KindTFC} {
+		if got := h.env.changeClient(kind).Timeout; got != 3*time.Minute {
+			t.Errorf("%s %v", kind, got)
+		}
 	}
 	if got := h.env.changeClient(control.KindSSH).Timeout; got != 30*time.Second {
 		t.Errorf("ssh %v", got)

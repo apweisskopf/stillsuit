@@ -48,13 +48,13 @@ func TestParseArgsHelp(t *testing.T) {
 
 func TestResolveProfiles(t *testing.T) {
 	cfg := []string{"a"}
-	if got := resolveProfiles(cfg, nil); !reflect.DeepEqual(got, cfg) {
+	if got := resolve(cfg, nil); !reflect.DeepEqual(got, cfg) {
 		t.Errorf("got %v", got)
 	}
-	if got := resolveProfiles(cfg, []string{"b", "c"}); !reflect.DeepEqual(got, []string{"b", "c"}) {
+	if got := resolve(cfg, []string{"b", "c"}); !reflect.DeepEqual(got, []string{"b", "c"}) {
 		t.Errorf("got %v", got)
 	}
-	if got := resolveProfiles(cfg, []string{"b", "c", "b"}); !reflect.DeepEqual(got, []string{"b", "c"}) {
+	if got := resolve(cfg, []string{"b", "c", "b"}); !reflect.DeepEqual(got, []string{"b", "c"}) {
 		t.Errorf("duplicate: got %v", got)
 	}
 }
@@ -311,6 +311,18 @@ func TestParseArgsAddDirExtraValueHint(t *testing.T) {
 		_, err := parseArgs(in)
 		if err == nil || strings.Contains(err.Error(), "repeat the flag") {
 			t.Errorf("%q: no hint expected, got %v", in, err)
+		}
+	}
+}
+
+func TestParseArgsTFCTeam(t *testing.T) {
+	a, err := parseArgs([]string{"--tfc-team", "o/a", "--tfc-team=o/b", "--tfc-team=o/a", "--", "--tfc-team", "bad"})
+	if want := []config.TFCTeam{{Org: "o", Name: "a"}, {Org: "o", Name: "b"}}; err != nil || !reflect.DeepEqual(a.TFCTeams, want) {
+		t.Errorf("got %+v, %v", a.TFCTeams, err)
+	}
+	for _, args := range [][]string{{"--tfc-team"}, {"--tfc-team=o"}} {
+		if _, err := parseArgs(args); err == nil || !strings.Contains(err.Error(), "--tfc-team") {
+			t.Errorf("%q: err = %v", args, err)
 		}
 	}
 }

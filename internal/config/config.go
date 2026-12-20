@@ -22,6 +22,9 @@ type Config struct {
 	// SSHHosts are used when no --ssh-host flag is given. They are
 	// checked and have no duplicates.
 	SSHHosts []SSHHost `json:"-"`
+	// TFCTeams are used when no --tfc-team flag is given. They are checked
+	// and have no duplicates.
+	TFCTeams []TFCTeam `json:"-"`
 	// ProxyCAFile is a PEM file with extra CA certificates for the GitHub
 	// proxy's upstream TLS. Set it if an HTTP proxy on the way inspects TLS.
 	ProxyCAFile string `json:"proxy_ca_file"`
@@ -59,6 +62,7 @@ const (
 type file struct {
 	AWSProfiles []string        `json:"aws_profiles"`
 	SSHHosts    json.RawMessage `json:"ssh_hosts"`
+	TFCTeams    []string        `json:"tfc_teams"`
 	ProxyCAFile string          `json:"proxy_ca_file"`
 	GitHub      json.RawMessage `json:"github"`
 	GitLab      json.RawMessage `json:"gitlab"`
@@ -121,6 +125,11 @@ func Load(path string, required bool) (Config, error) {
 		}
 		c.SSHHosts = hosts
 	}
+	teams, err := parseTFCTeams(f.TFCTeams)
+	if err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	c.TFCTeams = teams
 	if f.GitHub != nil {
 		c.HasGitHub = true
 		rules, err := parseGitHub(f.GitHub)

@@ -160,7 +160,7 @@ func TestAddWithoutTerminal(t *testing.T) {
 	h := newHarness(t)
 	s := h.startSession(sessionOpts{kinds: allKinds()})
 	// No kind.
-	if code := h.run("1\n", "add"); code != 2 || !strings.Contains(h.errb.String(), "add needs a kind: aws, github, gitlab, ssh") {
+	if code := h.run("1\n", "add"); code != 2 || !strings.Contains(h.errb.String(), "add needs a kind: aws, tfc, github, gitlab, ssh") {
 		t.Errorf("no kind: %d %q", code, h.errb.String())
 	}
 	// No value.

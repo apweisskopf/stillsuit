@@ -70,6 +70,7 @@ func refusedReason(dir, home, configDir string, mise []string) string {
 		session.StateDir(home),
 		filepath.Join(home, ".ssh"),
 		filepath.Join(home, ".aws"),
+		filepath.Join(home, ".terraform.d"),
 		filepath.Join(home, ".config", "gh"),
 		filepath.Join(home, ".claude"),
 		filepath.Join(home, ".gnupg"),

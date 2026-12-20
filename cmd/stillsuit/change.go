@@ -66,17 +66,17 @@ func (e *cmdEnv) done(k kindCmd, kind, op string, result json.RawMessage) {
 	}
 }
 
-// gitlabTimeout is how long add gitlab and remove gitlab wait for the
+// gitlabTimeout is how long add and remove of gitlab and tfc wait for the
 // session, see docs/spec/control.md#control-channel.
 const gitlabTimeout = 3 * time.Minute
 
 // permSets are the permission sets of the menu, in menu order.
 var permSets = []string{config.PermRead, config.PermWrite}
 
-// changeClient returns the client for a change of kind. A GitLab change
-// waits longer than the others.
+// changeClient returns the client for a change of kind. A GitLab or
+// tfc change waits longer than the others.
 func (e *cmdEnv) changeClient(kind string) *control.Client {
-	if kind != control.KindGitLab {
+	if kind != control.KindGitLab && kind != control.KindTFC {
 		return e.Client
 	}
 	c := *e.Client
@@ -135,6 +135,8 @@ func (e *cmdEnv) runAdd(ctx context.Context, info control.Info, c Command) error
 		if !ok {
 			kinds = slices.DeleteFunc(kinds, func(k string) bool { return k == control.KindGitLab })
 		}
+		// add tfc has no prompt, so it is not in the menu.
+		kinds = slices.DeleteFunc(kinds, func(k string) bool { return k == control.KindTFC })
 		i, err := e.pick(ctx, "kind", "Add what?", kinds)
 		if err != nil {
 			return err
@@ -174,7 +176,8 @@ func (e *cmdEnv) runRemove(ctx context.Context, info control.Info, c Command) er
 			return errNoGitLabSection()
 		}
 	}
-	if len(values) == 0 {
+	// remove tfc has no menu, RemoveArgs says it needs a team.
+	if len(values) == 0 && kind != control.KindTFC {
 		if !e.Interactive {
 			if kind == "" {
 				return usagef("remove needs a kind and values")

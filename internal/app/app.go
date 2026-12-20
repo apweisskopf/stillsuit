@@ -2,17 +2,18 @@
 // and stop order.
 //
 // Start: project dir and added dir guard, log, pin check of the current
-// repo, preflight with the GitLab host token, pin write and start
-// lines with the placeholder sets, container sweep, dir sweep, session
-// and session record, GitHub token, GitLab setup, cleanup, mint and token file, Claude token, CA,
-// image, mise volume and install step, AWS credentials, Claude dir, GitHub
-// proxy, SSH dir and SSH agent filter, control channel, NFS check,
-// container, dir record and mise volume lock release. The cheap
-// checks come first, so a missing login fails before the slow image build.
-// Stop, also after a failed start: first mark the session as ending and
-// close the control channel, then in reverse: container, SSH agent
-// filter, proxy, GitLab revoke, session dir, log file. The mise install
-// container and the mise volume lock go with the container step.
+// repo, preflight with the GitLab host token, pin write and start lines
+// with the placeholder sets, container sweep, dir sweep, session and
+// session record, GitHub token, GitLab setup, cleanup, mint and token
+// file, TFC mint, Claude token, CA, image, mise volume and install
+// step, AWS credentials, Claude dir, GitHub proxy, SSH dir and SSH
+// agent filter, control channel, NFS check, container, dir record and
+// mise volume lock release. The cheap checks come first, so a missing
+// login fails before the slow image build. Stop, also after a failed
+// start: first mark the session as ending and close the control
+// channel, then in reverse: container, SSH agent filter, proxy, GitLab
+// revoke, TFC delete, session dir, log file. The mise install container
+// and the mise volume lock go with the container step.
 package app
 
 import (
@@ -56,6 +57,7 @@ import (
 	"stillsuit/internal/nfs"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
+	"stillsuit/internal/tfc"
 )
 
 // Options is the input to Run.
@@ -72,6 +74,8 @@ type Options struct {
 	AddDirs []string
 	// AWSProfiles get credentials in the session.
 	AWSProfiles []string
+	// TFCTeams get a team token in the session. Parsed by the name rule.
+	TFCTeams []config.TFCTeam
 	// SSHHosts are the allowed SSH logins, without duplicates. Without
 	// them the SSH dir, the agent filter and the relay still start, with
 	// an empty allowlist, and a relay failure is not fatal.
@@ -142,6 +146,13 @@ type gitlabToken interface {
 	Close(ctx context.Context) error
 }
 
+// tfcSession is the part of tfc.Session that app uses.
+type tfcSession interface {
+	Add(ctx context.Context, t tfc.Team) (time.Time, error)
+	DeleteAll(ctx context.Context, stderr io.Writer)
+	Kind() control.Kind
+}
+
 // steps are the actions of a session. Tests replace them.
 type steps struct {
 	geteuid func() int
@@ -183,7 +194,10 @@ type steps struct {
 	// config, see gitlab.Setup.
 	setupGitLab      func(s *session.Session, g config.GitLab) (session.Contribution, error)
 	writeGitLabToken func(s *session.Session, token string) error
-	// revokeContext is the context of the GitLab revoke at exit.
+	// newTFC creates the tfc dir, see tfc.New.
+	newTFC func(c tfc.Config) (tfcSession, error)
+	// revokeContext is the context of the GitLab revoke and the TFC delete
+	// at exit.
 	revokeContext  func() (context.Context, context.CancelFunc)
 	startProxy     func(ctx context.Context, c ghproxy.Config) (proxy, error)
 	sshDir         func(s *session.Session, hosts []sshagent.HostKeys, revoked []ssh.PublicKey) (session.Contribution, error)
@@ -244,7 +258,15 @@ func realSteps() steps {
 		},
 		setupGitLab:      gitlab.Setup,
 		writeGitLabToken: gitlab.WriteToken,
-		revokeContext:    revokeContext,
+		newTFC: func(c tfc.Config) (tfcSession, error) {
+			// A nil *tfc.Session must stay a nil interface.
+			t, err := tfc.New(c)
+			if t == nil {
+				return nil, err
+			}
+			return t, err
+		},
+		revokeContext: revokeContext,
 		startProxy: func(ctx context.Context, c ghproxy.Config) (proxy, error) {
 			return ghproxy.Start(ctx, c)
 		},
@@ -629,6 +651,41 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			}
 		}
 	}
+	// Every session gets the tfc dir and its mount, also with no team, so a
+	// later add tfc reaches the container. The delete is registered before
+	// the mints, so a failed mint still deletes the tokens minted before.
+	tfcS, err := st.newTFC(tfc.Config{
+		Home:        home,
+		Dir:         filepath.Join(s.Dir, "tfc"),
+		SessionID:   filepath.Base(s.Dir),
+		ExtraCAFile: o.ProxyCAFile,
+		Log:         log,
+		OnSecret:    log.Add,
+		ParseTeam: func(v string) (tfc.Team, error) {
+			t, err := config.ParseTFCTeam(v)
+			if err != nil {
+				return tfc.Team{}, fmt.Errorf("tfc team %q: %w", v, err)
+			}
+			return tfc.Team(t), nil
+		},
+	})
+	if err != nil {
+		return fail(err)
+	}
+	cl.add("delete tfc tokens", func() error {
+		ctx, cancel := st.revokeContext()
+		defer cancel()
+		tfcS.DeleteAll(ctx, o.Stderr)
+		return nil
+	})
+	tfcC := session.Contribution{Mounts: []session.Mount{{Host: filepath.Join(s.Dir, "tfc"), Container: tfc.ContainerDir, ReadOnly: true}}}
+	for _, t := range o.TFCTeams {
+		exp, err := tfcS.Add(startCtx, tfc.Team(t))
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintf(o.Stderr, "stillsuit: tfc team %s valid until %s\n", t, tfc.Clock(exp))
+	}
 	tokenC, err := st.claudeToken(startCtx, o.ConfigDir)
 	if err != nil {
 		return fail(fmt.Errorf("claude token: %w", err))
@@ -752,6 +809,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			return fail(fmt.Errorf("control channel: %w", err))
 		}
 	}
+	if err := kinds.Register(control.KindTFC, tfcS.Kind()); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
 	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
@@ -824,7 +884,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
 
-	merged, err := session.Merge(tokenC, gitlabC, awsC, dirC, px.Contribution(), sshDirC, filterC)
+	merged, err := session.Merge(tokenC, gitlabC, tfcC, awsC, dirC, px.Contribution(), sshDirC, filterC)
 	if err != nil {
 		return fail(fmt.Errorf("merge: %w", err))
 	}
