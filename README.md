@@ -1,19 +1,20 @@
 # stillsuit
 
-Runs Claude Code in a container. The agent works with GitHub, GitLab, AWS and SSH without holding your long-lived credentials. The one exception is a dedicated Claude token.
+Runs Claude Code in a container. The agent works with GitHub, GitLab, TFC, AWS and SSH without holding your long-lived credentials. The one exception is a dedicated Claude token.
 
 - GitHub: the token stays on the host. A proxy adds it to requests that your config allows, read or write, per repo. Reads are limited by repo too, also for public repos, see [GitHub](#github).
 - GitLab: the agent gets a short-lived token that GitLab limits to the projects you list.
+- TFC: the agent gets short-lived team tokens for the teams you name.
 - AWS: the agent gets short-lived role credentials for the profiles you choose.
 - SSH: the agent logs in to the hosts you list, with the keys of your ssh-agent. The keys never enter the container.
 - MCP servers: the OAuth token stays on the host. A proxy adds it to requests.
-- Session control: add or remove AWS profiles, GitHub rules and SSH hosts while a session runs. Open a shell in its container.
+- Session control: add or remove AWS profiles, TFC teams, GitHub rules and SSH hosts while a session runs. Open a shell in its container.
 - Your Claude settings, hooks and plugins in `~/.claude` cannot be changed from inside the container.
 
 ## What it protects and what not
 
-- The GitHub token, SSH keys, SSO session and `gh` and `glab` logins stay on the host.
-- Anything the container holds can be copied: AWS role credentials, the GitLab session token and the Claude token.
+- The GitHub token, SSH keys, SSO session, `terraform login` token and `gh` and `glab` logins stay on the host.
+- Anything the container holds can be copied: AWS role credentials, the GitLab session token, the TFC team tokens and the Claude token.
 - Network access is open. This includes services on the host loopback and, on cloud VMs, the metadata service. Anything the container can read can leave.
 - The project dir and every `--add-dir PATH:rw` are writable. The agent can plant code that runs on the host later, for example in `.git/config`, `.git/hooks`, `.claude/settings.json`, `.mcp.json` or a `Makefile`. Review the diff before you run git, claude or make on the host.
 - An allowed SSH login can change things on the remote host for good.
@@ -29,6 +30,7 @@ Needs:
 - gh, logged in with `gh auth login`
 - the `claude` CLI
 - AWS CLI v2, only for AWS profiles
+- terraform, logged in with `terraform login`, only for TFC. The agent installs its own `terraform`.
 - glab, logged in to your GitLab host, only for GitLab. The token needs the `api` scope and GitLab must be 19.2 or later.
 
 [mise](https://mise.jdx.dev) installs Go and builds the binary:
@@ -65,7 +67,7 @@ Without a config the agent gets no GitHub access, not even to the repo in the cu
 ## Start a session
 
 ```
-stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [-- claude args...]
+stillsuit [--add-dir PATH[:ro|:rw]]... [--aws-profile NAME]... [--tfc-team ORG/TEAM]... [--ssh-host USER@HOST]... [--config PATH] [--rebuild-image] [--rebuild-all] [--rebuild-mise] [-- claude args...]
 ```
 
 Examples:
@@ -77,6 +79,7 @@ stillsuit -- --resume
 stillsuit --add-dir ../shared-lib      # repeatable, mounted read-only
 stillsuit --add-dir ../other:rw        # mounted read-write
 stillsuit --aws-profile dev-readonly   # repeatable
+stillsuit --tfc-team myorg/dev         # repeatable
 stillsuit --ssh-host git@example.com   # repeatable, uses your ssh-agent
 stillsuit --rebuild-image              # rebuild the image, for a newer Claude Code
 stillsuit --rebuild-all                # rebuild every layer, also the Debian packages
@@ -91,7 +94,7 @@ stillsuit --rebuild-mise               # wipe and refill the mise tools of this 
 - Two sessions can run in the same project dir.
 - `stillsuit -h` shows the usage and the version.
 
-`stillsuit` exits with the exit code of `claude`. With SSH hosts at start, exit code 122 means the SSH relay in the container did not start. When the session stops, stillsuit removes the container, stops the proxy and the SSH filter, revokes the GitLab token and deletes the session dir. Changes made with `add` and `remove` are gone.
+`stillsuit` exits with the exit code of `claude`. With SSH hosts at start, exit code 122 means the SSH relay in the container did not start. When the session stops, stillsuit removes the container, stops the proxy and the SSH filter, revokes the GitLab token, deletes the TFC team tokens and deletes the session dir. Changes made with `add` and `remove` are gone.
 
 ## Change a running session
 
@@ -105,9 +108,10 @@ stillsuit remove [KIND [VALUE...]]
 stillsuit exec [-- COMMAND [ARGS...]]
 ```
 
-KIND is `aws`, `github`, `gitlab`, `ssh` or `dir`.
+KIND is `aws`, `tfc`, `github`, `gitlab`, `ssh` or `dir`.
 
 ```
+stillsuit add tfc myorg/dev            # mints a team token
 stillsuit add github myorg/app write   # new rule, goes to the front of the list
 stillsuit add github --last myorg/app read
 stillsuit add gitlab team/app write
@@ -143,6 +147,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
     { "match": "@remotes", "permissions": "read" }
   ],
   "aws_profiles": ["dev-readonly"],
+  "tfc_teams": ["myorg/dev"],
   "ssh_hosts": ["deploy@build.example.com", "deploy@db.example.com:2222"],
   "gitlab": {
     "host": "gitlab.example.com",
@@ -163,6 +168,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 | `github` | Ordered rules. The first match wins. No match means no GitHub access, the repo in the current dir included. See [Current repo](#current-repo). |
 | `gitlab` | One self-hosted host and ordered rules for projects. `rules` is optional. No key means GitLab is off. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
+| `tfc_teams` | TFC teams as `ORG/TEAM`, used when no `--tfc-team` flag is given. Flags replace this list. |
 | `ssh_hosts` | SSH logins the agent may use. Flags replace this list. |
 | `mcp_servers` | Remote MCP servers, each with `name` and `url`. No key means no MCP server. See [MCP servers](#mcp-servers). |
 | `proxy_ca_file` | PEM file with extra CA certificates, absolute or starting with `~/`. |
@@ -219,6 +225,20 @@ Set the `gitlab` section and log in with `glab auth login --hostname gitlab.exam
 - One inactive `stillsuit-<id>` token per session stays in your token list.
 - Projects created during the session are not covered until the next start.
 - A push is not checked. Protected branches and tags are the guard.
+
+## TFC
+
+HCP Terraform is the current name of TFC (Terraform Cloud). stillsuit uses `tfc` in flags, config and commands.
+
+Name teams with `--tfc-team`, `tfc_teams` or `stillsuit add tfc`, as `ORG/TEAM`. Run `terraform login` on the host first. Only `app.terraform.io` works.
+
+- At start, stillsuit mints a token for each team you name. You must be a member of the team, and its setting "Allow member token management" must be on, the default. It deletes the tokens at exit and on `remove tfc`.
+- The agent can read and copy the tokens. They live 12 hours. There is no refresh. Run `stillsuit remove tfc ORG/TEAM`, then `stillsuit add tfc ORG/TEAM`.
+- With one team, it is the default. With two or more, the agent picks one with `TF_CLI_CONFIG_FILE=/etc/stillsuit/tfc/ORG.TEAM.tfrc.json`.
+- The token reaches what the team reaches. Pick a narrow team.
+- stillsuit does not install `terraform`. The agent installs it, for example with mise.
+
+Details: [docs/spec/tfc.md](docs/spec/tfc.md).
 
 ## AWS
 

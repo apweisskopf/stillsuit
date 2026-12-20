@@ -45,6 +45,9 @@ var (
 
 var errNoLogin = errors.New("tfc: no TFC login on this host. Run terraform login")
 
+// errNotInSession is the end of the error of a remove of an unknown team.
+var errNotInSession = errors.New("not in this session")
+
 // Team is a team of an organization.
 type Team struct{ Org, Name string }
 
@@ -66,6 +69,9 @@ type Config struct {
 	// OnSecret gets the personal token and every team token, for the log
 	// scrubber.
 	OnSecret func(string)
+	// ParseTeam checks the team value of a command and returns the team.
+	// The caller owns the name rule, tfc does not import internal/config.
+	ParseTeam func(string) (Team, error)
 
 	// Test hook, see hostclient.Options.
 	roots *x509.CertPool
@@ -121,6 +127,19 @@ func (s *Session) Add(ctx context.Context, t Team) (time.Time, error) {
 	return m.expires, err
 }
 
+// List returns the teams of the session, sorted by name. Never a token or
+// a token ID.
+func (s *Session) List() []ListItem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []ListItem{}
+	for t, m := range s.teams {
+		out = append(out, ListItem{t.String(), m.expires, len(s.teams) == 1})
+	}
+	slices.SortFunc(out, func(a, b ListItem) int { return strings.Compare(a.Team, b.Team) })
+	return out
+}
+
 // Remove takes t out of the session, deletes its file, rewrites the
 // default file and deletes its token.
 func (s *Session) Remove(ctx context.Context, t Team) error {
@@ -128,7 +147,7 @@ func (s *Session) Remove(ctx context.Context, t Team) error {
 	defer s.mu.Unlock()
 	m, ok := s.teams[t]
 	if !ok {
-		return fmt.Errorf("tfc: team %s is not in this session", t)
+		return fmt.Errorf("tfc: team %s is %w", t, errNotInSession)
 	}
 	return s.drop(ctx, t, m)
 }

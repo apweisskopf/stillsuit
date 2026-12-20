@@ -150,6 +150,7 @@ type gitlabToken interface {
 type tfcSession interface {
 	Add(ctx context.Context, t tfc.Team) (time.Time, error)
 	DeleteAll(ctx context.Context, stderr io.Writer)
+	Kind() control.Kind
 }
 
 // steps are the actions of a session. Tests replace them.
@@ -660,6 +661,13 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		ExtraCAFile: o.ProxyCAFile,
 		Log:         log,
 		OnSecret:    log.Add,
+		ParseTeam: func(v string) (tfc.Team, error) {
+			t, err := config.ParseTFCTeam(v)
+			if err != nil {
+				return tfc.Team{}, fmt.Errorf("tfc team %q: %w", v, err)
+			}
+			return tfc.Team(t), nil
+		},
 	})
 	if err != nil {
 		return fail(err)
@@ -800,6 +808,9 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		if err := kinds.Register(control.KindAWS, awsKind); err != nil {
 			return fail(fmt.Errorf("control channel: %w", err))
 		}
+	}
+	if err := kinds.Register(control.KindTFC, tfcS.Kind()); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
 	}
 	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))

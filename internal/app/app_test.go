@@ -132,6 +132,8 @@ type recorder struct {
 	tfcTeams       []config.TFCTeam
 	tfcMinted      []tfc.Team
 	dirAtTFCDelete bool
+	// tfcCfg is the config that app passed to newTFC.
+	tfcCfg tfc.Config
 	// gitlab turns on the GitLab section of the Options.
 	gitlab bool
 }
@@ -145,6 +147,8 @@ func (f fakeTFC) Add(_ context.Context, t tfc.Team) (time.Time, error) {
 	f.r.tfcMinted = append(f.r.tfcMinted, t)
 	return time.Now().Add(12 * time.Hour), nil
 }
+
+func (fakeTFC) Kind() control.Kind { return fakeKind{} }
 
 func (f fakeTFC) DeleteAll(context.Context, io.Writer) {
 	if len(f.r.tfcMinted) == 0 {
@@ -401,7 +405,8 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			}
 			return gitlab.WriteToken(s, token)
 		},
-		newTFC: func(tfc.Config) (tfcSession, error) {
+		newTFC: func(c tfc.Config) (tfcSession, error) {
+			r.tfcCfg = c
 			return fakeTFC{r}, nil
 		},
 		revokeContext: revokeContext,
@@ -1493,6 +1498,23 @@ func TestTFCStartAndStopOrder(t *testing.T) {
 	}
 	if n := strings.Count(stderr, "stillsuit: tfc team o/"); n != 2 || !strings.Contains(stderr, "tfc team o/a valid until ") {
 		t.Errorf("stderr: %q", stderr)
+	}
+}
+
+// The tfc kind gets the name rule of the config package, because
+// internal/tfc may not import it.
+func TestTFCParseTeamIsConfigRule(t *testing.T) {
+	r := &recorder{}
+	if code, err, _ := doRun(t, r, t.Context()); err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if got, err := r.tfcCfg.ParseTeam("o/a"); err != nil || got.String() != "o/a" {
+		t.Errorf("o/a: %v, %v", got, err)
+	}
+	for _, v := range []string{"-a/b"} {
+		if _, err := r.tfcCfg.ParseTeam(v); err == nil {
+			t.Errorf("%q: no error", v)
+		}
 	}
 }
 

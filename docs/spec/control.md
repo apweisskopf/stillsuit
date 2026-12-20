@@ -5,6 +5,7 @@ A running session can be changed from the host. The developer runs `stillsuit` w
 What can be changed, by kind:
 
 - `aws`: AWS profiles
+- `tfc`: TFC teams
 - `github`: GitHub rules
 - `gitlab`: GitLab rules
 - `ssh`: SSH hosts
@@ -65,7 +66,7 @@ Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` 
 - `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `ps`. `stillsuit -- prune` sends `prune` to claude the same way. This is the way to send a reserved word or any other prompt to claude as a first argument.
 - `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
 
-Kinds: `aws`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2. `mcp` is a kind of `login` only. For `add`, `remove` and `list` it is an unknown kind, and the other kinds are unknown kinds for `login`.
+Kinds: `aws`, `tfc`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2. `mcp` is a kind of `login` only. For `add`, `remove` and `list` it is an unknown kind, and the other kinds are unknown kinds for `login`.
 
 Flags and arguments:
 
@@ -131,18 +132,20 @@ A missing value is asked for in a terminal:
 | --- | --- |
 | `add` | a menu of the kinds, then the values of that kind as below |
 | `add aws` | a menu of all host profiles from `aws configure list-profiles`. Those the session already has are marked `(refresh)` |
+| `add tfc` | nothing. The value is required, see [tfc](#tfc) |
 | `add github` | the match, then a menu of the permission sets |
 | `add gitlab` | the match, then a menu of the permission sets |
 | `add ssh` | one entry as a line |
 | `add dir` | one path as a line. It takes the mode suffix, as in `PATH:rw` |
 | `remove` | a menu of everything the session has, with the kind in front of each item |
 | `remove aws` | a menu of the session profiles |
+| `remove tfc` | nothing. The value is required, see [tfc](#tfc) |
 | `remove github` | a menu of the session rules |
 | `remove gitlab` | a menu of the session rules |
 | `remove ssh` | a menu of the session entries |
 | `remove dir` | a menu of the added dirs, each with its mode |
 
-The kind menu shows `aws`, `github`, `gitlab`, `ssh` and `dir`, with one exception below. The `remove` menu shows the kind in front of each item:
+The kind menus of `add` and `remove` show `aws`, `github`, `gitlab`, `ssh` and `dir`. They leave `tfc` out, because it has no prompt. One more exception is below. The `remove` menu shows the kind in front of each item:
 
 ```
 aws     dev
@@ -237,8 +240,8 @@ dir
   ~/src/shared  ro  added
 ```
 
-- The kinds come in this order: `aws`, `github`, `gitlab`, `ssh`, `dir`.
-- Each kind shows the lines described in [list aws](#list-aws), [list github](#list-github), [list gitlab](#list-gitlab), [list ssh](#list-ssh) and [list dir](#list-dir).
+- The kinds come in this order: `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir`.
+- Each kind shows the lines described in [list aws](#list-aws), [list tfc](#tfc), [list github](#list-github), [list gitlab](#list-gitlab), [list ssh](#list-ssh) and [list dir](#list-dir).
 - A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, see [list github](#list-github). For `gitlab` without a `gitlab` section, it shows `no gitlab section`.
 - The output is for people. The layout may change.
 
@@ -272,6 +275,7 @@ Requests:
 - The command and the session must be the same stillsuit version. Otherwise the command exits 1 and says that the session runs another version. This happens after an upgrade of stillsuit during a session.
 - Every build that is not a release reports the version `dev`. So the check passes between two different `dev` builds. This is accepted.
 - The command waits at most 30 seconds for an answer. The time it waits for its turn counts too. Then it exits 1 and says that the session is busy or does not answer. The SSH checks can take up to 10 seconds, see [ssh.md](ssh.md#known-hosts-files). A dir command runs the dir mount helper once, for all its paths. The run has 10 seconds. On macOS this includes the `podman machine ssh` call and the check of the copy before it. When the copy is written, the check and the run after it share these 10 seconds. The helper also ends itself after the same 10 seconds, with exit code 1. So it ends even when the kill of the session does not reach it, for example in the machine after the session kills the ssh call. A copy of the helper into the machine has its own 10 seconds. The check that the container runs has 5 seconds. So a dir command takes at most 5 + 10 + 10 seconds and stays below the 30 seconds. When the helper runs out of time, the session kills it and the change counts as failed, see [Directories](#directories). The timeouts are settings in tests.
+- `add tfc` and `remove tfc` wait at most 3 minutes, see [tfc.md](tfc.md#add-tfc).
 - `add gitlab` and `remove gitlab` wait at most 3 minutes. The change itself has a budget of 2 minutes 30 seconds, see [gitlab.md](gitlab.md#changes-during-a-session). Other commands wait for their turn behind such a change and can time out.
 
 Lifetime:
@@ -367,6 +371,15 @@ A reader can see a half-written file during a rewrite. The call then fails, and 
 Default profile: exactly one profile means it is the default, two or more mean no default. A host profile named `default` always acts as the default. The rule follows every add and remove, through a `[default]` section in the files and not the `AWS_PROFILE` env var, see [credentials.md](credentials.md#aws). The env of a running container cannot change, so `AWS_PROFILE` would stay at the profile of the start.
 
 Accepted risk: a remove from two profiles to one creates a default. The agent then reaches that account without `--profile`.
+
+## tfc
+
+`add tfc ORG/TEAM`, `remove tfc ORG/TEAM` and `list tfc` change the TFC teams of the session. The behavior is in [tfc.md](tfc.md#changes-during-a-session).
+
+- The value is required and there is exactly one. A missing value, a second value or a value that breaks the team rule of [tfc.md](tfc.md#cli) is an error with exit code 2, also in a terminal. Nothing is sent.
+- A team the session lacks in `remove tfc` is an error with exit code 2.
+- A failed change, and `add tfc` of a team the session already has, exit with code 1.
+- `list tfc` shows one line per team: the team, the local expiry time and `default` for the default team. Never a token or a token ID. `none` when the session has no team.
 
 ## GitHub
 
@@ -701,6 +714,9 @@ Every change goes to the session log, see [session.md](session.md#logs). The com
 ```
 control: add aws dev expires=2026-11-03T18:12:00+01:00
 control: remove aws dev
+control: add tfc example-org/team-a expires=2026-11-03T18:12:00Z
+control: remove tfc example-org/team-a
+control: fail add tfc example-org/team-a reason=tfc-api
 control: add github 1=myorg/app:write
 control: github rules 1=myorg/app:write 2=myorg/*:read
 control: add gitlab 1=team/app:write
@@ -733,6 +749,7 @@ control: fail add gitlab team/new reason=no-project
   - `revoke`: the revoke of the old token fails in a remove, also when the delete of the token file fails too, also when the time budget cuts it off
   - `record`: a token record cannot be written
   - `ending`: the stop step cut the change off
+- A failed tfc change logs `reason=tfc-api`. See [tfc.md](tfc.md#output-and-logging).
 - A dir helper that runs out of its 10 seconds gets `reason=helper-timeout`.
 - On macOS a dir change whose helper did not run gets one of these reasons. Nothing changed. The command exits 1 and its message says why:
   - `no-helper`: the build has no helper, or none for the arch of the machine
@@ -749,7 +766,7 @@ control: fail add gitlab team/new reason=no-project
 | Code | Case |
 | --- | --- |
 | 0 | the command did what it was asked, `ps` with no session, `prune` with nothing to remove, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt or menu, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a failed TFC login, mint or delete, an `add tfc` of a team the session has, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt or menu, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
 | 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or menu, a menu ended by SIGTERM or SIGHUP, or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |

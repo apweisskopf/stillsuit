@@ -22,10 +22,10 @@ func isCommandWord(s string) bool {
 }
 
 // kindWords are the kinds add and remove can name, in menu order.
-var kindWords = []string{control.KindAWS, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}
+var kindWords = []string{control.KindAWS, control.KindTFC, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}
 
-// listKinds are all kinds, in the order of list and ps.
-var listKinds = kindWords
+// psKinds are the kinds with a ps column, in order. tfc has none.
+var psKinds = slices.DeleteFunc(slices.Clone(kindWords), func(k string) bool { return k == control.KindTFC })
 
 // Command is a parsed command line, from the command word on.
 type Command struct {
@@ -223,8 +223,8 @@ terminal gets a menu of the configured servers.
 `,
 	"list": `Usage: stillsuit list [-s ID] [KIND]
 
-Shows what a running session has, grouped by kind. KIND is aws, github,
-gitlab, ssh or dir and shows that kind only.
+Shows what a running session has, grouped by kind. KIND is aws, tfc,
+github, gitlab, ssh or dir and shows that kind only.
 
   -s, --session ID  The session, as ps shows it, or a prefix of its id.
                     Without it the only running session is used. With
@@ -236,6 +236,7 @@ Gives a running session more of a kind. The change ends with the session.
 Missing values are asked for in a terminal.
 
   stillsuit add aws [PROFILE...]
+  stillsuit add tfc ORG/TEAM
   stillsuit add github [--last] [MATCH PERMISSIONS]
   stillsuit add gitlab [--last] [MATCH PERMISSIONS]
   stillsuit add ssh [USER@HOST[:PORT]...]
@@ -251,6 +252,7 @@ Takes something away from a running session. Missing values are chosen
 from a menu in a terminal.
 
   stillsuit remove aws [PROFILE...]
+  stillsuit remove tfc ORG/TEAM
   stillsuit remove github [MATCH...]
   stillsuit remove gitlab [MATCH...]
   stillsuit remove ssh [USER@HOST[:PORT]...]
