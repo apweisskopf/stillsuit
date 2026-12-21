@@ -141,6 +141,15 @@ glab has no apt repo. The refresh layer installs it like this:
 
 The release has no signature. The checksum guards against a broken download, not against a tampered release.
 
+## The egress filter image
+
+g0efilter runs in a holder container. stillsuit does not build this image.
+
+- It is g0efilter's published image, pinned by digest in `internal/egress`: g0efilter 0.11.5, `docker.io/g0lab/g0efilter@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656`, a multi-arch index.
+- Never a tag. A tag can change its content without a stillsuit change.
+- podman pulls it by digest at the first start that needs it. A failed pull is an error with the podman message.
+- No signature check at run time. A bump of the digest is a reviewed change. The maintainer checks the signature and the provenance then.
+
 ## CAs
 
 The container trusts two CAs:
