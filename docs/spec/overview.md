@@ -30,7 +30,7 @@ One Go binary on the host does everything. It starts the container and serves it
 
 The host needs podman, gh, the `claude` CLI, for AWS profiles AWS CLI v2 and, with a `gitlab` section, glab.
 
-Details are in [cli.md](cli.md), [current-repo.md](current-repo.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [gitlab.md](gitlab.md), [mcp.md](mcp.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
+Details are in [cli.md](cli.md), [current-repo.md](current-repo.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [egress.md](egress.md), [gitlab.md](gitlab.md), [mcp.md](mcp.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
 
 ## Threat model
 
@@ -93,7 +93,7 @@ These are project decisions. Do not raise them again without new facts.
 | GraphQL queries can use up the developer's GitHub rate limit. | Rare. |
 | GitLab: the agent can copy the session token, which stays valid until revoked or for at most 48 hours. There is no push check, so branch deletes and tag moves are stopped only by protected branches and tags. `write` lets the agent edit and comment on any merge request in the project. The host token has full `api` scope. One inactive token per session, and one more per GitLab change, stays in the developer's token list. | See [gitlab.md](gitlab.md#accepted-risks). |
 | Session logs are mode 0600 and never rotated. | The log is on the developer's own machine. A retention rule can come later. |
-| Tunnels through an upstream proxy skip the loopback check, because the upstream proxy resolves the name. | Loopback IP literals and `localhost` never go through the upstream proxy. |
+| Tunnels through an upstream proxy skip the address check after DNS, because the upstream proxy resolves the name. | Tunnels go only to the two GitHub tunnel hosts on port 443, see [egress.md](egress.md#github-hosts). Loopback IP literals and `localhost` are refused before any dial. |
 | Tunnel clients that half-close a connection may hang until the idle timeout. | Tunnel clients are TLS clients that do not half-close. |
 | An added repo with its own `user.name` or `user.email` on the host commits with the identity of the project dir. | The identity is passed as env vars, which apply in every dir. One identity per session keeps it simple. |
 | A remove during a session does not take back what already happened. Copied AWS credentials stay valid until they expire. A copied GitLab token stays valid until it is revoked. Clones, pushes and reads stay done. Open ssh connections stay open, and connection sharing can reuse them. A process keeps the files it holds open in a removed dir. | Remove narrows what comes next. Pick narrow profiles and rules from the start. See [control.md](control.md). |

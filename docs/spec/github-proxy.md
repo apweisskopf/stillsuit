@@ -4,7 +4,7 @@ The proxy runs inside `stillsuit` on the host. It holds the GitHub token and add
 
 Which repos the agent can reach, and whether it can write, comes from the `github` section of the config file alone, see [Access rules](#access-rules). The current repo is no exception: a rule names it with a placeholder. Without rules, all GitHub access is denied. The developer can change the rules of a running session, see [Changes during a session](#changes-during-a-session).
 
-The agent uses normal `git` and `gh`. Their GitHub traffic goes through the proxy. Everything else keeps its normal path. A request that skips the proxy reaches GitHub without a token. It fails or stays anonymous. Nothing leaks, so egress needs no lockdown. The one exception is an `ssh_hosts` entry for GitHub, which lets ssh use the developer's own key, see [ssh.md](ssh.md#allowlist).
+The agent uses normal `git` and `gh`. Their GitHub traffic goes through the proxy. Everything else keeps its normal path. A request that skips the proxy reaches GitHub without a token. It fails or stays anonymous. The one exception is an `ssh_hosts` entry for GitHub, which lets ssh use the developer's own key, see [ssh.md](ssh.md#allowlist).
 
 ## Listener and access
 
@@ -214,7 +214,7 @@ A search that breaks these rules is denied with rule `search`, in the `no rule a
 
 ## Rules
 
-These rules apply to requests inside an intercepted `CONNECT` to `github.com:443`, `api.github.com:443` or `uploads.github.com:443`. Every other `CONNECT` target is a plain tunnel with no token, see [Interception and tunnels](#interception-and-tunnels). Inside an intercepted connection, everything not listed here is denied. The decision uses the host, the method, the path, the query and, for GraphQL and git push, the body. `gh` never sends a body with a REST read, so a `GET` or `HEAD` on `api.github.com` with a body is denied. This also holds for a chunked body of unknown length.
+These rules apply to requests inside an intercepted `CONNECT` to `github.com:443`, `api.github.com:443` or `uploads.github.com:443`. Two more hosts get a plain tunnel with no token, and every other `CONNECT` target is refused, see [Interception and tunnels](#interception-and-tunnels). Inside an intercepted connection, everything not listed here is denied. The decision uses the host, the method, the path, the query and, for GraphQL and git push, the body. `gh` never sends a body with a REST read, so a `GET` or `HEAD` on `api.github.com` with a body is denied. This also holds for a chunked body of unknown length.
 
 Every allow below also needs a matching [access rule](#access-rules), a placeholder rule included, with the permission shown. Rows marked write need the `write` permission, all others need `read`.
 
@@ -506,7 +506,7 @@ Other denials have their own text and rule name. They get 403 unless noted:
 | `upgrade` | an `Upgrade` header is present |
 | `method-override` | a header like `X-HTTP-Method-Override`, `X-HTTP-Method` or `X-Method-Override` is present. A `_` in the name counts as `-` |
 | `sni` | the client sends a TLS server name that differs from the `CONNECT` host. The connection closes |
-| `tunnel-target` | a tunnel to a loopback, link-local, unspecified or multicast address |
+| `tunnel-target` | a tunnel to a host off the [GitHub host list](egress.md#github-hosts), to a port other than 443, or to a loopback, link-local, unspecified or multicast address |
 | `connect-only` | the request is not `CONNECT`. Status 405 |
 | `connect-target` | the `CONNECT` target is not `host:port`. Status 400 |
 
@@ -531,13 +531,14 @@ Other denials have their own text and rule name. They get 403 unless noted:
 - Responses are streamed and flushed at once.
 - An upstream TLS error (untrusted CA, wrong name) gives a generic 502. Nothing is sent.
 
-Any other `CONNECT` target, including `github.com` on another port, is a plain TCP tunnel with no TLS termination and no token. Examples are release downloads and package registries. Tunnels refuse loopback, link-local (including `169.254.169.254`), unspecified and multicast addresses. The check runs on the dialed IP after DNS, so names that resolve to loopback are refused too. A tunnel through an upstream proxy skips this check, because the upstream proxy resolves the name, see the accepted risks in [overview.md](overview.md).
+`CONNECT codeload.github.com:443` and `CONNECT release-assets.githubusercontent.com:443` are plain TCP tunnels with no TLS termination and no token. gh reaches them through redirects for archives and release assets. Every other `CONNECT` target is refused with `tunnel-target`, including `github.com` on another port. See the [GitHub host list](egress.md#github-hosts). Tunnels refuse loopback, link-local (including `169.254.169.254`), unspecified and multicast addresses. The check runs on the dialed IP after DNS, so names that resolve to loopback are refused too. A tunnel through an upstream proxy skips this check, because the upstream proxy resolves the name, see the accepted risks in [overview.md](overview.md).
 
 Out of scope, so failures are expected:
 
 - git LFS
 - `raw.githubusercontent.com` for private repos
 - GitHub Enterprise hosts
+- gh downloads from hosts off the [GitHub host list](egress.md#github-hosts), such as Actions artifacts and run logs
 
 Each git command shows one `auth-fail` log line. curl sends the first `CONNECT` without credentials, gets 407 and retries. This is normal.
 
@@ -569,7 +570,7 @@ One line per request goes to the session log, see [session.md](session.md). It h
 ghproxy: allow GET api.github.com /user rule=rest-read
 ghproxy: allow POST api.github.com /repos/o/r/releases rule=rest-write-releases cfg=2
 ghproxy: deny POST api.github.com /repos/o/r/releases rule=rest-write-releases need=write cfg=1
-ghproxy: tunnel example.com:443
+ghproxy: tunnel codeload.github.com:443
 ```
 
 Other line kinds: `lookup`, `auth-fail`, `upstream-error`, `tunnel-error` and `tls-error`.

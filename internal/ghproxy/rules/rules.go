@@ -20,10 +20,6 @@ import (
 )
 
 const (
-	hostGit     = "github.com"
-	hostAPI     = "api.github.com"
-	hostUploads = "uploads.github.com"
-
 	// maxGraphQLBody caps the body we are willing to parse.
 	maxGraphQLBody = 1 << 20
 
@@ -187,9 +183,9 @@ func Decide(req Request, cfg Config) Decision {
 	var t target
 	var d *Decision
 	switch host {
-	case hostGit:
+	case HostGit:
 		t, d = classifyGit(req)
-	case hostAPI:
+	case HostAPI:
 		t, d = classifyAPI(req)
 	default:
 		t, d = classifyUploads(req)
@@ -305,7 +301,7 @@ func githubHost(h string) (string, bool) {
 	h = strings.ToLower(h)
 	h = strings.TrimSuffix(h, ":443")
 	switch h {
-	case hostGit, hostAPI, hostUploads:
+	case HostGit, HostAPI, HostUploads:
 		return h, true
 	}
 	return "", false

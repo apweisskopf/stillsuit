@@ -919,61 +919,54 @@ func checkEcho(t *testing.T, c net.Conn, br *bufio.Reader) {
 	}
 }
 
-func TestTunnelOtherHost(t *testing.T) {
+func TestTunnelHosts(t *testing.T) {
 	echo := echoServer(t)
 	h := newHarness(t, func(c *Config) { c.dialOverride["objects.example.com:443"] = echo })
-	c, br, resp := h.rawConnect("objects.example.com:443", h.basic())
-	if resp.StatusCode != 200 {
-		t.Fatalf("got %d", resp.StatusCode)
-	}
-	checkEcho(t, c, br)
-	// github.com on another port is a plain tunnel too.
-	h.p.cfg.dialOverride["github.com:22"] = echo
-	c, br, resp = h.rawConnect("github.com:22", h.basic())
-	if resp.StatusCode != 200 {
-		t.Fatalf("got %d", resp.StatusCode)
-	}
-	checkEcho(t, c, br)
-	if !strings.Contains(h.log.String(), "tunnel objects.example.com:443") {
-		t.Errorf("log: %s", h.log.String())
-	}
-}
-
-func TestTunnelLoopbackDenied(t *testing.T) {
-	echo := echoServer(t)
-	_, port, _ := net.SplitHostPort(echo)
-	h := newHarness(t, nil)
-	for _, host := range []string{"127.0.0.1", "localhost", "[::1]", "169.254.169.254"} {
-		want := 403
-		if host == "[::1]" && !hasIPv6() {
-			// Without IPv6 the dial fails at socket creation, before the
-			// check that denies loopback. Nothing connects.
-			want = 502
+	for _, target := range []string{"codeload.github.com:443", "Release-Assets.githubusercontent.com:443"} {
+		h.p.cfg.dialOverride[target] = echo
+		c, br, resp := h.rawConnect(target, h.basic())
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: got %d", target, resp.StatusCode)
 		}
-		_, _, resp := h.rawConnect(host+":"+port, h.basic())
-		if resp.StatusCode != want {
-			t.Errorf("%s: got %d, want %d", host, resp.StatusCode, want)
+		checkEcho(t, c, br)
+		if !strings.Contains(h.log.String(), "ghproxy: tunnel "+target) {
+			t.Errorf("log: %s", h.log.String())
+		}
+	}
+	// Every other target is refused before a dial, even one that would
+	// connect.
+	for _, target := range []string{"objects.example.com:443", "github.com:22", "codeload.github.com:80",
+		"codeload.github.com.example.com:443", "127.0.0.1:443", "[::1]:443"} {
+		_, _, resp := h.rawConnect(target, h.basic())
+		if resp.StatusCode != 403 {
+			t.Errorf("%s: got %d", target, resp.StatusCode)
+		}
+		if !strings.Contains(h.log.String(), "deny tunnel "+target+" rule=tunnel-target") {
+			t.Errorf("%s: log: %s", target, h.log.String())
 		}
 	}
 }
 
-// hasIPv6 reports whether the host can open an IPv6 socket.
-func hasIPv6() bool {
-	ln, err := net.Listen("tcp6", "[::]:0")
-	if err != nil {
-		return false
+// TestTunnelAddrCheck covers the check after DNS. A name of the tunnel
+// list cannot be pointed at loopback in a test without a fake resolver.
+func TestTunnelAddrCheck(t *testing.T) {
+	for addr, ok := range map[string]bool{
+		"127.0.0.1:443": false, "[::1]:443": false, "169.254.169.254:443": false, "0.0.0.0:443": false,
+		"[::ffff:127.0.0.1]:443": false, "224.0.0.1:443": false, "[fe80::1]:443": false, "140.82.121.4:443": true,
+	} {
+		if err := checkDialAddr("tcp4", addr, nil); (err == nil) != ok {
+			t.Errorf("%s: got %v", addr, err)
+		}
 	}
-	ln.Close()
-	return true
 }
 
 func TestTunnelIdleTimeout(t *testing.T) {
 	echo := echoServer(t)
 	h := newHarness(t, func(c *Config) {
-		c.dialOverride["idle.example.com:443"] = echo
+		c.dialOverride["codeload.github.com:443"] = echo
 		c.tunnelIdle = 200 * time.Millisecond
 	})
-	c, br, resp := h.rawConnect("idle.example.com:443", h.basic())
+	c, br, resp := h.rawConnect("codeload.github.com:443", h.basic())
 	if resp.StatusCode != 200 {
 		t.Fatal(resp.Status)
 	}
@@ -1035,7 +1028,7 @@ func fakeUpstreamProxy(t *testing.T, auth string, routes map[string]string) (str
 
 func TestUpstreamProxy(t *testing.T) {
 	echo := echoServer(t)
-	var routes = map[string]string{"objects.example.com:443": echo}
+	var routes = map[string]string{"release-assets.githubusercontent.com:443": echo}
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("puser:ppass"))
 	paddr, targets := fakeUpstreamProxy(t, auth, routes)
 	h := newHarness(t, func(c *Config) {
@@ -1046,7 +1039,7 @@ func TestUpstreamProxy(t *testing.T) {
 	// Only the proxy address may be dialed directly.
 	h.p.cfg.dialOverride = nil
 
-	c, br, resp := h.rawConnect("objects.example.com:443", h.basic())
+	c, br, resp := h.rawConnect("release-assets.githubusercontent.com:443", h.basic())
 	if resp.StatusCode != 200 {
 		t.Fatalf("tunnel got %d", resp.StatusCode)
 	}
@@ -1060,7 +1053,7 @@ func TestUpstreamProxy(t *testing.T) {
 		t.Errorf("upstream saw %d", len(h.up.requests()))
 	}
 	got := strings.Join(*targets, ",")
-	if !strings.Contains(got, "objects.example.com:443") || !strings.Contains(got, "github.com:443") {
+	if !strings.Contains(got, "release-assets.githubusercontent.com:443") || !strings.Contains(got, "github.com:443") {
 		t.Errorf("upstream proxy saw %s", got)
 	}
 	if strings.Contains(h.log.String(), "ppass") {
@@ -1108,7 +1101,7 @@ func TestBadProxySettingNotLogged(t *testing.T) {
 	if code, body := h.do(req); code != 502 || strings.Contains(body, "s3cret") {
 		t.Errorf("forward got %d %q", code, body)
 	}
-	_, _, resp := h.rawConnect("objects.example.com:443", h.basic())
+	_, _, resp := h.rawConnect("codeload.github.com:443", h.basic())
 	if resp.StatusCode != 502 {
 		t.Errorf("tunnel got %d", resp.StatusCode)
 	}
@@ -1197,8 +1190,8 @@ func TestEmptyTokenSendsNoAuth(t *testing.T) {
 
 func TestCloseClosesConnections(t *testing.T) {
 	echo := echoServer(t)
-	h := newHarness(t, func(c *Config) { c.dialOverride["objects.example.com:443"] = echo })
-	c, br, resp := h.rawConnect("objects.example.com:443", h.basic())
+	h := newHarness(t, func(c *Config) { c.dialOverride["codeload.github.com:443"] = echo })
+	c, br, resp := h.rawConnect("codeload.github.com:443", h.basic())
 	if resp.StatusCode != 200 {
 		t.Fatal(resp.Status)
 	}

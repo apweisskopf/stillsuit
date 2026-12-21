@@ -8,7 +8,9 @@
 //     checked with rules.Decide against the rules of the session as they
 //     are when the request arrives. Allowed requests get the real token,
 //     denied ones get a 403.
-//   - any other host: a plain TCP tunnel, no TLS termination, no token.
+//   - codeload.github.com:443 and release-assets.githubusercontent.com:443:
+//     a plain TCP tunnel, no TLS termination, no token.
+//   - any other target is refused.
 package ghproxy
 
 import (
@@ -37,9 +39,9 @@ import (
 )
 
 const (
-	hostGit     = "github.com"
-	hostAPI     = "api.github.com"
-	hostUploads = "uploads.github.com"
+	hostGit     = rules.HostGit
+	hostAPI     = rules.HostAPI
+	hostUploads = rules.HostUploads
 
 	proxyUser = "stillsuit"
 	// containerHost is the host as the container sees it.

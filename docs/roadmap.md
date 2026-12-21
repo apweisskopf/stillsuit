@@ -6,6 +6,7 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 
 - Pin the base image by digest.
 - Pin the apt key fingerprints and verify the AWS CLI signature.
+- gh downloads that redirect to storage hosts outside GitHub, such as Actions artifacts and run logs. Today the GitHub proxy tunnels only to the fixed GitHub host list, so they fail, see [spec/egress.md](spec/egress.md#github-hosts).
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.
 - Install `gh`, `glab` and maybe `claude` through mise, so the wrappers run the version that mise resolves and project pins work. Today a pin is ignored, see [spec/overview.md](spec/overview.md#accepted-risks).

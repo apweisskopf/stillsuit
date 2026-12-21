@@ -59,7 +59,7 @@ git / gh
 - The `gh` wrapper in the image sets `HTTPS_PROXY` for `gh` only and a dummy `GH_TOKEN`.
 - The `glab` wrapper in the image sets `GITLAB_TOKEN` from the session token file for `glab` only. It also sets `GITLAB_SUBFOLDER` from `STILLSUIT_GITLAB_ROOT` when that is set. There is no GitLab proxy, see [gitlab.md](spec/gitlab.md#glab).
 - A GraphQL query is tied to a repo by each root field. For node ids the proxy asks GitHub for their repos in one call before it decides, see [github-proxy.md](spec/github-proxy.md).
-- Any other `CONNECT` target is a plain TCP tunnel. There is no TLS termination and no token.
+- `codeload.github.com:443` and `release-assets.githubusercontent.com:443` get a plain TCP tunnel. There is no TLS termination and no token. Any other `CONNECT` target is refused. The fixed host list lives in `internal/ghproxy/rules`.
 
 ### A write
 
@@ -413,12 +413,12 @@ Naming: the code, the docs and the CLI use `tfc` and TFC, the old name Terraform
 | --- | --- |
 | `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove`, `exec`, `prune` and `login`. A `kindCmd` per kind holds the values and the output of that kind |
 | `internal/app` | start and stop order, preflight, the mise volume step of the start (read of the host global tools and their generated files, lock, in-use and stamp check, wipe, install step, lock release once the container runs) and the volume prune after a build, the pin check, the placeholder sets and the start lines of the current repo (read once, handed to `ghproxy/rules` and `gitlab`), project and added dir guard, the mode suffix of `--add-dir` and of `add dir` (`ParseDirMode`) and the overlap planner that gives each dir its mode and mount and orders the mounts, the preflight check that refuses a `ro` added dir with a mount below it (the host mounts from `/proc/self/mountinfo` on Linux, the shares from the podman machine config on macOS), finding the known_hosts files with `ssh -G` |
-| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic), the placeholder names and the `mcp_servers` list |
+| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic), the placeholder names, the `mcp_servers` list and the `egress` list |
 | `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the remote that messages name per repo, builds the `@origin` and `@remotes` sets, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
 | `internal/session` | session dir, lock, log, sweep, shared types |
 | `internal/control` | control channel: server, client transport, session record, kind registry |
 | `internal/ghproxy` | GitHub proxy |
-| `internal/ghproxy/rules` | request rules and the GitHub name rules, no I/O |
+| `internal/ghproxy/rules` | request rules, the GitHub name rules and the fixed GitHub host list, no I/O |
 | `internal/ghproxy/fakegithub` | fake GitHub for tests |
 | `internal/sshagent` | SSH agent filter, host agent connection, known_hosts lookup, the `ssh` kind of the control channel |
 | `internal/sshagent/rules` | bind and sign checks, no I/O |

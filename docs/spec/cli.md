@@ -106,6 +106,7 @@ What claude gets:
 | `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied, the current repo included. See below. |
 | `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
 | `mcp_servers` | none | List of remote MCP servers with an OAuth login, each with `name` and `url`. There is no flag. See [mcp.md](mcp.md#config). |
+| `egress` | none | List of `host` or `host:port` entries the session reaches. `["*"]` opens everything. There is no flag. See [egress.md](egress.md#the-list). |
 
 The file is read strictly. These are errors, and the message names the file:
 
@@ -120,6 +121,7 @@ The file is read strictly. These are errors, and the message names the file:
 - a `tfc_teams` value that is not a list of strings, an entry that breaks the [team name rule](tfc.md#cli), or a duplicate entry. A duplicate `--tfc-team` flag is not an error, it counts once.
 - an `ssh_hosts` value that is not a list of strings, an entry that breaks the [SSH host rules](#ssh-hosts), or a duplicate entry. A duplicate `--ssh-host` flag is not an error, it counts once. This is the same as for AWS profiles.
 - an `mcp_servers` value that is not a list of objects, an entry with unknown keys or a missing `name` or `url`, a `name` or `url` that breaks the [MCP config rules](mcp.md#config), or two entries with the same `name`
+- an `egress` value that is not a list of strings, an entry that breaks the [entry rules](egress.md#the-list), `*` next to another entry, or a duplicate entry
 
 ### The `github` section
 

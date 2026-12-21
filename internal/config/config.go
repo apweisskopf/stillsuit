@@ -41,6 +41,10 @@ type Config struct {
 	// MCPServers is the mcp_servers list. It is checked and has no two
 	// entries with the same name. Empty means no MCP server.
 	MCPServers []MCPServer `json:"-"`
+	// Egress is the egress list. It is checked and has no duplicates.
+	Egress []EgressEntry `json:"-"`
+	// EgressOpen is true for the list ["*"], which turns the filter off.
+	EgressOpen bool `json:"-"`
 }
 
 // GitHubRule is one entry of the github section.
@@ -67,6 +71,7 @@ type file struct {
 	GitHub      json.RawMessage `json:"github"`
 	GitLab      json.RawMessage `json:"gitlab"`
 	MCPServers  json.RawMessage `json:"mcp_servers"`
+	Egress      json.RawMessage `json:"egress"`
 }
 
 // rawRule uses pointers so a missing key can be told apart from an empty one.
@@ -93,8 +98,9 @@ func Path(dir string) string {
 // the defaults. With required true, a missing or unreadable file is an
 // error. Unknown fields, empty or duplicate profiles, a bad or duplicate
 // ssh_hosts entry, a relative proxy_ca_file, a bad github rule, a bad
-// gitlab section and a bad mcp_servers entry or a name in it twice are
-// errors. Errors name the file. A leading ~ in proxy_ca_file is expanded.
+// gitlab section, a bad mcp_servers entry or a name in it twice and a bad
+// or duplicate egress entry are errors. Errors name the file. A
+// leading ~ in proxy_ca_file is expanded.
 func Load(path string, required bool) (Config, error) {
 	var c Config
 	b, err := os.ReadFile(path)
@@ -151,6 +157,13 @@ func Load(path string, required bool) (Config, error) {
 			return Config{}, fmt.Errorf("config %s: %w", path, err)
 		}
 		c.MCPServers = servers
+	}
+	if f.Egress != nil {
+		entries, open, err := parseEgress(f.Egress)
+		if err != nil {
+			return Config{}, fmt.Errorf("config %s: %w", path, err)
+		}
+		c.Egress, c.EgressOpen = entries, open
 	}
 	if err := c.normalize(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)

@@ -190,6 +190,7 @@ What to watch out for:
 - Public repos need a rule too.
 - Search works only within one repo with a rule, for example `gh search issues --repo owner/repo`.
 - `gh repo list`, `gh org list`, notifications and `gh discussion` comment reads are denied.
+- `gh` downloads from hosts other than `codeload.github.com` and `release-assets.githubusercontent.com` fail, for example Actions artifacts and run logs.
 - GraphQL queries are checked against a list of the fields `gh` reads. A new `gh` version can need a field the list does not have yet. The command then fails with `denied by GitHub proxy`.
 - git, tools that call git, and `gh` use the proxy. A plain `curl https://api.github.com` does not and fails with an auth error.
 - Any process in the container can use the proxy. The rules are the only limit.
