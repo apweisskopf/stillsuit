@@ -4,7 +4,6 @@ package egress
 
 import (
 	"fmt"
-	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -28,12 +27,12 @@ func TestHolderIntegration(t *testing.T) {
 	// maps the host loopback to a private address of its own.
 	const hostAddr = "10.89.7.2"
 	pasta := "pasta:--map-gw,-4,-a,10.89.7.3,-n,16,-g," + hostAddr
-	open, closed := listenPort(t), listenPort(t)
+	open, closed := AcceptPort(t, "127.0.0.1"), AcceptPort(t, "127.0.0.1")
 
 	id := fmt.Sprint(time.Now().UnixNano())
 	h := Holder{Name: "stillsuit-test-egress-" + id, SessionLabel: "stillsuit-test.session=" + id,
 		NetworkArgs: []string{"--network", pasta},
-		Resolver:    netip.AddrPortFrom(netip.MustParseAddr(hostAddr), fakeResolver(t, hostAddr)),
+		Resolver:    netip.AddrPortFrom(netip.MustParseAddr(hostAddr), FakeResolver(t, hostAddr)),
 		PolicyDir:   t.TempDir(), LogDir: t.TempDir()}
 	client := h.Name + "-client"
 	// podman refuses to remove the holder while the client exists.
@@ -100,60 +99,4 @@ func skipWithoutRootlessPasta(t *testing.T) {
 	if f := strings.Fields(string(out)); len(f) != 2 || f[0] != "true" {
 		t.Skipf("podman is not rootless or has no pasta: %s", out)
 	}
-}
-
-// listenPort accepts and closes connections on a host loopback port.
-func listenPort(t *testing.T) uint16 {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ln.Close() })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
-	return uint16(ln.Addr().(*net.TCPAddr).Port)
-}
-
-// fakeResolver answers an A query for any name with addr and every other
-// query with no answer. It returns its port on the host loopback.
-func fakeResolver(t *testing.T, addr string) uint16 {
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pc.Close() })
-	ip := netip.MustParseAddr(addr).As4()
-	go func() {
-		buf := make([]byte, 512)
-		for {
-			n, from, err := pc.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			q := buf[:n]
-			i := 12
-			for i < n && q[i] != 0 {
-				i += int(q[i]) + 1
-			}
-			if i+5 > n {
-				continue
-			}
-			// The id, then flags: a response with recursion.
-			r := append([]byte{q[0], q[1], 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0}, q[12:i+5]...)
-			if q[i+1] == 0 && q[i+2] == 1 {
-				r[7] = 1
-				// A pointer to the name in the question, type A, class IN, TTL 60.
-				r = append(r, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ip[0], ip[1], ip[2], ip[3])
-			}
-			pc.WriteTo(r, from)
-		}
-	}()
-	return uint16(pc.LocalAddr().(*net.UDPAddr).Port)
 }

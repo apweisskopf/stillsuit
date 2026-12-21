@@ -415,6 +415,8 @@ true
 	t.Run("mcp", func(t *testing.T) { testMCPSession(t, h) })
 
 	t.Run("egress", func(t *testing.T) { testEgressSession(t, h) })
+
+	t.Run("egress bypass", func(t *testing.T) { testEgressBypass(t, h) })
 }
 
 // testMiseSession runs a cold and a warm start in one project dir with a

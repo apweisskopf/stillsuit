@@ -7,6 +7,7 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - Pin the base image by digest.
 - Pin the apt key fingerprints and verify the AWS CLI signature.
 - gh downloads that redirect to storage hosts outside GitHub, such as Actions artifacts and run logs. Today the GitHub proxy tunnels only to the fixed GitHub host list, so they fail, see [spec/egress.md](spec/egress.md#github-hosts).
+- An upstream g0efilter option to refuse unlisted names before it forwards them, a small change in its DNS handler. Then use it, so that DNS query names no longer leave the session, see [spec/egress.md](spec/egress.md#accepted-risks).
 - Open egress for configured services automatically: the Claude API, GitLab, SSH hosts, AWS and TFC. For example with words in the `egress` list such as `<claude>` or `<github>`. Today each host is listed by hand, see [spec/egress.md](spec/egress.md#the-list). Such words are bad entries today, so adding them breaks no config.
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.

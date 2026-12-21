@@ -11,7 +11,7 @@ The session container and the mise install step reach only:
 
 Everything else is refused, the local network and unlisted host loopback ports included. The filter limits connections to the listed hosts, on the local network and on the internet. This makes data leaks harder, but it is not a complete guard against them.
 
-Any protocol over TCP works to a listed target: HTTPS, ssh, database clients, message queues. Clients resolve names as usual. A name not on the list does not resolve to a usable address. A direct connection to an address that no listed name resolved to is refused. Denied targets go to the [deny log](#logging).
+Any protocol over TCP works to a listed target: HTTPS, ssh, database clients, message queues. Clients resolve names as usual. A name not on the list resolves to a blocked address, unless that address is already open through a listed entry, see [Accepted risks](#accepted-risks). A direct connection to an address that no listed name resolved to is refused. Denied targets go to the [deny log](#logging).
 
 The list must have an entry. Without an `egress` key, without a config file or with an empty list, the start fails at the preflight, see [Start](#start). The list `["*"]` opens everything. No filter and no holder container run and the filter image is not pulled. This is called open egress below. Its risk is in [Accepted risks](#accepted-risks).
 
@@ -178,6 +178,8 @@ Deny log:
 | Host address | fixed, set by stillsuit in the pasta args | read at start: the address of `host.containers.internal` |
 | Resolver of the filter | fixed, the pasta DNS forward that stillsuit sets | read at start: the first `nameserver` of the container |
 
+The bypass tests run on Linux only. The `egress` session test runs on Linux and macOS. What no test covers is listed in [testing.md](../testing.md#egress-filter).
+
 On macOS the read is one short run of the session image with the default network, after the image check. It reads `/etc/resolv.conf` and `/etc/hosts`. Each value must be an IPv4 address, else the start ends with exit 1. The holder then gets the same values from podman, because it runs with the same network.
 
 ## Not supported
@@ -200,6 +202,8 @@ On macOS the read is one short run of the session image with the default network
 | A listed name whose DNS answer points into the local network opens that address. | The resolver decides. List names you trust. |
 | A listed name on a shared address, such as a CDN, opens every site on that address. A connection to an allowed host can name another site behind it. | The kernel matches addresses. |
 | A failed change may still take effect. The policy file is written before the reload signal and the filter rereads it within 5 seconds, while `list egress` keeps showing the old list. | The next successful change rewrites the full policy from the list. |
+| DNS query names leave the session. g0efilter forwards the query of an unlisted name to the upstream resolver, then answers with a blocked address. Code in the session can encode data in query names and reach a DNS server it controls. | g0efilter has no switch for it. The filter makes leaks harder, it is not a complete guard. See the [roadmap](../roadmap.md). |
+| An unlisted name whose answer is an address that a listed entry opens gets the real answer. It connects only on the ports open there. | It matters only for shared addresses, such as a CDN. |
 | `add egress` does not wait for the filter. A policy that g0efilter rejects keeps the old one in force and shows only in the filter log. | stillsuit checks each entry first. A rejection is a bug. |
 | g0efilter is young and from one author. A bug in it can open egress. | Pinned by digest, behind an adapter. The holder has no secret and no mount beyond its policy and log. No agent code runs in it. |
 | The holder runs with `NET_ADMIN`. | It acts only on its own network namespace. |
