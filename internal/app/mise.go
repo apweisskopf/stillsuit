@@ -39,7 +39,8 @@ func (m miseVolume) releaseLock() {
 	}
 }
 
-// prepareMise is start step 10. It reads the host global mise tools first,
+// prepareMise is start step 10. The install step gets network,
+// as the session does. It reads the host global mise tools first,
 // prints and logs the warning for a host file it cannot use, and writes the
 // generated files into the session dir. With a mise config in the project
 // dir or with global tools it takes the volume lock, creates the volume if
@@ -50,7 +51,7 @@ func (m miseVolume) releaseLock() {
 //
 // On an error it returns the exit code of the start, never 0. A cancelled
 // ctx is for the caller to check.
-func prepareMise(ctx context.Context, st steps, o Options, s *session.Session, store *misevol.Store, imageID string, files miseglobal.Files, cl *cleanup) (miseVolume, int, error) {
+func prepareMise(ctx context.Context, st steps, o Options, s *session.Session, store *misevol.Store, imageID string, files miseglobal.Files, network container.Network, cl *cleanup) (miseVolume, int, error) {
 	// A host file with a warning counts as no global tools.
 	global, warning, err := miseglobal.Read(files)
 	if err != nil {
@@ -173,6 +174,7 @@ func prepareMise(ctx context.Context, st steps, o Options, s *session.Session, s
 		Volume:    name,
 		Name:      installName,
 		SessionID: filepath.Base(s.Dir),
+		Network:   network,
 		Output:    o.Stderr,
 
 		GlobalDir:       installDir,

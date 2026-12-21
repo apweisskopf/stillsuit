@@ -109,7 +109,7 @@ func TestCheckROSubmounts(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := preflight(t.Context(), subEnv(mounts, nil), Options{Home: t.TempDir()}, tc.added, nil)
+			_, _, err := preflight(t.Context(), subEnv(mounts, nil), Options{Home: t.TempDir(), Egress: testEgress}, tc.added, nil)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -132,16 +132,16 @@ func TestCheckROSubmounts(t *testing.T) {
 	}
 	// Without a ro dir the mounts are not read.
 	mountsCalls = 0
-	if _, _, err := preflight(t.Context(), subEnv(mounts, nil), Options{Home: t.TempDir()}, []AddedDir{dir("/data/below", DirRW, true)}, nil); err != nil || mountsCalls != 0 {
+	if _, _, err := preflight(t.Context(), subEnv(mounts, nil), Options{Home: t.TempDir(), Egress: testEgress}, []AddedDir{dir("/data/below", DirRW, true)}, nil); err != nil || mountsCalls != 0 {
 		t.Errorf("rw only: err=%v reads=%d", err, mountsCalls)
 	}
 	// A failed read ends the start.
 	failing := func() ([]string, error) { return nil, errors.New("stillsuit cannot read the host mounts: boom") }
-	if _, _, err := preflight(t.Context(), subEnv(failing, nil), Options{Home: t.TempDir()}, []AddedDir{dir("/data/at", DirRO, true)}, nil); err == nil || !strings.Contains(err.Error(), "boom") {
+	if _, _, err := preflight(t.Context(), subEnv(failing, nil), Options{Home: t.TempDir(), Egress: testEgress}, []AddedDir{dir("/data/at", DirRO, true)}, nil); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("failed read: %v", err)
 	}
 	// A host with neither source fails closed with a ro dir.
-	if _, _, err := preflight(t.Context(), subEnv(nil, nil), Options{Home: t.TempDir()}, []AddedDir{dir("/data/at", DirRO, true)}, nil); err == nil || !strings.Contains(err.Error(), ":rw") {
+	if _, _, err := preflight(t.Context(), subEnv(nil, nil), Options{Home: t.TempDir(), Egress: testEgress}, []AddedDir{dir("/data/at", DirRO, true)}, nil); err == nil || !strings.Contains(err.Error(), ":rw") {
 		t.Errorf("no source: %v", err)
 	}
 }
@@ -191,7 +191,7 @@ func TestCheckROSubmountsMachineShares(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			reads = 0
-			_, _, err := preflight(t.Context(), subEnv(nil, shares), Options{Home: t.TempDir()}, tc.added, nil)
+			_, _, err := preflight(t.Context(), subEnv(nil, shares), Options{Home: t.TempDir(), Egress: testEgress}, tc.added, nil)
 			if reads != tc.reads {
 				t.Errorf("reads %d, want %d", reads, tc.reads)
 			}
@@ -214,7 +214,7 @@ func TestCheckROSubmountsMachineShares(t *testing.T) {
 	// A failed read ends the start and names the config file.
 	for _, bad := range []string{`not json`, `{}`, `{"Mounts": [{"Source": "/x"}]}`, `{"Mounts": [{"Source": "/x", "Target": "x"}]}`} {
 		write(bad)
-		_, _, err := preflight(t.Context(), subEnv(nil, shares), Options{Home: t.TempDir()}, []AddedDir{dir("/Users/dev/at", DirRO, true)}, nil)
+		_, _, err := preflight(t.Context(), subEnv(nil, shares), Options{Home: t.TempDir(), Egress: testEgress}, []AddedDir{dir("/Users/dev/at", DirRO, true)}, nil)
 		if err == nil || !strings.Contains(err.Error(), cfg) {
 			t.Errorf("%s: %v", bad, err)
 		}
@@ -251,7 +251,7 @@ func TestRunROSubmountExit1(t *testing.T) {
 		}
 		var stderr strings.Builder
 		code, err := run(t.Context(), t.Context(), st, Options{
-			ConfigDir: t.TempDir(), Home: r.home, ProjectDir: proj, AddDirs: []string{"../../other" + tc.suffix}, Stderr: &stderr,
+			ConfigDir: t.TempDir(), Home: r.home, Egress: testEgress, ProjectDir: proj, AddDirs: []string{"../../other" + tc.suffix}, Stderr: &stderr,
 		})
 		if code != tc.code {
 			t.Fatalf("%q: code=%d err=%v", tc.suffix, code, err)

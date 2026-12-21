@@ -32,6 +32,7 @@ GitLab enforces the scope, like AWS. At start stillsuit mints a fine-grained per
 - The `glab` wrapper reads the token from the file on each call and passes it to `glab` only. It is not in the env of the agent, see [gitlab.md](gitlab.md#glab).
 - A record in the state dir holds the token id, never the token.
 - Without a `gitlab` section, `glab` is not called on the host and nothing is minted.
+- The GitLab host needs an `egress` entry, see [egress.md](egress.md#the-list).
 
 ## AWS
 
@@ -45,6 +46,7 @@ Writer rules:
 - Refuse profile names with `[`, `]`, a line break or another control character, edge spaces or a leading `-`. A duplicate is written once.
 - Refuse an export whose values have a line break, another control character or `[`, or an expiration that is not an RFC 3339 time. No value can add a line or a section to the files.
 - The developer picks a narrow profile. stillsuit does not check how much access it gives.
+- Each AWS endpoint the agent calls needs an `egress` entry, for example `sts.eu-central-1.amazonaws.com:443`, see [egress.md](egress.md#the-list).
 - One stderr line per profile shows the local expiry time.
 - The same rules apply to `stillsuit add aws` in a running session. There the command runs the export in its own terminal and passes the result to the session, see [control.md](control.md#aws).
 
@@ -114,6 +116,8 @@ Expiry:
 
 - With less than 30 days left, or when expired, stillsuit prints a warning with the days left. An expired token is still used.
 - The warning never contains the token.
+
+Claude Code uses the token at `api.anthropic.com`, which needs an `egress` entry, see [egress.md](egress.md#the-list).
 
 Revoke and replace: delete `~/.config/stillsuit/claude-token`, run `stillsuit` again, then revoke the old token in the claude.ai settings.
 

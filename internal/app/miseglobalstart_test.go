@@ -245,7 +245,8 @@ func TestMiseGlobalChangeNoWipe(t *testing.T) {
 }
 
 // Exit 123 from the start install in the session shows the message also
-// with global tools and no project config. Without either it does not.
+// with global tools and no project config, and names the deny log. Without
+// either it does not.
 func TestMiseGlobalSessionExit123(t *testing.T) {
 	for _, global := range []bool{true, false} {
 		r, _ := newMiseRecorder(t)
@@ -256,7 +257,8 @@ func TestMiseGlobalSessionExit123(t *testing.T) {
 			cfg = globalConfig
 		}
 		m, _, _ := globalStart(t, r, project, cfg, globalLock, nil)
-		if global != (m.err != nil && strings.Contains(m.err.Error(), "mise install in the container failed")) {
+		if global != (m.err != nil && strings.Contains(m.err.Error(), "mise install in the container failed") &&
+			strings.Contains(m.err.Error(), "see the blocked targets in "+r.holder.LogDir)) {
 			t.Errorf("global=%v: err %v", global, m.err)
 		}
 		if m.code != container.ExitMise {

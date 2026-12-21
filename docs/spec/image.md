@@ -143,7 +143,7 @@ The release has no signature. The checksum guards against a broken download, not
 
 ## The egress filter image
 
-g0efilter runs in a holder container. stillsuit does not build this image.
+Every session runs g0efilter in a holder container, except with [open egress](egress.md#what-it-does). stillsuit does not build this image.
 
 - It is g0efilter's published image, pinned by digest in `internal/egress`: g0efilter 0.11.5, `docker.io/g0lab/g0efilter@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656`, a multi-arch index.
 - Never a tag. A tag can change its content without a stillsuit change.

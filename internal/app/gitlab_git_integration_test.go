@@ -164,8 +164,9 @@ func runGitLabSession(t *testing.T, h *sessionHarness, tag, network string, g co
 		t.Fatal(err)
 	}
 
-	// No host env, so no upstream proxy reaches the container. Spec.Platform
-	// is zero, so BuildArgs adds no network args and the test sets its own.
+	// No host env, so no upstream proxy reaches the container. The
+	// platform is zero, so BuildArgs adds no network args and the test sets
+	// its own.
 	name := container.NewName()
 	t.Cleanup(func() { exec.Command("podman", "rm", "-f", "--ignore", name).Run() })
 	built, err := container.BuildArgs(container.Spec{
@@ -173,6 +174,7 @@ func runGitLabSession(t *testing.T, h *sessionHarness, tag, network string, g co
 		Workdir:      proj,
 		DirMounts:    []session.Mount{{Host: proj, Container: proj}},
 		HomeDir:      h.home,
+		Network:      container.OpenNetwork(container.Platform{}),
 		Name:         name,
 		UID:          os.Getuid(),
 		GID:          os.Getgid(),

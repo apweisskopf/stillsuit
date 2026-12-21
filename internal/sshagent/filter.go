@@ -50,6 +50,9 @@ type Config struct {
 	// Log gets one line per request. Never the password, sign data,
 	// signatures or session ids.
 	Log io.Writer
+	// Listener is where the filter serves, opened early by the caller. Nil
+	// makes Start listen on 127.0.0.1 on a random port. Close closes it.
+	Listener net.Listener
 
 	// Test hooks.
 	//
@@ -109,9 +112,13 @@ func Start(ctx context.Context, cfg Config) (*Filter, error) {
 	a, hostLines := allowlist(cfg.Hosts, cfg.Revoked)
 	f.allow = rules.NewLive(a)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("sshagent: listen: %w", err)
+	// Without a listener, listen on 127.0.0.1 on a random port.
+	ln := cfg.Listener
+	if ln == nil {
+		var err error
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return nil, fmt.Errorf("sshagent: listen: %w", err)
+		}
 	}
 	f.ln = ln
 	for _, l := range hostLines {

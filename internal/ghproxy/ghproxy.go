@@ -78,6 +78,9 @@ type Config struct {
 	// upstream TLS trusts on top of the system store. Use it if an HTTP
 	// proxy on the way does TLS inspection with its own CA.
 	ExtraCAFile string
+	// Listener is where the proxy serves, opened early by the caller. Nil
+	// makes Start listen on 127.0.0.1 on a random port. Close closes it.
+	Listener net.Listener
 
 	// Test hooks.
 	//
@@ -195,9 +198,13 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	p.nodes = newNodeCache()
 	p.rules = newLiveRules(cfg.Rules)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("ghproxy: listen: %w", err)
+	// Without a listener, listen on 127.0.0.1 on a random port.
+	ln := cfg.Listener
+	if ln == nil {
+		var err error
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return nil, fmt.Errorf("ghproxy: listen: %w", err)
+		}
 	}
 	p.ln = &trackingListener{Listener: ln, p: p}
 	p.srv = &http.Server{

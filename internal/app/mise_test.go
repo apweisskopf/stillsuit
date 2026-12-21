@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -164,13 +165,13 @@ func TestMiseColdStart(t *testing.T) {
 		t.Fatalf("code=%d err=%v", m.code, m.err)
 	}
 	// Step 10 runs after the image check and before the AWS files.
-	img, inst, aws := indexOf(r.events, "image"), indexOf(r.events, "install"), indexOf(r.events, "aws")
-	if !(img >= 0 && inst == img+1 && aws == inst+1) {
+	// The holder is ready before it.
+	if i := indexOf(r.events, "image"); !reflect.DeepEqual(r.events[i:i+5], []string{"image", "egress net", "holder", "install", "aws"}) {
 		t.Errorf("events: %v", r.events)
 	}
 	// The install container is removed in the stop step, after the
-	// session container.
-	if i, j := indexOf(r.events, "rm stillsuit-test-2"), indexOf(r.events, "rm stillsuit-test"); i < 0 || j < i {
+	// session container and before the holder, which it joined.
+	if i, j, k := indexOf(r.events, "rm stillsuit-test-3"), indexOf(r.events, "rm stillsuit-test-2"), indexOf(r.events, "rm holder"); i < 0 || j < i || k < j {
 		t.Errorf("events: %v", r.events)
 	}
 	want := container.InstallSpec{
@@ -178,14 +179,15 @@ func TestMiseColdStart(t *testing.T) {
 		Workdir:   project,
 		HomeDir:   r.home,
 		Volume:    m.volume,
-		Name:      "stillsuit-test",
+		Name:      "stillsuit-test-2",
+		Network:   container.JoinNetwork("stillsuit-test"),
 		SessionID: filepath.Base(r.session.Dir),
 		Output:    r.installSpec.Output,
 	}
-	if r.installSpec != want || r.installSpec.Output == nil {
+	if !reflect.DeepEqual(r.installSpec, want) || r.installSpec.Output == nil {
 		t.Errorf("install spec:\n got %+v\nwant %+v", r.installSpec, want)
 	}
-	if r.spec.MiseVolume != m.volume || r.spec.Image != fakeImageID || r.spec.Name != "stillsuit-test-2" {
+	if r.spec.MiseVolume != m.volume || r.spec.Image != fakeImageID || r.spec.Name != "stillsuit-test-3" {
 		t.Errorf("session spec: volume=%q image=%q name=%q", r.spec.MiseVolume, r.spec.Image, r.spec.Name)
 	}
 	if !strings.HasPrefix(m.volume, "stillsuit-test-mise-") {
@@ -450,7 +452,7 @@ func TestMiseExitCodes(t *testing.T) {
 			if contains(r.events, "run") || contains(r.events, "aws") {
 				t.Errorf("events: %v", r.events)
 			}
-			if !strings.Contains(m.stderr, "log: /fake/log") {
+			if !strings.Contains(m.stderr, "log: "+r.logPath) {
 				t.Errorf("stderr lacks the log path: %q", m.stderr)
 			}
 			if tc.name == "lock" {
@@ -462,7 +464,7 @@ func TestMiseExitCodes(t *testing.T) {
 			if !lockFree(t, r.mise, name) {
 				t.Error("lock held after the run")
 			}
-			if contains(r.events, "install") != contains(r.events, "rm stillsuit-test") {
+			if contains(r.events, "install") != contains(r.events, "rm stillsuit-test-2") {
 				t.Errorf("install container not removed: %v", r.events)
 			}
 		})
@@ -504,7 +506,7 @@ func TestMiseInterruptDuringInstall(t *testing.T) {
 	if m.code != 130 || m.err == nil {
 		t.Fatalf("code=%d err=%v", m.code, m.err)
 	}
-	if !contains(r.events, "rm stillsuit-test") || contains(r.events, "run") {
+	if !contains(r.events, "rm stillsuit-test-2") || contains(r.events, "run") {
 		t.Errorf("events: %v", r.events)
 	}
 	if m.stamp(t) != "" || !lockFree(t, r.mise, m.volume) {
@@ -538,33 +540,29 @@ func TestMiseInterruptWhileWaitingForLock(t *testing.T) {
 // The lock is held until the container runs and released then, before
 // podman run returns. The dir record plays no part.
 func TestMiseLockReleasedWhenContainerRuns(t *testing.T) {
-	for _, rootful := range []bool{false, true} {
-		t.Run(fmt.Sprint("rootful=", rootful), func(t *testing.T) {
-			r, project := newMiseRecorder(t)
-			r.runningAfterStart = true
-			r.rootful = rootful
-			name := r.mise.VolumeName(project)
-			heldOnEnter := false
-			r.onRunEnter = func() {
-				time.Sleep(3 * lockPoll)
-				heldOnEnter = !lockFree(t, r.mise, name)
+	r, project := newMiseRecorder(t)
+	r.runningAfterStart = true
+	r.failAt = "dir record"
+	name := r.mise.VolumeName(project)
+	heldOnEnter := false
+	r.onRunEnter = func() {
+		time.Sleep(3 * lockPoll)
+		heldOnEnter = !lockFree(t, r.mise, name)
+	}
+	freed := false
+	r.onRun = func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if lockFree(t, r.mise, name) {
+				freed = true
+				return
 			}
-			freed := false
-			r.onRun = func() {
-				deadline := time.Now().Add(5 * time.Second)
-				for time.Now().Before(deadline) {
-					if lockFree(t, r.mise, name) {
-						freed = true
-						return
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-			}
-			m := doMiseStart(t, r, project, t.Context(), nil)
-			if m.err != nil || !heldOnEnter || !freed {
-				t.Fatalf("err=%v, lock held before the container runs: %v, freed while it runs: %v", m.err, heldOnEnter, freed)
-			}
-		})
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	m := doMiseStart(t, r, project, t.Context(), nil)
+	if m.err != nil || !heldOnEnter || !freed {
+		t.Fatalf("err=%v, lock held before the container runs: %v, freed while it runs: %v", m.err, heldOnEnter, freed)
 	}
 }
 
@@ -573,7 +571,6 @@ func TestMiseLockReleasedWhenContainerRuns(t *testing.T) {
 func TestMiseLockReleasedWhenRunReturns(t *testing.T) {
 	r, project := newMiseRecorder(t)
 	r.containerStopped = true
-	r.rootful = true
 	name := r.mise.VolumeName(project)
 	heldInRun := false
 	r.onRun = func() {
@@ -602,7 +599,7 @@ func TestMiseFailedStartAfterInstall(t *testing.T) {
 	if m.err == nil || m.code != 1 {
 		t.Fatalf("code=%d err=%v", m.code, m.err)
 	}
-	if !contains(r.events, "rm stillsuit-test") || !lockFree(t, r.mise, m.volume) {
+	if !contains(r.events, "rm stillsuit-test-2") || !lockFree(t, r.mise, m.volume) {
 		t.Errorf("events: %v", r.events)
 	}
 	// The stamp of the successful install stays.
@@ -648,7 +645,7 @@ func TestMisePruneAfterBuild(t *testing.T) {
 	if len(r.prunes) != 1 || r.prunes[0].Command || r.prunes[0].Stderr == nil || r.prunes[0].Logf == nil {
 		t.Fatalf("prunes: %+v", r.prunes)
 	}
-	if i, j := indexOf(r.events, "prunemise"), indexOf(r.events, "install"); i < 0 || j != i+1 {
+	if i, j := indexOf(r.events, "prunemise"), indexOf(r.events, "install"); i < 0 || j < i {
 		t.Errorf("events: %v", r.events)
 	}
 	if !strings.Contains(m.stderr, "stillsuit: warning: prune mise volumes: list mise volumes: boom\n") {

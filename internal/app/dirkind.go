@@ -158,8 +158,6 @@ const (
 	recordDone
 	// recordFailed: the record failed. The session cannot change dirs.
 	recordFailed
-	// recordRootful: podman runs rootful, the record did not run.
-	recordRootful
 )
 
 // dirKindConfig is the input of newDirKind.
@@ -247,13 +245,12 @@ func logPaths(ps []string) string {
 	return strings.Join(out, " ")
 }
 
-// record is start step 18. It waits until the container runs, then asks
-// podman for the rootless mode and runs the helper once. It records the
-// mount namespace of the container and the mount id of each start dir
-// with a mount of its own. On macOS it first reads the machine and its
-// shares, once for the session, and makes the runner for that machine. A
-// change of the shares needs a restart of the machine,
-// which ends the container too. A failure goes to the session log only.
+// record is start step 18. It waits until the container runs, then runs
+// the helper once. It records the mount namespace of the container and the
+// mount id of each start dir with a mount of its own. On macOS it first
+// reads the machine and its shares, once for the session, and makes the
+// runner for that machine. A change of the shares needs a restart of the
+// machine, which ends the container too. A failure goes to the session log only.
 // ctx ends when the container ends.
 func (k *dirKind) record(ctx context.Context, name string) {
 	defer close(k.recordDone)
@@ -269,22 +266,6 @@ func (k *dirKind) record(ctx context.Context, name string) {
 	}
 	if err != nil {
 		k.recordFail(err, "")
-		return
-	}
-	rootless, err := p.rootless(ctx)
-	if ctx.Err() != nil {
-		k.recordCancelled()
-		return
-	}
-	if err != nil {
-		k.recordFail(err, "")
-		return
-	}
-	if !rootless {
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		k.state = recordRootful
-		fmt.Fprintf(k.cfg.Log, "dir record: skipped, podman runs rootful\n")
 		return
 	}
 	// Without the shares the helper cannot check its copy in the machine,
@@ -469,8 +450,6 @@ func (k *dirKind) ready(ctx context.Context) (string, error) {
 	switch k.state {
 	case recordPending:
 		return "starting", control.FailedError("the session is starting, try again in a moment")
-	case recordRootful:
-		return "rootful", control.FailedError("a running session can change dirs only with rootless podman. Start a new session with --add-dir")
 	case recordFailed:
 		if k.missingCall != "" {
 			return "missing-call", missingCallError(k.missingCall)

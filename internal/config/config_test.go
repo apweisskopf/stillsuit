@@ -45,8 +45,9 @@ func TestLoadExpandsHome(t *testing.T) {
 }
 
 func TestLoadMissing(t *testing.T) {
-	c, err := Load(filepath.Join(t.TempDir(), "nope.json"), false)
-	if err != nil || len(c.AWSProfiles) != 0 {
+	p := filepath.Join(t.TempDir(), "nope.json")
+	c, err := Load(p, false)
+	if err != nil || len(c.AWSProfiles) != 0 || c.Path != p {
 		t.Fatalf("got %+v, %v", c, err)
 	}
 }
@@ -55,7 +56,7 @@ func TestLoad(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(p, []byte(`{"aws_profiles":["a","b"]}`), 0o600)
 	c, err := Load(p, false)
-	if err != nil || !reflect.DeepEqual(c.AWSProfiles, []string{"a", "b"}) {
+	if err != nil || !reflect.DeepEqual(c.AWSProfiles, []string{"a", "b"}) || c.Path != p {
 		t.Fatalf("got %+v, %v", c, err)
 	}
 }

@@ -3,7 +3,8 @@
 # example from a shell in the container, or ask the agent to run it.
 #
 # Inputs, all optional. A check whose input is missing is skipped.
-#   E2E_AWS_PROFILES  space separated AWS profiles chosen for the session
+#   E2E_AWS_PROFILES  space separated AWS profiles chosen for the session.
+#                     The STS endpoints must be on the egress list
 #
 # The script does not talk to GitHub. Checks against real GitHub are a
 # follow-up, see docs/testing.md.

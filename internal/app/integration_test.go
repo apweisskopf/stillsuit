@@ -26,6 +26,7 @@ import (
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
 	"stillsuit/internal/control"
+	"stillsuit/internal/egress"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/fakegithub"
 	"stillsuit/internal/ghproxy/rules"
@@ -44,6 +45,7 @@ import (
 // It runs one session per GitHub config: a read rule, a write rule and no
 // github section. The image is built once and reused.
 func TestSessionIntegration(t *testing.T) {
+	requireRootless(t)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +252,10 @@ exit 0
 		}
 	})
 
+	// The one session with open egress.
 	t.Run("write", func(t *testing.T) {
+		h.open = true
+		defer func() { h.open = false }()
 		fake := fakegithub.NewWrite(t)
 		rc := rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "fake-owner/*", Permission: rules.PermWrite}}}
 		script := `
@@ -278,6 +283,9 @@ echo "push_exit=$?"
 		}
 		if !strings.Contains(logData, "allow POST github.com /"+fakegithub.Repo+".git/git-receive-pack") {
 			t.Error("the push did not go through the proxy")
+		}
+		if strings.Contains(logData, "egress: filter") {
+			t.Error("a filter runs with open egress")
 		}
 	})
 
@@ -405,11 +413,14 @@ true
 	t.Run("mise", func(t *testing.T) { testMiseSession(t, h) })
 
 	t.Run("mcp", func(t *testing.T) { testMCPSession(t, h) })
+
+	t.Run("egress", func(t *testing.T) { testEgressSession(t, h) })
 }
 
 // testMiseSession runs a cold and a warm start in one project dir with a
 // mise config, on a test volume. The config has no tools, so nothing is
-// downloaded. The volume, the install step and the stamp still run.
+// downloaded. The volume, the install step and the stamp still run. The
+// install step joins the egress filter.
 func testMiseSession(t *testing.T, h *sessionHarness) {
 	// Not under ~/.cache: podman creates the parent dirs of a mount in HOME
 	// root-owned, and mise writes to ~/.cache, ~/.config and ~/.local.
@@ -548,10 +559,6 @@ func skipNoDirChange(t *testing.T) {
 	}
 	if !kernelAtLeast(t, 6, 8) {
 		t.Skip("changing dirs in a running session needs Linux 6.8")
-	}
-	info, err := exec.Command("podman", "info", "--format", "{{.Host.Security.Rootless}}").Output()
-	if err != nil || strings.TrimSpace(string(info)) != "true" {
-		t.Skip("changing dirs in a running session needs rootless podman")
 	}
 }
 
@@ -823,6 +830,10 @@ type sessionHarness struct {
 	projRemotes map[string]string
 	// mcpServers go to the next run as the configured MCP servers.
 	mcpServers []config.MCPServer
+	// egress is the egress list of the next run. open runs it without the
+	// filter.
+	egress []config.EgressEntry
+	open   bool
 	// editSteps, if set, changes the steps of the next run.
 	editSteps func(*steps)
 	// editSpec, if set, changes the container spec of the next run.
@@ -987,6 +998,14 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		}
 	})
 
+	startHolderReal := st.startHolder
+	st.startHolder = func(ctx context.Context, hd egress.Holder, e []egress.Entry) error {
+		t.Cleanup(func() {
+			exec.Command("podman", "rm", "-f", "--ignore", "--depend", hd.Name).Run()
+			os.RemoveAll(hd.LogDir)
+		})
+		return startHolderReal(ctx, hd, e)
+	}
 	if h.editSteps != nil {
 		h.editSteps(&st)
 	}
@@ -1000,6 +1019,8 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		ProxyCAFile: h.proxyCAFile,
 		GitHubRules: rc,
 		MCPServers:  h.mcpServers,
+		Egress:      h.egress,
+		EgressOpen:  h.open,
 		ClaudeArgs:  []string{script},
 		Stdin:       strings.NewReader(""),
 		Stdout:      &stdout,

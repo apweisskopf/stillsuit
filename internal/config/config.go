@@ -17,6 +17,8 @@ import (
 
 // Config holds user defaults. The file is JSON.
 type Config struct {
+	// Path is the path that Load read, also when the file is missing.
+	Path string `json:"-"`
 	// AWSProfiles are used when no --aws-profile flag is given.
 	AWSProfiles []string `json:"aws_profiles"`
 	// SSHHosts are used when no --ssh-host flag is given. They are
@@ -41,7 +43,8 @@ type Config struct {
 	// MCPServers is the mcp_servers list. It is checked and has no two
 	// entries with the same name. Empty means no MCP server.
 	MCPServers []MCPServer `json:"-"`
-	// Egress is the egress list. It is checked and has no duplicates.
+	// Egress is the egress list. It is checked and has no duplicates. The
+	// start refuses an empty list, unless EgressOpen is true.
 	Egress []EgressEntry `json:"-"`
 	// EgressOpen is true for the list ["*"], which turns the filter off.
 	EgressOpen bool `json:"-"`
@@ -102,7 +105,7 @@ func Path(dir string) string {
 // or duplicate egress entry are errors. Errors name the file. A
 // leading ~ in proxy_ca_file is expanded.
 func Load(path string, required bool) (Config, error) {
-	var c Config
+	c := Config{Path: path}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) && !required {
 		return c, nil

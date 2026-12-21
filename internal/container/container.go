@@ -37,9 +37,8 @@ type Spec struct {
 	// user if both are 0. Without them the image default user (root) wins
 	// over --userns=keep-id.
 	UID, GID int
-	// Platform sets the Linux specific args. Run fills it from the host if
-	// it is the zero value.
-	Platform Platform
+	// Network is OpenNetwork or JoinNetwork. The zero value is an error.
+	Network Network
 	// Name is the container name. If empty, Run picks one with NewName.
 	// internal/app sets it to make sure the container is gone after the session.
 	Name string
@@ -98,9 +97,6 @@ func Run(ctx context.Context, spec Spec) (int, error) {
 	}
 	if spec.UID == 0 && spec.GID == 0 {
 		spec.UID, spec.GID = os.Getuid(), os.Getgid()
-	}
-	if spec.Platform == (Platform{}) {
-		spec.Platform = HostPlatform(ctx)
 	}
 	if spec.GitName == "" && spec.GitEmail == "" {
 		spec.GitName, spec.GitEmail = hostGitIdentity(spec.Workdir)

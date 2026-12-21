@@ -89,6 +89,9 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 	if spec.Name == "" {
 		return Built{}, errors.New("container: name is empty")
 	}
+	if !spec.Network.set {
+		return Built{}, errNoNetwork
+	}
 
 	env, err := buildEnv(spec, hostEnv)
 	if err != nil {
@@ -111,7 +114,7 @@ func BuildArgs(spec Spec, hostEnv []string, tty bool) (Built, error) {
 		// Without --user the image default (root) wins over keep-id.
 		args = append(args, "--user", fmt.Sprintf("%d:%d", spec.UID, spec.GID))
 	}
-	args = append(args, NetworkArgs(spec.Platform)...)
+	args = append(args, spec.Network.args...)
 	args = append(args, "--workdir", spec.Workdir)
 
 	// HOME is the host path, which does not exist in the image. An

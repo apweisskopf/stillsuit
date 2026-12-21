@@ -5,15 +5,16 @@
 // repo, preflight with the GitLab host token, pin write and start lines
 // with the placeholder sets, container sweep, dir sweep, session and
 // session record, GitHub token, GitLab setup, cleanup, mint and token
-// file, TFC mint, Claude token, CA, image, mise volume and install
-// step, AWS credentials, Claude dir, GitHub proxy, SSH dir and SSH
-// agent filter, control channel, NFS check, container, dir record and
-// mise volume lock release. The cheap checks come first, so a missing
-// login fails before the slow image build. Stop, also after a failed
-// start: first mark the session as ending and close the control
-// channel, then in reverse: container, SSH agent filter, proxy, GitLab
-// revoke, TFC delete, session dir, log file. The mise install container
-// and the mise volume lock go with the container step.
+// file, TFC mint, Claude token, CA, image, service listeners and egress
+// filter, mise volume and install step, AWS credentials, Claude dir,
+// GitHub proxy, SSH dir and SSH agent filter, control channel, NFS
+// check, container, dir record and mise volume lock release. The cheap
+// checks come first, so a missing login fails before the slow image
+// build. Stop, also after a failed start: first mark the session as
+// ending and close the control channel, then in reverse: container, SSH
+// agent filter, proxy, then the mise install container, the mise volume
+// lock and the egress filter, then GitLab revoke, TFC delete, session
+// dir, log file.
 package app
 
 import (
@@ -45,6 +46,7 @@ import (
 	"stillsuit/internal/container"
 	"stillsuit/internal/control"
 	"stillsuit/internal/currentrepo"
+	"stillsuit/internal/egress"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/gitlab"
@@ -92,6 +94,13 @@ type Options struct {
 	// MCPServers are the remote MCP servers of the config. Each one with a
 	// valid login is offered to the session.
 	MCPServers []config.MCPServer
+	// Egress is the egress list of the config. The preflight refuses an
+	// empty list, unless EgressOpen is true.
+	Egress []config.EgressEntry
+	// EgressOpen runs no egress filter, so all network access is open.
+	EgressOpen bool
+	// ConfigFile is the path of the config file, for messages.
+	ConfigFile string
 	// RebuildImage forces an image rebuild that keeps the layer cache.
 	RebuildImage bool
 	// RebuildAll forces an image rebuild of every layer.
@@ -218,6 +227,11 @@ type steps struct {
 	containerRunning func(ctx context.Context, name string) (bool, error)
 	// dirs is the platform side of the dir kind.
 	dirs dirPlatform
+	// egressNet returns the host address, the resolver and the network
+	// args of the holder. startHolder starts it and waits until it is
+	// ready. Both run unless egress is open.
+	egressNet   func(ctx context.Context, imageID string) (egressNet, error)
+	startHolder func(ctx context.Context, h egress.Holder, entries []egress.Entry) error
 }
 
 func realSteps() steps {
@@ -292,6 +306,8 @@ func realSteps() steps {
 		removeContainer:  removeContainer,
 		containerRunning: containerRunning,
 		dirs:             realDirPlatform(),
+		egressNet:        realEgressNet,
+		startHolder:      startHolder,
 	}
 }
 
@@ -724,10 +740,36 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		pruneAfterBuild(startCtx, st, o, s, miseStore)
 	}
 
-	mise, code, err := prepareMise(startCtx, st, o, s, miseStore, built.ID, miseFiles, &cl)
+	// The end of step 9. The listeners open in every session, so the
+	// policy holds their ports. The services serve on them from steps 12
+	// to 14.
+	n := 2
+	if len(mcpServers) > 0 {
+		n = 3
+	}
+	lns, err := listen(n, &cl)
+	if err != nil {
+		return fail(err)
+	}
+	var network container.Network
+	miseHint := ""
+	if o.EgressOpen {
+		network = container.OpenNetwork(container.HostPlatform(startCtx))
+	} else {
+		var denyLog string
+		if network, denyLog, err = startEgress(startCtx, st, o, s, logPath, built.ID, lns, &cl); err != nil {
+			return fail(err)
+		}
+		miseHint = ". The egress filter can be the cause, see the blocked targets in " + denyLog
+	}
+
+	mise, code, err := prepareMise(startCtx, st, o, s, miseStore, built.ID, miseFiles, network, &cl)
 	if err != nil {
 		if startCtx.Err() != nil {
 			return interrupted(startCtx)
+		}
+		if code == container.ExitMise {
+			err = fmt.Errorf("%w%s", err, miseHint)
 		}
 		return code, err
 	}
@@ -745,6 +787,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			HTTP:     mcptoken.HTTPConfig{ProxyCAFile: o.ProxyCAFile},
 			Log:      s.Log,
 			OnSecret: log.Add,
+			Listener: lns[2],
 		})
 		if err != nil {
 			return fail(fmt.Errorf("mcp proxy: %w", err))
@@ -770,6 +813,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		Log:         s.Log,
 		Rules:       proxyRules,
 		ExtraCAFile: o.ProxyCAFile,
+		Listener:    lns[0],
 	})
 	if err != nil {
 		return fail(fmt.Errorf("github proxy: %w", err))
@@ -794,6 +838,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		Revoked:     ssh.revoked,
 		AgentSocket: ssh.agentSocket,
 		Log:         s.Log,
+		Listener:    lns[1],
 	})
 	if err != nil {
 		return fail(fmt.Errorf("ssh agent filter: %w", err))
@@ -945,6 +990,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		SSH:           sshMode,
 		MiseVolume:    mise.name,
 		MiseGlobalDir: mise.globalDir,
+		Network:       network,
 		Contribution:  merged,
 		Stdin:         o.Stdin,
 		Stdout:        o.Stdout,
@@ -970,7 +1016,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	// The same holds for a claude exit with 123. Without a mise config
 	// and without global tools the start script never exits with it.
 	if err == nil && miseConfig && code == container.ExitMise {
-		err = fmt.Errorf("mise install in the container failed (exit %d), see its output above", code)
+		err = fmt.Errorf("mise install in the container failed (exit %d), see its output above%s", code, miseHint)
 	}
 	// A signal that ended the run gives its code, not what podman returned.
 	var se *SignalError

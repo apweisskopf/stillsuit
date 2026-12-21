@@ -23,7 +23,7 @@ func installSpec() InstallSpec {
 		Volume:    "stillsuit-mise-0123456789ab",
 		UID:       501,
 		GID:       20,
-		Platform:  Platform{PastaLoopback: true},
+		Network:   OpenNetwork(Platform{PastaLoopback: true}),
 		Name:      "stillsuit-inst",
 		SessionID: "sess1",
 	}
@@ -83,7 +83,7 @@ func TestBuildInstallArgs(t *testing.T) {
 // No session file, added dir or Claude dir is mounted.
 func TestBuildInstallArgsNoSessionParts(t *testing.T) {
 	s := installSpec()
-	s.Platform = Platform{}
+	s.Network = OpenNetwork(Platform{})
 	s.SessionID = ""
 	b, err := BuildInstallArgs(s, nil)
 	if err != nil {
@@ -120,6 +120,7 @@ func TestBuildInstallArgsErrors(t *testing.T) {
 	for name, mod := range map[string]func(*InstallSpec){
 		"no image":        func(s *InstallSpec) { s.Image = "" },
 		"no name":         func(s *InstallSpec) { s.Name = "" },
+		"no network":      func(s *InstallSpec) { s.Network = Network{} },
 		"rel workdir":     func(s *InstallSpec) { s.Workdir = "proj" },
 		"colon workdir":   func(s *InstallSpec) { s.Workdir = "/a:b" },
 		"rel home":        func(s *InstallSpec) { s.HomeDir = "u" },

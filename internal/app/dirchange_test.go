@@ -89,9 +89,8 @@ func newDirEnv(t *testing.T) *dirEnv {
 	e.cfg = filepath.Join(e.home, ".config", "stillsuit")
 	e.proj = e.dir(t, "src/app")
 	e.plat = dirPlatform{
-		rootless: func(context.Context) (bool, error) { return true, nil },
-		pid:      func(context.Context, string) (int, error) { return 42, nil },
-		runner:   e.m,
+		pid:    func(context.Context, string) (int, error) { return 42, nil },
+		runner: e.m,
 	}
 	return e
 }
@@ -326,10 +325,6 @@ func TestDirRecordNoHelper(t *testing.T) {
 		t.Error("pid asked")
 		return 42, nil
 	}
-	e.plat.rootless = func(context.Context) (bool, error) {
-		t.Error("rootless asked")
-		return true, nil
-	}
 	k := e.kind()
 	k.record(t.Context(), "c")
 	if got := logLines(e); !reflect.DeepEqual(got, []string{"dir record: skipped, the dir mount helper is not built in"}) {
@@ -343,56 +338,49 @@ func TestDirRecordFailures(t *testing.T) {
 	tests := []struct {
 		name   string
 		setup  func(e *dirEnv)
-		state  recordState
 		log    string
 		change string
 	}{
-		{"rootful", func(e *dirEnv) {
-			e.plat.rootless = func(context.Context) (bool, error) { return false, nil }
-		}, recordRootful, "dir record: skipped, podman runs rootful", "only with rootless podman. Start a new session with --add-dir"},
-		{"podman info fails", func(e *dirEnv) {
-			e.plat.rootless = func(context.Context) (bool, error) { return false, errors.New("podman info: boom") }
-		}, recordFailed, "dir record: failed: podman info: boom", "Start a new session to change dirs"},
 		{"pid fails", func(e *dirEnv) {
 			e.plat.pid = func(context.Context, string) (int, error) { return 0, errors.New("inspect: boom") }
 			e.plat.poll = 1
-		}, recordFailed, "dir record: failed: inspect: boom", "Start a new session to change dirs"},
+		}, "dir record: failed: inspect: boom", "Start a new session to change dirs"},
 		{"helper error", func(e *dirEnv) {
 			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
 				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) { return dirmount.Result{}, dirmount.ErrTimeout },
 			}
-		}, recordFailed, "dir record: failed: " + dirmount.ErrTimeout.Error(), "Start a new session to change dirs"},
+		}, "dir record: failed: " + dirmount.ErrTimeout.Error(), "Start a new session to change dirs"},
 		{"helper fails", func(e *dirEnv) {
 			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
 				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) {
 					return dirmount.Result{Err: "setns: operation not permitted"}, nil
 				},
 			}
-		}, recordFailed, "dir record: failed: setns: operation not permitted", "Start a new session to change dirs"},
+		}, "dir record: failed: setns: operation not permitted", "Start a new session to change dirs"},
 		{"missing call", func(e *dirEnv) {
 			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
 				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) {
 					return dirmount.Result{Err: "statmount: not implemented", MissingCall: "statmount"}, nil
 				},
 			}
-		}, recordFailed, "dir record: failed: statmount: not implemented", "the kernel lacks the call statmount. Changing dirs in a running session needs Linux 6.8"},
+		}, "dir record: failed: statmount: not implemented", "the kernel lacks the call statmount. Changing dirs in a running session needs Linux 6.8"},
 		{"not built in", func(e *dirEnv) {
 			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
 				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) { return dirmount.Result{}, dirmount.ErrNotBuiltIn },
 			}
-		}, recordFailed, "dir record: failed: " + dirmount.ErrNotBuiltIn.Error(), "the dir mount helper is not built in, so this session cannot change dirs"},
+		}, "dir record: failed: " + dirmount.ErrNotBuiltIn.Error(), "the dir mount helper is not built in, so this session cannot change dirs"},
 		{"share covers the copy", func(e *dirEnv) {
 			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
 				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) {
 					return dirmount.Result{}, fmt.Errorf("%w: share / covers /home/core", dirmount.ErrShared)
 				},
 			}
-		}, recordFailed, "dir record: failed: " + dirmount.ErrShared.Error() + ": share / covers /home/core", dirmount.ErrShared.Error()},
+		}, "dir record: failed: " + dirmount.ErrShared.Error() + ": share / covers /home/core", dirmount.ErrShared.Error()},
 		{"copy fails its check", func(e *dirEnv) {
 			e.m.answer = map[dirmount.Op]func(dirmount.Request) (dirmount.Result, error){
 				dirmount.OpRecord: func(dirmount.Request) (dirmount.Result, error) { return dirmount.Result{}, dirmount.ErrCopy },
 			}
-		}, recordFailed, "dir record: failed: " + dirmount.ErrCopy.Error(), "Start a new session to change dirs"},
+		}, "dir record: failed: " + dirmount.ErrCopy.Error(), "Start a new session to change dirs"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -401,8 +389,8 @@ func TestDirRecordFailures(t *testing.T) {
 			tc.setup(e)
 			k := e.kind(added)
 			k.record(t.Context(), "c")
-			if k.state != tc.state {
-				t.Errorf("state %d, want %d", k.state, tc.state)
+			if k.state != recordFailed {
+				t.Errorf("state %d, want %d", k.state, recordFailed)
 			}
 			if got := logLines(e); len(got) != 1 || got[0] != tc.log {
 				t.Errorf("log %q, want %q", got, tc.log)
@@ -419,7 +407,7 @@ func TestDirRecordFailures(t *testing.T) {
 			if len(e.m.reqs) != 0 {
 				t.Errorf("helper ran: %+v", e.m.reqs)
 			}
-			reason := map[recordState]string{recordRootful: "rootful", recordFailed: "no-record"}[tc.state]
+			reason := "no-record"
 			switch tc.name {
 			case "missing call":
 				reason = "missing-call"
@@ -1263,8 +1251,7 @@ func TestDirEscapedPath(t *testing.T) {
 }
 
 // Start step 18 runs after the container starts. A failure goes to the
-// session log and does not end the start. With rootful podman the helper
-// does not run.
+// session log and does not end the start.
 func TestRunDirRecordStep(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -1272,9 +1259,8 @@ func TestRunDirRecordStep(t *testing.T) {
 		events []string
 		log    string
 	}{
-		{"recorded", &recorder{code: 7}, []string{"run", "dir rootless", "dir record", "stopping"}, "dir record: pid=4242 mnt_ns=4026531840\n"},
-		{"failed", &recorder{code: 7, failAt: "dir record"}, []string{"run", "dir rootless", "dir record", "stopping"}, "dir record: failed: dir record failed\n"},
-		{"rootful", &recorder{code: 7, rootful: true}, []string{"run", "dir rootless", "stopping"}, "dir record: skipped, podman runs rootful\n"},
+		{"recorded", &recorder{code: 7}, []string{"run", "dir record", "stopping"}, "dir record: pid=4242 mnt_ns=4026531840\n"},
+		{"failed", &recorder{code: 7, failAt: "dir record"}, []string{"run", "dir record", "stopping"}, "dir record: failed: dir record failed\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1300,7 +1286,7 @@ func TestRunDirRecordStep(t *testing.T) {
 	if code, err, _ := doRun(t, r, t.Context()); err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
-	if slices.Contains(r.events, "dir rootless") || strings.Count(r.log.String(), "dir record") != 1 || !strings.Contains(r.log.String(), "dir record: cancelled, the container ended\n") {
+	if slices.Contains(r.events, "dir record") || strings.Count(r.log.String(), "dir record") != 1 || !strings.Contains(r.log.String(), "dir record: cancelled, the container ended\n") {
 		t.Errorf("events %v log %q", r.events, r.log.String())
 	}
 }
@@ -1338,21 +1324,10 @@ func stubPodmanScript(t *testing.T, body string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-func TestPodmanRootless(t *testing.T) {
-	for _, tc := range []struct {
-		out  string
-		want bool
-		err  bool
-	}{{"true", true, false}, {"false", false, false}, {"maybe", false, true}} {
-		stubPodmanScript(t, `[ "$*" = "info --format {{.Host.Security.Rootless}}" ] || exit 9
-echo `+tc.out+"\n")
-		got, err := podmanRootless(t.Context())
-		if got != tc.want || (err != nil) != tc.err {
-			t.Errorf("%s: got %v err %v", tc.out, got, err)
-		}
-	}
-	stubPodmanScript(t, "echo boom >&2; exit 125\n")
-	if _, err := podmanRootless(t.Context()); err == nil || !strings.Contains(err.Error(), "boom") {
+// A warning on stderr of a podman that succeeds is not part of the result.
+func TestCheckPodmanIgnoresStderrWarning(t *testing.T) {
+	stubPodmanScript(t, "echo 'WARN: a harmless warning' >&2\necho 'true 5.7.0'\n")
+	if err := checkPodman(t.Context(), hostEnv()); err != nil {
 		t.Errorf("err %v", err)
 	}
 }

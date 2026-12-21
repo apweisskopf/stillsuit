@@ -20,6 +20,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. See [credentials.md](spec/credentials.md). | host |
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the ordered mount list of the project dir and the added dirs (planned by `internal/app`, `ro` dirs as plain `ro` binds) and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
+| Egress filter | In every session, except with the `egress` list `["*"]`: runs g0efilter in a holder container per session, writes its policy and waits for its health check. The session container and the install step join its network namespace. g0efilter owns the kernel rules, DNS, the matching and the decision log. See [egress.md](spec/egress.md). | host starts it, g0efilter runs in the holder |
 | Control channel | Serves `control.sock` in the session dir. The stillsuit commands on the host use it to change a running session. Checks the uid of each peer and answers one request at a time. Writes the session record `session.json`. See [control.md](spec/control.md). | host |
 | Dir mount helper | Attaches and detaches added dirs in the running container, for `stillsuit add dir` and `remove dir`. Runs under `podman unshare`, clones the host dir there and attaches it in the mount namespace of the container. Pure Go. On Linux it is the stillsuit binary itself. On macOS it is a Linux build embedded in the binary and copied into the podman machine. Rootless podman only. See [container.md](spec/container.md#dirs-in-a-running-session). | host on Linux, the podman machine on macOS |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
@@ -105,10 +106,12 @@ start                                       stop (also after a failed start)
 2. open the log                                change, close the control channel
 3. read the remotes and check the pins,    2. remove the container
    preflight (GitLab host token from glab,
-   podman storage dirs, ro dir mounts),
+   podman storage dirs, ro dir mounts,
+   rootless podman 4.9, egress list),
    write the pin,
    print the start lines,
-   sweep dead sessions                      3. stop the GitHub proxy, the MCP proxy and the SSH agent filter
+   sweep dead sessions                      3. stop the GitHub proxy, the MCP proxy and the SSH agent filter, then the
+                                               egress filter holder
 4. create the session dir,                  4. revoke the GitLab session tokens
    write `session.json`                     5. delete the session dir, `stopping` last
 5. GitHub token, GitLab cleanup and mint,      before the lock is released
@@ -116,12 +119,17 @@ start                                       stop (also after a failed start)
    without a valid login)
 6. load CA, ensure image, note its ID,
    after a build remove old images and
-   stale mise volumes
+   stale mise volumes, open the listeners
+   of the GitHub proxy, the SSH agent
+   filter and the MCP proxy, start the
+   egress filter holder and wait until it
+   is ready
 7. read the host global mise tools, write
    their files, with a mise config or
    global tools: lock the mise
    volume, check use and stamp, wipe if
-   needed, run the install step
+   needed, run the install step (joins
+   the holder)
 8. AWS files, empty with no profile
 9. start the MCP proxy if a server is offered,
    Claude dir (needs the proxy port and key)
@@ -129,11 +137,12 @@ start                                       stop (also after a failed start)
 11. SSH dir, start the SSH agent filter, also with no SSH host
 12. start the control channel
 13. merge the contributions, check nested mounts on NFS
-14. run the container by image ID, release
-    the mise lock once it runs, and wait
+14. run the container by image ID (joins
+    the holder), release the mise lock
+    once it runs, and wait
 ```
 
-Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists. Stop step 2 also removes a leftover install step container. The mise volume stays.
+Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists. Stop step 3 also removes the install step container, releases the mise volume lock and removes the egress filter holder, in this order. The mise volume stays.
 
 ### A command on a running session
 
@@ -299,13 +308,14 @@ container
    |                                   v
    |                               upstream proxy ----> GitHub
    |
-   '-- all other traffic ---------> upstream proxy ----> internet
-       HTTP_PROXY / HTTPS_PROXY      (container env, from the host)
+   '-- all other traffic ---------> egress filter ---> upstream proxy ----> internet
+       HTTP_PROXY / HTTPS_PROXY      (listed targets)     (container env, from the host)
 ```
 
 - GitHub entries are removed from `NO_PROXY` in the container, so git always uses the GitHub proxy.
 - Tunnels from the GitHub proxy go through the upstream proxy with their own `CONNECT`.
 - Without an upstream proxy, other traffic keeps its normal path.
+- The egress filter passes only the listed targets. The upstream proxy needs an `egress` entry, see [egress.md](spec/egress.md#the-list).
 
 ## Logging
 
@@ -352,14 +362,14 @@ MCP proxy and the access tokens
 
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
 - Writes: the project dir, the transcripts of this project and its own `HOME` volume. Shared Claude config and the AWS dir are read-only. Writes to `/opt/mise` go to an overlay layer and end with the container.
-- Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
+- Reaches: the GitHub proxy, the SSH agent filter and the MCP proxy. Also the targets on the `egress` list, see [egress.md](spec/egress.md). With the list `["*"]` egress is open, the host loopback included. Without the proxy, GitHub requests carry no token.
 - Read by the host: host git reads the remotes from the `.git/config` of the current dir, which the agent can write. git runs no hook or filter there. The pins file on the host catches a changed remote. Remote names and URLs are escaped before they are printed. For the SSH remote check, host git runs the two `get-url` calls a second time, like git in the container, with `safe.directory=*`. This is safe: it runs only after the calls with the full host config accepted the repo, `get-url` starts no hook, filter or `core.fsmonitor`, and its output is escaped before it is printed. Its failure only skips the check. See [current-repo.md](spec/current-repo.md).
 - Stays on the host: the GitHub token, the GitLab host token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login, the MCP tokens and client secrets and the session log.
 
 The control channel has its own boundary, the file system:
 
 - The container runs under the developer's uid on the host. A uid check cannot tell it from the host.
-- The socket and `session.json` are in the session dir, which is never mounted. A unix socket can only be reached through a path, so the container cannot reach it. Never a TCP port, the container reaches the host loopback.
+- The socket and `session.json` are in the session dir, which is never mounted. A unix socket can only be reached through a path, so the container cannot reach it. Never a TCP port, the container reaches the host loopback on listed ports, or with `["*"]`.
 - The state dir and the session dir are 0700, the socket is 0600. The command checks the owner and the mode before it connects.
 - The session checks the uid of each peer with the kernel, a second layer against other users.
 - Accepted risk: every process of the developer's user on the host can use the channel, also code the agent planted in the project dir. Such code can do more harm directly.
@@ -392,10 +402,17 @@ The MCP proxy has its own boundary, the session key:
 - The key is written to the generated `~/.claude.json` in the session dir, which only the container mounts, and to no env var. It goes to the log scrubber. No token or key reaches an answer body or the log.
 - Accepted risk: any process in the container can use the proxy with the key for the length of the session. See [mcp.md](spec/mcp.md#accepted-risks).
 
+The egress filter holder is a third container, next to the session container and the install step. Its run settings are in [egress.md](spec/egress.md#the-filter). Its trust boundary:
+
+- It runs g0efilter from the pinned image. No agent code runs in it.
+- It has `NET_ADMIN` and no other capability. It mounts only its policy and its log dir and gets no session env and no secret.
+- The session container and the install step join its network namespace, not its capabilities. They cannot change its kernel rules.
+- Accepted risk: a bug in g0efilter can open egress. See [egress.md](spec/egress.md).
+
 The mise install step is a second container, before the session container:
 
 - It runs `mise install` from the project config, which the agent can write. So it is as untrusted as the session.
-- It gets no session secret: no Claude token, no GitHub proxy, no GitLab token, no SSH agent filter, no git config. None of them is passed to it. The GitHub proxy and the SSH agent filter do not run yet.
+- It gets no session secret: no Claude token, no GitHub proxy, no GitLab token, no SSH agent filter, no git config. None of them is passed to it. The listeners of the GitHub proxy and the SSH agent filter are open, but they do not serve yet.
 - It mounts the project dir read-only and only the mise volume of this project dir read-write. With global tools it also mounts a generated copy of the `[tools]` table and the global lockfile read-only. The host mise dir is never mounted. A planted binary reaches only later sessions of the same project dir. So the volume content is untrusted, even though it lives in a podman storage dir on the host.
 - The session sees the volume only through an overlay, so the session, which has the secrets, never writes it.
 - The stamp that says the volume is current lives on the host, outside every mount. The install step cannot forge it.

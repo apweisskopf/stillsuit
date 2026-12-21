@@ -219,7 +219,7 @@ func TestPanicInStepStillCleansUp(t *testing.T) {
 		defer func() { recover() }()
 		run(t.Context(), t.Context(), st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir()})
 	}()
-	for _, want := range []string{"rm stillsuit-test", "close proxy", "close log"} {
+	for _, want := range []string{"rm stillsuit-test-2", "close proxy", "close log"} {
 		if !contains(r.events, want) {
 			t.Errorf("missing %q in %v", want, r.events)
 		}
@@ -232,7 +232,7 @@ func TestPanicInStepStillCleansUp(t *testing.T) {
 func TestPreflight(t *testing.T) {
 	ok := env{
 		lookPath: func(string) (string, error) { return "/bin/x", nil },
-		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
+		run:      func(context.Context, string, ...string) (string, error) { return "true 5.7.0", nil },
 		stat:     func(string) (os.FileInfo, error) { return nil, nil },
 		// SSH_AUTH_SOCK is read in every session. Without SSH hosts
 		// nothing else of SSH may be used.
@@ -269,7 +269,12 @@ func TestPreflight(t *testing.T) {
 			if name == cmd {
 				return "some\nlast line\n", errors.New("exit 1")
 			}
-			return "", nil
+			return "true 5.7.0", nil
+		}
+	}
+	podman := func(info string) func(e *env) {
+		return func(e *env) {
+			e.run = func(context.Context, string, ...string) (string, error) { return info, nil }
 		}
 	}
 	tests := []struct {
@@ -300,12 +305,19 @@ func TestPreflight(t *testing.T) {
 				return nil, nil
 			}
 		}, Options{ProxyCAFile: "/x/ca.pem"}, []string{"proxy_ca_file /x/ca.pem"}},
+		{"podman 4.9", podman("true 4.9.3\n"), Options{}, nil},
+		{"podman too old, open egress", podman("true 4.8.0\n"), Options{EgressOpen: true}, []string{`podman 4.9 or later, found version "4.8.0". Upgrade podman`}},
+		{"podman rootful, open egress", podman("false 5.7.0\n"), Options{EgressOpen: true}, []string{"Switch to rootless podman"}},
+		{"open egress", func(*env) {}, Options{EgressOpen: true}, nil},
 		{"two problems, two lines", func(e *env) { e.lookPath = missing("podman", "gh") }, Options{}, []string{"podman not found", "\n", "gh not found"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			e := ok
 			tc.mod(&e)
+			if !tc.o.EgressOpen {
+				tc.o.Egress = testEgress
+			}
 			_, _, err := preflight(t.Context(), e, tc.o, nil, nil)
 			if tc.want == nil {
 				if err != nil {
@@ -325,14 +337,25 @@ func TestPreflight(t *testing.T) {
 	}
 }
 
+// Without an egress entry the start ends. The error names the config file
+// and the entry to add.
+func TestPreflightNoEgressList(t *testing.T) {
+	_, _, err := preflight(t.Context(), storageEnv(nil, nil, new(int)), Options{ConfigFile: "/cfg/config.json"}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), `Add "egress": ["api.anthropic.com:443"] to /cfg/config.json. With an upstream proxy, add its HOST:PORT instead`) {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestParsePs(t *testing.T) {
+	// The holder comes last, after the containers that join it.
 	got, err := parsePs(`[
+{"Names":["h1"],"Labels":{"stillsuit.session":"abc","stillsuit.role":"egress-filter"}},
 {"Names":["c1"],"Labels":{"stillsuit.session":"abc","other":"x"}},
 {"Names":["c2"],"Labels":null},
 {"Names":["c3"],"Labels":{"other":"x"}},
 {"Names":[],"Labels":{"stillsuit.session":"def"}},
 {"Names":["c4"],"Labels":{"stillsuit.session":"ghi"}}]`)
-	want := []labelled{{"c1", "abc"}, {"c4", "ghi"}}
+	want := []labelled{{"c1", "abc"}, {"c4", "ghi"}, {"h1", "abc"}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, err %v", got, err)
 	}
@@ -429,12 +452,12 @@ func TestSignalExitCodeAfterContainerStarted(t *testing.T) {
 func TestPreflightGitLab(t *testing.T) {
 	base := env{
 		lookPath: func(string) (string, error) { return "/bin/x", nil },
-		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
+		run:      func(context.Context, string, ...string) (string, error) { return "true 5.7.0", nil },
 		stat:     func(string) (os.FileInfo, error) { return nil, nil },
 		getenv:   func(string) string { return "" },
 	}
 	home := t.TempDir()
-	o := Options{Home: home, GitLab: &config.GitLab{Host: "gitlab.example.test"}}
+	o := Options{Home: home, Egress: testEgress, GitLab: &config.GitLab{Host: "gitlab.example.test"}}
 
 	t.Run("token", func(t *testing.T) {
 		e := base

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,6 +26,7 @@ import (
 	"stillsuit/internal/container"
 	"stillsuit/internal/control"
 	"stillsuit/internal/dirmount"
+	"stillsuit/internal/egress"
 	"stillsuit/internal/ghproxy"
 	"stillsuit/internal/ghproxy/rules"
 	"stillsuit/internal/gitlab"
@@ -95,10 +97,8 @@ type recorder struct {
 	// check returns.
 	containerStopped bool
 	containerErr     error
-	// rootful is what the dir record step hears from podman info.
 	// dirRecord answers the record, nil records every dir with an id.
 	// dirRequests are the helper runs.
-	rootful     bool
 	dirRecord   func(dirmount.Request) (dirmount.Result, error)
 	dirRequests []dirmount.Request
 	// started is closed when the fake container runs.
@@ -136,6 +136,11 @@ type recorder struct {
 	tfcCfg tfc.Config
 	// gitlab turns on the GitLab section of the Options.
 	gitlab bool
+	// logPath is the session log path, in a temp dir if empty. holder and
+	// holderEntries are what the holder step got.
+	logPath       string
+	holder        egress.Holder
+	holderEntries []egress.Entry
 }
 
 type fakeTFC struct{ r *recorder }
@@ -287,7 +292,10 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			if err := r.step("open log"); err != nil {
 				return nil, "", err
 			}
-			return fakeLog{&r.log, r}, "/fake/log", nil
+			if r.logPath == "" {
+				r.logPath = filepath.Join(t.TempDir(), "log")
+			}
+			return fakeLog{&r.log, r}, r.logPath, nil
 		},
 		repoCheck: func(context.Context, Options) (repoResult, error) {
 			if err := r.step("repo check"); err != nil {
@@ -462,6 +470,9 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			return r.code, r.runErr
 		},
 		removeContainer: func(name string) error {
+			if name == r.holder.Name {
+				name = "holder"
+			}
 			r.events = append(r.events, "rm "+name)
 			return nil
 		},
@@ -476,9 +487,6 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			return !r.containerStopped && r.containerErr == nil, r.containerErr
 		},
 		dirs: dirPlatform{
-			rootless: func(context.Context) (bool, error) {
-				return !r.rootful, r.step("dir rootless")
-			},
 			pid: func(context.Context, string) (int, error) {
 				if r.containerStopped {
 					return 0, nil
@@ -501,6 +509,13 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 				return recordAll(req)
 			}),
 			poll: time.Millisecond,
+		},
+		egressNet: func(context.Context, string) (egressNet, error) {
+			return egressNet{host: netip.MustParseAddr("192.0.2.2")}, r.step("egress net")
+		},
+		startHolder: func(_ context.Context, h egress.Holder, entries []egress.Entry) error {
+			r.holder, r.holderEntries = h, entries
+			return r.step("holder")
 		},
 	}
 }
@@ -540,8 +555,8 @@ func TestRunOrderAndCleanup(t *testing.T) {
 	}
 	want := []string{
 		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
-		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run", "dir rootless", "dir record",
-		"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
+		"ghtoken", "token", "ca", "image", "egress net", "holder", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run", "dir record",
+		"stopping", "close control", "rm stillsuit-test-2", "close ssh filter", "close proxy", "rm holder", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
@@ -549,7 +564,7 @@ func TestRunOrderAndCleanup(t *testing.T) {
 	if _, err := os.Stat(r.session.Dir); !os.IsNotExist(err) {
 		t.Error("session dir still exists")
 	}
-	if r.spec.Name != "stillsuit-test" || r.spec.Image != fakeImageID || r.spec.MiseVolume != "" ||
+	if r.spec.Name != "stillsuit-test-2" || r.spec.Image != fakeImageID || r.spec.MiseVolume != "" ||
 		r.spec.Workdir != r.session.ProjectPath || r.spec.HomeDir != r.home ||
 		r.spec.SessionID != filepath.Base(r.session.Dir) || r.spec.SessionID == "" ||
 		!reflect.DeepEqual(r.spec.ClaudeArgs, []string{"-p", "hi"}) {
@@ -581,13 +596,15 @@ func TestFailingStepCleansUpWhatWasSetUp(t *testing.T) {
 		{"token", []string{"stopping", "close log"}},
 		{"ca", []string{"stopping", "close log"}},
 		{"image", []string{"stopping", "close log"}},
-		{"aws", []string{"stopping", "close log"}},
-		{"claudedir", []string{"stopping", "close log"}},
-		{"proxy", []string{"stopping", "close log"}},
-		{"sshdir", []string{"stopping", "close proxy", "close log"}},
-		{"ssh filter", []string{"stopping", "close proxy", "close log"}},
-		{"control", []string{"stopping", "close ssh filter", "close proxy", "close log"}},
-		{"run", []string{"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log"}},
+		{"egress net", []string{"stopping", "close log"}},
+		{"holder", []string{"stopping", "rm holder", "close log"}},
+		{"aws", []string{"stopping", "rm holder", "close log"}},
+		{"claudedir", []string{"stopping", "rm holder", "close log"}},
+		{"proxy", []string{"stopping", "rm holder", "close log"}},
+		{"sshdir", []string{"stopping", "close proxy", "rm holder", "close log"}},
+		{"ssh filter", []string{"stopping", "close proxy", "rm holder", "close log"}},
+		{"control", []string{"stopping", "close ssh filter", "close proxy", "rm holder", "close log"}},
+		{"run", []string{"stopping", "close control", "rm stillsuit-test-2", "close ssh filter", "close proxy", "rm holder", "close log"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.failAt, func(t *testing.T) {
@@ -615,7 +632,7 @@ func TestFailingStepCleansUpWhatWasSetUp(t *testing.T) {
 					t.Error("session dir still exists")
 				}
 			}
-			if tc.failAt != "open log" && !strings.Contains(stderr, "log: /fake/log") {
+			if tc.failAt != "open log" && !strings.Contains(stderr, "log: "+r.logPath) {
 				t.Errorf("stderr lacks the log path: %q", stderr)
 			}
 		})
@@ -654,7 +671,7 @@ func TestContainerFailureStillRemovesContainer(t *testing.T) {
 	if err == nil || code != 125 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
-	if !contains(r.events, "rm stillsuit-test") || !contains(r.events, "close proxy") {
+	if !contains(r.events, "rm stillsuit-test-2") || !contains(r.events, "close proxy") {
 		t.Errorf("events: %v", r.events)
 	}
 }
@@ -787,7 +804,7 @@ func TestImageCleanupRunsAfterBuild(t *testing.T) {
 			aws = i
 		}
 	}
-	if !(img >= 0 && clean == img+1 && prune == clean+1 && aws == prune+1) {
+	if !(img >= 0 && clean == img+1 && prune == clean+1 && aws > prune) {
 		t.Errorf("events: %v", r.events)
 	}
 	// Its log lines go to the session log.
@@ -952,8 +969,8 @@ func TestRunGitLabOrderAndCleanup(t *testing.T) {
 	}
 	want := []string{
 		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
-		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run", "dir rootless", "dir record",
-		"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log",
+		"ghtoken", "gitlab", "gitlab mint", "gitlab write", "token", "ca", "image", "egress net", "holder", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run", "dir record",
+		"stopping", "close control", "rm stillsuit-test-2", "close ssh filter", "close proxy", "rm holder", "revoke gitlab", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
@@ -1171,8 +1188,8 @@ func TestRunGitLabFailingStep(t *testing.T) {
 		{"gitlab write", []string{"stopping", "revoke gitlab", "close log"}},
 		{"token", []string{"stopping", "revoke gitlab", "close log"}},
 		{"image", []string{"stopping", "revoke gitlab", "close log"}},
-		{"proxy", []string{"stopping", "revoke gitlab", "close log"}},
-		{"run", []string{"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "revoke gitlab", "close log"}},
+		{"proxy", []string{"stopping", "rm holder", "revoke gitlab", "close log"}},
+		{"run", []string{"stopping", "close control", "rm stillsuit-test-2", "close ssh filter", "close proxy", "rm holder", "revoke gitlab", "close log"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.failAt, func(t *testing.T) {
@@ -1193,7 +1210,7 @@ func TestRunGitLabFailingStep(t *testing.T) {
 			if _, err := os.Stat(r.session.Dir); !os.IsNotExist(err) {
 				t.Error("session dir still exists")
 			}
-			if !strings.Contains(stderr.String(), "log: /fake/log") {
+			if !strings.Contains(stderr.String(), "log: "+r.logPath) {
 				t.Errorf("stderr lacks the log path: %q", stderr.String())
 			}
 		})
@@ -1287,16 +1304,11 @@ func TestRunLogFlushesPartialLine(t *testing.T) {
 			r := &recorder{failAt: failAt}
 			r.home = t.TempDir()
 			st := r.steps(t, newCA(t))
-			partial := func() { fmt.Fprint(r.session.Log, "partial "+fakeSessionToken) }
-			st.awsCreds = func(context.Context, *session.Session, []string) (session.Contribution, *awscreds.Live, error) {
-				if failAt == "aws" {
-					partial()
-				}
-				return session.Contribution{}, nil, r.step("aws")
-			}
+			// The holder is the last container to go, in both cases.
 			st.removeContainer = func(name string) error {
-				partial()
-				r.events = append(r.events, "rm "+name)
+				if name == r.holder.Name {
+					fmt.Fprint(r.session.Log, "partial "+fakeSessionToken)
+				}
 				return nil
 			}
 			run(t.Context(), t.Context(), st, gitlabOptions(r, t, io.Discard))
@@ -1379,7 +1391,7 @@ func TestMiseExitMessage(t *testing.T) {
 			} else if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {
 				t.Errorf("err = %v, want %q", err, tc.wantErr)
 			}
-			if !contains(r.events, "rm stillsuit-test") {
+			if !contains(r.events, "rm stillsuit-test-2") {
 				t.Errorf("events: %v", r.events)
 			}
 		})
@@ -1493,7 +1505,7 @@ func TestTFCStartAndStopOrder(t *testing.T) {
 	if !(at("gitlab mint") < at("tfc mint o/a") && at("tfc mint o/a") < at("tfc mint o/b") && at("tfc mint o/b") < at("image")) {
 		t.Errorf("mint order: %v", r.events)
 	}
-	if !(at("rm stillsuit-test") < at("tfc delete") && at("tfc delete") < at("revoke gitlab")) || !r.dirAtTFCDelete {
+	if !(at("rm stillsuit-test-2") < at("tfc delete") && at("tfc delete") < at("revoke gitlab")) || !r.dirAtTFCDelete {
 		t.Errorf("delete order, session dir present %t: %v", r.dirAtTFCDelete, r.events)
 	}
 	if n := strings.Count(stderr, "stillsuit: tfc team o/"); n != 2 || !strings.Contains(stderr, "tfc team o/a valid until ") {

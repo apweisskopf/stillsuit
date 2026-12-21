@@ -4,35 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"testing"
 )
-
-func TestBuildArgsPastaLoopback(t *testing.T) {
-	spec := baseSpec()
-	spec.Platform = Platform{PastaLoopback: true}
-	b, err := BuildArgs(spec, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.Index(b.Args, "--network")
-	if i < 0 || !reflect.DeepEqual(b.Args[i:i+4], []string{
-		"--network", "pasta:--map-host-loopback,169.254.1.2",
-		"--add-host", "host.containers.internal:169.254.1.2",
-	}) {
-		t.Errorf("args: %q", b.Args)
-	}
-}
-
-func TestBuildArgsNoNetworkWithoutPasta(t *testing.T) {
-	b, err := BuildArgs(baseSpec(), nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.Contains(b.Args, "--network") || slices.Contains(b.Args, "--add-host") {
-		t.Errorf("args: %q", b.Args)
-	}
-}
 
 func TestNetworkArgs(t *testing.T) {
 	if got := NetworkArgs(Platform{}); len(got) != 0 {
@@ -46,6 +19,22 @@ func TestNetworkArgs(t *testing.T) {
 	}
 	got = NetworkArgs(Platform{PastaLoopback: true, PastaGateway: true})
 	want = []string{"--network", "pasta:--map-gw,-4,-a,169.254.1.3,-n,16,-g,169.254.1.2",
+		"--add-host", "host.containers.internal:169.254.1.2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("gateway: got %q", got)
+	}
+}
+
+func TestHolderNetworkArgs(t *testing.T) {
+	if got := HolderNetworkArgs(Platform{}); len(got) != 0 {
+		t.Errorf("empty platform: %q", got)
+	}
+	got := HolderNetworkArgs(Platform{PastaLoopback: true})
+	if got[1] != "pasta:--map-host-loopback,169.254.1.2,-4,--dns-forward,169.254.1.1" {
+		t.Errorf("got %q", got)
+	}
+	got = HolderNetworkArgs(Platform{PastaLoopback: true, PastaGateway: true})
+	want := []string{"--network", "pasta:--map-gw,-4,-a,169.254.1.3,-n,16,-g,169.254.1.2,--dns-forward,169.254.1.1",
 		"--add-host", "host.containers.internal:169.254.1.2"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("gateway: got %q", got)

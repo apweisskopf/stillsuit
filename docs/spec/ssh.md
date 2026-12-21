@@ -184,6 +184,7 @@ Nothing is mounted at `~/.ssh`, and the host `~/.ssh` is never mounted. ssh find
 - ssh in the container refuses a revoked key or certificate with a host key error, before it asks the agent.
 - ssh in the container checks a host certificate on its own too. Its checks can differ from the filter's, for example in an older OpenSSH. A certificate that ssh accepts and the filter denies ends in a failed login, with the reason in the session log.
 - ssh connects directly. stillsuit sets no `ProxyCommand`. Behind an upstream proxy that blocks direct connections, ssh fails.
+- ssh reaches only hosts on the `egress` list. Each SSH host that ssh connects to from the container needs an entry for its port, also one added with `add ssh`, see [egress.md](egress.md#the-list).
 
 ## Agent messages
 

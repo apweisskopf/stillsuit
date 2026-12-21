@@ -56,6 +56,7 @@ func TestClaudeStartsWithoutPrompts(t *testing.T) {
 		Workdir:   h.s.ProjectPath,
 		DirMounts: []session.Mount{{Host: h.s.ProjectPath, Container: h.s.ProjectPath}},
 		HomeDir:   h.home,
+		Network:   container.OpenNetwork(container.HostPlatform(ctx)),
 		Name:      name,
 		Command:   []string{"timeout", "-s", "INT", "25", "script", "-q", "-e", "-c", "claude", "/dev/null"},
 		Contribution: session.Contribution{

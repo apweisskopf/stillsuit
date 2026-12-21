@@ -83,8 +83,8 @@ func TestMCPOfferedAndSkippedOrder(t *testing.T) {
 	}
 	want := []string{
 		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
-		"ghtoken", "token", "ca", "image", "aws", "mcp proxy", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run", "dir rootless", "dir record",
-		"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close mcp proxy", "close log",
+		"ghtoken", "token", "ca", "image", "egress net", "holder", "aws", "mcp proxy", "claudedir", "proxy", "sshdir", "ssh filter", "control", "run", "dir record",
+		"stopping", "close control", "rm stillsuit-test-2", "close ssh filter", "close proxy", "close mcp proxy", "rm holder", "close log",
 	}
 	if !reflect.DeepEqual(e.r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", e.r.events, want)
@@ -256,7 +256,7 @@ func TestMCPProxyListenFailureEndsStart(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	i := indexOf(e.r.events, "mcp proxy")
-	if got, want := e.r.events[i+1:], []string{"stopping", "close log"}; !reflect.DeepEqual(got, want) {
+	if got, want := e.r.events[i+1:], []string{"stopping", "rm holder", "close log"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("cleanup:\n got %v\nwant %v", got, want)
 	}
 }
