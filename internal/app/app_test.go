@@ -54,6 +54,8 @@ type recorder struct {
 	claudeMCP claudedir.MCP
 	// mcpConfig is the config the MCP proxy step got.
 	mcpConfig mcpproxy.Config
+	// proxyConfig is the config the GitHub proxy step got.
+	proxyConfig ghproxy.Config
 	// repo and repoErr are returned by the repo check.
 	repo    repoResult
 	repoErr error
@@ -418,7 +420,8 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			return fakeTFC{r}, nil
 		},
 		revokeContext: revokeContext,
-		startProxy: func(context.Context, ghproxy.Config) (proxy, error) {
+		startProxy: func(_ context.Context, c ghproxy.Config) (proxy, error) {
+			r.proxyConfig = c
 			if err := r.step("proxy"); err != nil {
 				return nil, err
 			}

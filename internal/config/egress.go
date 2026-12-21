@@ -20,9 +20,9 @@ type EgressEntry struct {
 	Loopback bool
 }
 
-// key is equal for two duplicate entries. All loopback entries with the
+// Key is equal for two duplicate entries. All loopback entries with the
 // same port are one entry.
-func (e EgressEntry) key() string {
+func (e EgressEntry) Key() string {
 	if e.Loopback {
 		return "loopback:" + strconv.Itoa(e.Port)
 	}
@@ -80,10 +80,10 @@ func parseEgress(raw json.RawMessage) (entries []EgressEntry, open bool, err err
 		if err != nil {
 			return nil, false, fmt.Errorf("egress entry %q: %w", s, err)
 		}
-		if first, ok := seen[e.key()]; ok {
+		if first, ok := seen[e.Key()]; ok {
 			return nil, false, fmt.Errorf("egress lists %q and %q, they are the same", first, s)
 		}
-		seen[e.key()] = s
+		seen[e.Key()] = s
 		entries = append(entries, e)
 	}
 	return entries, false, nil

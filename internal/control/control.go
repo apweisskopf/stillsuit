@@ -46,6 +46,7 @@ const (
 	KindGitLab = "gitlab"
 	KindSSH    = "ssh"
 	KindDir    = "dir"
+	KindEgress = "egress"
 )
 
 // Ops of a request.

@@ -1,15 +1,20 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
+	"stillsuit/internal/control"
 	"stillsuit/internal/egress"
 )
 
@@ -33,7 +38,21 @@ func TestRunEgress(t *testing.T) {
 	r, project := newMiseRecorder(t)
 	r.logPath = filepath.Join(t.TempDir(), "20260101T000000-0a1b2c3d.log")
 	list := egressList(t, "localhost:3128", "git.example.com", "db.example.com:5432")
-	m := doMiseStart(t, r, project, t.Context(), func(o *Options) { o.Egress = list })
+	e := newMCPEnv(t)
+	e.r = r
+	stubPodman(t, "")
+	// The policy file is gone after the stop, so the add runs in the session.
+	var policy, items []byte
+	r.onRun = func() {
+		k, _ := r.controlConfig.Kinds.Get(control.KindEgress)
+		k.Add(t.Context(), json.RawMessage(`{"entries":["added.test"]}`))
+		policy, _ = os.ReadFile(filepath.Join(r.holder.PolicyDir, "policy.yaml"))
+		items, _ = k.List()
+	}
+	m := doMiseStart(t, r, project, t.Context(), func(o *Options) {
+		e.login("a", time.Hour, true)
+		o.Egress, o.ProxyCAFile, o.MCPServers = list, e.ca, []config.MCPServer{{Name: "a", URL: mcpURL}}
+	})
 	if m.err != nil || m.code != 0 {
 		t.Fatalf("code=%d err=%v", m.code, m.err)
 	}
@@ -41,12 +60,25 @@ func TestRunEgress(t *testing.T) {
 	if r.holder.Name != "stillsuit-test" || !reflect.DeepEqual(r.installSpec.Network, network) || !reflect.DeepEqual(r.spec.Network, network) {
 		t.Errorf("holder %s, install network %v, session network %v", r.holder.Name, r.installSpec.Network, r.spec.Network)
 	}
-	// Loopback entries get the host address. The ports of the GitHub proxy
-	// and the SSH agent filter follow the list.
-	e := r.holderEntries
-	if len(e) != 5 || !reflect.DeepEqual(e[:3], []egress.Entry{{Host: "192.0.2.2", Port: 3128}, {Host: "git.example.com"}, {Host: "db.example.com", Port: 5432}}) ||
-		e[3].Host != "192.0.2.2" || e[4].Host != "192.0.2.2" || e[3].Port == 0 || e[4].Port == 0 {
-		t.Errorf("entries: %v", e)
+	// Loopback entries get the host address. The ports the services listen
+	// on follow the list. An add keeps them.
+	want := []egress.Entry{{Host: "192.0.2.2", Port: 3128}, {Host: "git.example.com"}, {Host: "db.example.com", Port: 5432}}
+	kept := []string{"added.test", "192.0.2.2:3128"}
+	for _, ln := range []net.Listener{r.proxyConfig.Listener, r.filterConfig.Listener, r.mcpConfig.Listener} {
+		p := ln.Addr().(*net.TCPAddr).AddrPort().Port()
+		want = append(want, egress.Entry{Host: "192.0.2.2", Port: p})
+		kept = append(kept, fmt.Sprintf("192.0.2.2:%d", p))
+	}
+	if !reflect.DeepEqual(r.holderEntries, want) {
+		t.Errorf("entries %v, want %v", r.holderEntries, want)
+	}
+	for _, w := range kept {
+		if !strings.Contains(string(policy), w) {
+			t.Errorf("policy after the add lacks %s: %s", w, policy)
+		}
+	}
+	if !strings.Contains(string(items), r.holder.LogDir) {
+		t.Errorf("list %s", items)
 	}
 	logDir := strings.TrimSuffix(r.logPath, ".log") + "-egress"
 	if fi, err := os.Stat(logDir); err != nil || fi.Mode().Perm() != 0o700 || r.holder.LogDir != logDir {

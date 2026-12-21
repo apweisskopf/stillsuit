@@ -102,7 +102,7 @@ func TestControlRegistersGitLabAndDir(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	names := r.controlConfig.Kinds.Names()
-	if want := []string{control.KindTFC, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}; !reflect.DeepEqual(names, want) {
+	if want := []string{control.KindTFC, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir, control.KindEgress}; !reflect.DeepEqual(names, want) {
 		t.Errorf("kinds %v, want %v", names, want)
 	}
 	dk, _ := r.controlConfig.Kinds.Get(control.KindDir)

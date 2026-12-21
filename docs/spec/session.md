@@ -1,6 +1,6 @@
 # Session
 
-A session is one container run. Its scope comes from the config and the flags at start. While it runs, the developer can change its AWS profiles, GitHub rules, GitLab rules, SSH hosts and added dirs from the host, see [control.md](control.md). Changes end with the session. When `claude` exits, everything stillsuit set up is removed.
+A session is one container run. Its scope comes from the config and the flags at start. While it runs, the developer can change its AWS profiles, GitHub rules, GitLab rules, SSH hosts, added dirs and egress list from the host, see [control.md](control.md). Changes end with the session. When `claude` exits, everything stillsuit set up is removed.
 
 ## Start
 

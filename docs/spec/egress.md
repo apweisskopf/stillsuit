@@ -54,6 +54,24 @@ What stillsuit adds itself, never shown as entries:
 
 - the host address with the port of the GitHub proxy, the MCP proxy and the SSH agent filter of this session
 
+## Changes during a session
+
+`stillsuit add egress ENTRY...`, `remove egress ENTRY...` and `list egress`. The kind works like `ssh`, see [control.md](control.md#egress).
+
+- They work in every session with a filter. A remove can leave the list empty.
+- Entries follow the rules of [The list](#the-list). A bad entry is an error with exit code 2, a loopback entry without a port included.
+- `*` is a bad entry here. To open everything, start a new session with `["*"]`.
+- `add egress` without a value asks for one entry as a line in a terminal.
+- An entry that the session already has counts once. The command says so.
+- A remove of an entry that the session does not have is an error with exit code 2. Entries from the config can be removed too.
+- The command returns once the policy is written and the holder signalled.
+- A name add applies in place, within a second.
+- A remove and an address add rebuild the rules. Every address resolved before the rebuild stays blocked until the client looks the name up again. Tools that cache DNS may need a restart.
+- A remove does not close open connections. This is an accepted risk, as for the other kinds.
+- With open egress, `add egress` and `remove egress` fail with exit code 1 and say that egress is open, because the network namespace is set at start. `list egress` shows `egress is open`.
+- `list egress` shows one line per entry with `config` or `added`, or `none, all network access is blocked` for an empty list. Its last line names the deny log dir.
+- The list of the session is what the config says plus the changes. Nothing is written back to the config file.
+
 ## GitHub hosts
 
 The GitHub proxy serves a fixed list of hosts, in every session:
@@ -140,6 +158,8 @@ egress: filter stillsuit-4f2a91 ready
 
 - One line with the whole list at start, in lower case. The entries stillsuit adds for its own services are not in it.
 - One line when the filter is ready.
+- `control: add egress ENTRY...` and `control: remove egress ENTRY...` for each change, and `control: fail ... reason=...` for a refused one.
+- `egress: list ...` again with the whole list after each change, or `(empty)`.
 - Refused GitHub proxy tunnels are logged by the GitHub proxy, as before.
 
 Deny log:
@@ -164,7 +184,7 @@ On macOS the read is one short run of the session image with the default network
 
 | Case | Why | What happens |
 | --- | --- | --- |
-| Wildcards, regular expressions, CIDR ranges, IPv6 entries, protocol prefixes, a loopback entry without a port | Out of scope by decision. Each form makes a swap harder | The bad entry error that names the entry. Exit 1 at config load |
+| Wildcards, regular expressions, CIDR ranges, IPv6 entries, protocol prefixes, a loopback entry without a port | Out of scope by decision. Each form makes a swap harder | The bad entry error that names the entry. Exit 1 at config load, exit 2 at `add egress` |
 | A GitHub proxy tunnel to any other host | The proxy password is readable in the container | Refused in every session, logged by the GitHub proxy |
 | Rootful podman, podman before 4.9 | Not tested. Only rootless podman was tried | Exit 1 at start |
 | A server in the container on the DNS port of g0efilter | g0efilter holds that port | Bind fails with "address in use" |
@@ -179,6 +199,8 @@ On macOS the read is one short run of the session image with the default network
 | `["*"]` runs no filter. The session reaches the local network, every service on the host loopback and, on cloud VMs, the metadata service. | The developer chose it. The reach comes from pasta (Linux) and gvproxy (macOS). |
 | A listed name whose DNS answer points into the local network opens that address. | The resolver decides. List names you trust. |
 | A listed name on a shared address, such as a CDN, opens every site on that address. A connection to an allowed host can name another site behind it. | The kernel matches addresses. |
+| A failed change may still take effect. The policy file is written before the reload signal and the filter rereads it within 5 seconds, while `list egress` keeps showing the old list. | The next successful change rewrites the full policy from the list. |
+| `add egress` does not wait for the filter. A policy that g0efilter rejects keeps the old one in force and shows only in the filter log. | stillsuit checks each entry first. A rejection is a bug. |
 | g0efilter is young and from one author. A bug in it can open egress. | Pinned by digest, behind an adapter. The holder has no secret and no mount beyond its policy and log. No agent code runs in it. |
 | The holder runs with `NET_ADMIN`. | It acts only on its own network namespace. |
 | Old filter images stay after a digest bump. stillsuit never removes them. | A bump is rare. `podman rmi` removes an old image. |
@@ -200,6 +222,7 @@ On macOS the read is one short run of the session image with the default network
 | Open egress by default, with the list as an opt-in | A session without a config would reach the local network, the host loopback and every other host. |
 | Implicit entries for the Claude API, the upstream proxy, SSH hosts or the GitLab host | Not now. Each one is another path into the policy. The list stays the single source. Words in the list for this are on the [roadmap](../roadmap.md). |
 | A list that must hold the GitHub hosts | git and gh do not need them. Direct access to GitHub is a choice like any other host. |
+| The g0efilter grants file for `add egress` | Names with a port only, no addresses, at most 24 hours, and a writer that must keep it fresh. |
 | Copying deny lines into the session log | A follower and a format of our own. The deny log is kept anyway. |
 | A separate list file | A second file format and parser. The config file has strict loading and `--config`. |
 | GitHub proxy tunnels checked against the egress list | A second matcher in the proxy, and open tunnels in sessions with open egress. Only gh uses tunnels, to a few GitHub hosts. |

@@ -753,14 +753,14 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	}
 	var network container.Network
 	miseHint := ""
+	ek := newEgressKind(egressKindConfig{Log: s.Log})
 	if o.EgressOpen {
 		network = container.OpenNetwork(container.HostPlatform(startCtx))
 	} else {
-		var denyLog string
-		if network, denyLog, err = startEgress(startCtx, st, o, s, logPath, built.ID, lns, &cl); err != nil {
+		if network, ek, err = startEgress(startCtx, st, o, s, logPath, built.ID, lns, &cl); err != nil {
 			return fail(err)
 		}
-		miseHint = ". The egress filter can be the cause, see the blocked targets in " + denyLog
+		miseHint = ". The egress filter can be the cause, see the blocked targets in " + ek.cfg.DenyLog
 	}
 
 	mise, code, err := prepareMise(startCtx, st, o, s, miseStore, built.ID, miseFiles, network, &cl)
@@ -908,6 +908,11 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		Log:       s.Log,
 	})
 	if err := kinds.Register(control.KindDir, dirs); err != nil {
+		return fail(fmt.Errorf("control channel: %w", err))
+	}
+	// The egress kind is there in every session. With open egress it only
+	// lists and refuses changes.
+	if err := kinds.Register(control.KindEgress, ek); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
 

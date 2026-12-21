@@ -10,6 +10,7 @@ What can be changed, by kind:
 - `gitlab`: GitLab rules
 - `ssh`: SSH hosts
 - `dir`: added dirs
+- `egress`: egress list entries
 
 Commands:
 
@@ -66,7 +67,7 @@ Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` 
 - `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `ps`. `stillsuit -- prune` sends `prune` to claude the same way. This is the way to send a reserved word or any other prompt to claude as a first argument.
 - `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
 
-Kinds: `aws`, `tfc`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2. `mcp` is a kind of `login` only. For `add`, `remove` and `list` it is an unknown kind, and the other kinds are unknown kinds for `login`.
+Kinds: `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir` and `egress`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2. `mcp` is a kind of `login` only. For `add`, `remove` and `list` it is an unknown kind, and the other kinds are unknown kinds for `login`.
 
 Flags and arguments:
 
@@ -240,8 +241,8 @@ dir
   ~/src/shared  ro  added
 ```
 
-- The kinds come in this order: `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir`.
-- Each kind shows the lines described in [list aws](#list-aws), [list tfc](#tfc), [list github](#list-github), [list gitlab](#list-gitlab), [list ssh](#list-ssh) and [list dir](#list-dir).
+- The kinds come in this order: `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir`, `egress`.
+- Each kind shows the lines described in [list aws](#list-aws), [list tfc](#tfc), [list github](#list-github), [list gitlab](#list-gitlab), [list ssh](#list-ssh), [list dir](#list-dir) and [list egress](#egress).
 - A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, see [list github](#list-github). For `gitlab` without a `gitlab` section, it shows `no gitlab section`.
 - The output is for people. The layout may change.
 
@@ -380,6 +381,17 @@ Accepted risk: a remove from two profiles to one creates a default. The agent th
 - A team the session lacks in `remove tfc` is an error with exit code 2.
 - A failed change, and `add tfc` of a team the session already has, exit with code 1.
 - `list tfc` shows one line per team: the team, the local expiry time and `default` for the default team. Never a token or a token ID. `none` when the session has no team.
+
+## egress
+
+`add egress ENTRY...`, `remove egress ENTRY...` and `list egress` change the egress list of the session. The behavior is in [egress.md](egress.md#changes-during-a-session).
+
+- `add egress` without a value asks for one entry as a line in a terminal. Without a terminal it is an error with exit code 2.
+- A bad entry, `*` included, and a remove of an entry the session lacks are errors with exit code 2. Nothing is sent or changed.
+- A session with [open egress](egress.md#what-it-does) fails `add egress` and `remove egress` with exit code 1. A failed apply exits with code 1 and keeps the list.
+- `remove egress` without a value shows a menu of the entries, like `remove ssh`.
+- `list egress` shows one line per entry with `config` or `added`, then `deny log:` and the deny log dir. An empty list shows `none, all network access is blocked` in place of the entries. A session with open egress shows only `egress is open`.
+- `egress` is in the kind menus of `add` and `remove` in every session, after `dir`. `ps` has no column for it.
 
 ## GitHub
 

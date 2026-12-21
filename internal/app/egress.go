@@ -53,30 +53,21 @@ func listen(n int, cl *cleanup) ([]net.Listener, error) {
 // startEgress writes the policy, starts the holder and waits until it is
 // ready. lns are the listeners of the stillsuit services, whose ports go
 // into the policy. The deny log dir sits next to the session log. It
-// returns the network that joins the holder and the deny log dir.
-func startEgress(ctx context.Context, st steps, o Options, s *session.Session, logPath, imageID string, lns []net.Listener, cl *cleanup) (container.Network, string, error) {
+// returns the network that joins the holder.
+func startEgress(ctx context.Context, st steps, o Options, s *session.Session, logPath, imageID string, lns []net.Listener, cl *cleanup) (container.Network, *egressKind, error) {
 	en, err := st.egressNet(ctx, imageID)
 	if err != nil {
-		return container.Network{}, "", fmt.Errorf("egress filter: %w", err)
+		return container.Network{}, nil, fmt.Errorf("egress filter: %w", err)
 	}
 	logDir := strings.TrimSuffix(logPath, ".log") + "-egress"
 	policyDir := filepath.Join(s.Dir, "egress")
 	for _, d := range []string{logDir, policyDir} {
 		if err := session.EnsurePrivateDir(d); err != nil {
-			return container.Network{}, "", fmt.Errorf("egress filter: %w", err)
+			return container.Network{}, nil, fmt.Errorf("egress filter: %w", err)
 		}
 	}
-	var entries []egress.Entry
-	for _, e := range o.Egress {
-		host := e.Host
-		if e.Loopback {
-			host = en.host.String()
-		}
-		entries = append(entries, egress.Entry{Host: host, Port: uint16(e.Port)})
-	}
-	for _, ln := range lns {
-		entries = append(entries, egress.Entry{Host: en.host.String(), Port: uint16(ln.Addr().(*net.TCPAddr).Port)})
-	}
+	ports := listenerPorts(lns)
+	entries := egressPolicy(o.Egress, en.host, ports)
 	s.Logf("egress: list %s", egressWords(o.Egress))
 	h := egress.Holder{
 		Name:         st.newName(),
@@ -90,10 +81,45 @@ func startEgress(ctx context.Context, st steps, o Options, s *session.Session, l
 	// mise install container.
 	cl.add("remove egress filter", func() error { return st.removeContainer(h.Name) })
 	if err := st.startHolder(ctx, h, entries); err != nil {
-		return container.Network{}, "", fmt.Errorf("egress filter: %w, see the filter log in %s", err, logDir)
+		return container.Network{}, nil, fmt.Errorf("egress filter: %w, see the filter log in %s", err, logDir)
 	}
 	s.Logf("egress: filter %s ready", h.Name)
-	return container.JoinNetwork(h.Name), logDir, nil
+	k := newEgressKind(egressKindConfig{
+		List: o.Egress,
+		Apply: func(ctx context.Context, list []config.EgressEntry) error {
+			return h.Apply(ctx, egressPolicy(list, en.host, ports))
+		},
+		DenyLog: logDir,
+		Log:     s.Log,
+	})
+	return container.JoinNetwork(h.Name), k, nil
+}
+
+// listenerPorts returns the ports of the stillsuit service listeners.
+func listenerPorts(lns []net.Listener) []uint16 {
+	var ports []uint16
+	for _, ln := range lns {
+		ports = append(ports, uint16(ln.Addr().(*net.TCPAddr).Port))
+	}
+	return ports
+}
+
+// egressPolicy returns the policy entries for the list. A loopback entry
+// means that port on the host, so it gets the host address. The ports of
+// the stillsuit services on the host are added.
+func egressPolicy(list []config.EgressEntry, host netip.Addr, ports []uint16) []egress.Entry {
+	var entries []egress.Entry
+	for _, e := range list {
+		h := e.Host
+		if e.Loopback {
+			h = host.String()
+		}
+		entries = append(entries, egress.Entry{Host: h, Port: uint16(e.Port)})
+	}
+	for _, p := range ports {
+		entries = append(entries, egress.Entry{Host: host.String(), Port: p})
+	}
+	return entries
 }
 
 // startHolder starts the holder and waits until it is ready.

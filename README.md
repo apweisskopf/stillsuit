@@ -8,7 +8,7 @@ Runs Claude Code in a container. The agent works with GitHub, GitLab, TFC, AWS a
 - AWS: the agent gets short-lived role credentials for the profiles you choose.
 - SSH: the agent logs in to the hosts you list, with the keys of your ssh-agent. The keys never enter the container.
 - MCP servers: the OAuth token stays on the host. A proxy adds it to requests.
-- Session control: add or remove AWS profiles, TFC teams, GitHub rules and SSH hosts while a session runs. Open a shell in its container.
+- Session control: add or remove AWS profiles, TFC teams, GitHub rules, SSH hosts and egress targets while a session runs. Open a shell in its container.
 - Your Claude settings, hooks and plugins in `~/.claude` cannot be changed from inside the container.
 
 ## What it protects and what not
@@ -125,6 +125,7 @@ stillsuit add github --last myorg/app read
 stillsuit add gitlab team/app write
 stillsuit add aws dev                  # adds a profile, or refreshes one the session has
 stillsuit add ssh deploy@build.example.com
+stillsuit add egress db.example.com:5432   # opens one more target
 stillsuit add dir ../shared-lib        # mounted read-only, without a restart, :rw for read-write
 stillsuit remove aws dev
 stillsuit remove dir ../shared-lib
@@ -317,8 +318,10 @@ Blocked targets go to the deny log, one dir per run next to the session log: `~/
 If something is blocked:
 
 1. Find the host in `decisions.jsonl` in the deny log dir.
-2. Put the entry in the config file, with the port from the log.
-3. Start a new session.
+2. Run `stillsuit add egress HOST:PORT` in another terminal, with the port from the log.
+3. Put the entry in the config file to keep it. After a failed start, for example a blocked mise download, only this step applies, because there is no running session.
+
+`stillsuit add egress ENTRY...`, `remove egress ENTRY...` and `list egress` change the list of a running session. The config file stays as it is. A session that started with `["*"]` has no list to change. `list egress` shows where the deny log is.
 
 Details: [docs/spec/egress.md](docs/spec/egress.md).
 

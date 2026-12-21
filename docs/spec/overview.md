@@ -13,7 +13,7 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
 - Network: blocked by default. The `egress` list opens targets by name or address, see [egress.md](egress.md).
 - Claude Code: works with a regular Anthropic subscription
-- Session control: change AWS profiles, GitHub rules, GitLab rules, SSH hosts and added dirs of a running session from the host, and open a shell in its container, see [control.md](control.md)
+- Session control: change AWS profiles, GitHub rules, GitLab rules, SSH hosts, added dirs and the egress list of a running session from the host, and open a shell in its container, see [control.md](control.md)
 - Works with and without an upstream proxy
 - macOS and Linux hosts, podman only (no docker)
 
