@@ -63,7 +63,7 @@ func TestControlChannelSteps(t *testing.T) {
 	if execBefore == nil {
 		t.Error("exec before the container answered")
 	}
-	if execDuring != nil || execName != "stillsuit-test" {
+	if execDuring != nil || execName != "stillsuit-test-2" {
 		t.Errorf("exec during the run: %q %v", execName, execDuring)
 	}
 	if _, err := c.Exec(t.Context(), "bash"); err == nil {
@@ -110,7 +110,7 @@ func TestControlExecChecksContainer(t *testing.T) {
 			if execErr == nil || !strings.Contains(execErr.Error(), tc.want) {
 				t.Errorf("exec: %v", execErr)
 			}
-			if !reflect.DeepEqual(asked, []string{"stillsuit-test"}) {
+			if !reflect.DeepEqual(asked, []string{"stillsuit-test-2"}) {
 				t.Errorf("asked podman for %v", asked)
 			}
 		})
@@ -242,7 +242,7 @@ func TestControlChannelRealServer(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v stderr=%q", code, err, stderr.String())
 	}
-	if during != nil || name != "stillsuit-test" {
+	if during != nil || name != "stillsuit-test-2" {
 		t.Errorf("command during the run: %q %v", name, during)
 	}
 	if !strings.Contains(r.log.String(), "control: exec bash\n") {
@@ -299,7 +299,7 @@ func TestControlKindOrder(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
-	want := []string{control.KindAWS, control.KindTFC, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}
+	want := []string{control.KindAWS, control.KindTFC, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir, control.KindEgress}
 	if got := r.controlConfig.Kinds.Names(); !reflect.DeepEqual(got, want) {
 		t.Errorf("kind order %v, want %v", got, want)
 	}

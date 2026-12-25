@@ -11,10 +11,13 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"stillsuit/internal/ghproxy/rules"
 )
 
 // policyError marks a tunnel target the proxy refuses.
@@ -23,9 +26,15 @@ type policyError struct{ msg string }
 func (e *policyError) Error() string { return e.msg }
 
 // tunnel connects the client to host:port without TLS termination and
-// without a token.
+// without a token. Only the tunnel hosts of rules on port 443 are served.
 func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, host, port string) {
 	addr := net.JoinHostPort(host, port)
+	if port != "443" || !rules.IsTunnelHost(strings.ToLower(host)) {
+		p.log.printf("ghproxy: deny tunnel %s rule=tunnel-target", clean(addr))
+		http.Error(w, "stillsuit: denied by GitHub proxy: tunnels go only to "+
+			rules.HostCodeload+":443 and "+rules.HostReleaseAssets+":443", http.StatusForbidden)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), handshakeTimeout)
 	up, err := p.dialTunnel(ctx, addr)
 	cancel()
@@ -77,26 +86,27 @@ func (p *Proxy) dialTarget(ctx context.Context, addr string) (net.Conn, error) {
 	if a, ok := p.cfg.dialOverride[addr]; ok {
 		return p.dialPlain(ctx, "tcp", a)
 	}
-	d := net.Dialer{
-		Timeout: handshakeTimeout,
-		Control: func(_, address string, _ syscall.RawConn) error {
-			h, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return &policyError{"bad address"}
-			}
-			ip, err := netip.ParseAddr(h)
-			if err != nil {
-				return &policyError{"bad address"}
-			}
-			ip = ip.Unmap()
-			if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
-				ip.IsMulticast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
-				return &policyError{"tunnels to loopback, link-local and multicast addresses are not allowed"}
-			}
-			return nil
-		},
-	}
+	d := net.Dialer{Timeout: handshakeTimeout, Control: checkDialAddr}
 	return d.DialContext(ctx, "tcp", addr)
+}
+
+// checkDialAddr is the dial control of dialTarget. It sees the address
+// after DNS.
+func checkDialAddr(_, address string, _ syscall.RawConn) error {
+	h, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return &policyError{"bad address"}
+	}
+	ip, err := netip.ParseAddr(h)
+	if err != nil {
+		return &policyError{"bad address"}
+	}
+	ip = ip.Unmap()
+	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
+		ip.IsMulticast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
+		return &policyError{"tunnels to loopback, link-local and multicast addresses are not allowed"}
+	}
+	return nil
 }
 
 // dialViaProxy opens a tunnel to target through an upstream HTTP proxy.

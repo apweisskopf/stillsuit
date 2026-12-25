@@ -20,6 +20,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. See [credentials.md](spec/credentials.md). | host |
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the ordered mount list of the project dir and the added dirs (planned by `internal/app`, `ro` dirs as plain `ro` binds) and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
+| Egress filter | In every session, except with the `egress` list `["*"]`: runs g0efilter in a holder container per session, writes its policy, waits for its health check and reloads it with `SIGHUP` after a change. The session container and the install step join its network namespace. g0efilter owns the kernel rules, DNS, the matching and the decision log. See [egress.md](spec/egress.md). | host starts it, g0efilter runs in the holder |
 | Control channel | Serves `control.sock` in the session dir. The stillsuit commands on the host use it to change a running session. Checks the uid of each peer and answers one request at a time. Writes the session record `session.json`. See [control.md](spec/control.md). | host |
 | Dir mount helper | Attaches and detaches added dirs in the running container, for `stillsuit add dir` and `remove dir`. Runs under `podman unshare`, clones the host dir there and attaches it in the mount namespace of the container. Pure Go. On Linux it is the stillsuit binary itself. On macOS it is a Linux build embedded in the binary and copied into the podman machine. Rootless podman only. See [container.md](spec/container.md#dirs-in-a-running-session). | host on Linux, the podman machine on macOS |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
@@ -59,7 +60,7 @@ git / gh
 - The `gh` wrapper in the image sets `HTTPS_PROXY` for `gh` only and a dummy `GH_TOKEN`.
 - The `glab` wrapper in the image sets `GITLAB_TOKEN` from the session token file for `glab` only. It also sets `GITLAB_SUBFOLDER` from `STILLSUIT_GITLAB_ROOT` when that is set. There is no GitLab proxy, see [gitlab.md](spec/gitlab.md#glab).
 - A GraphQL query is tied to a repo by each root field. For node ids the proxy asks GitHub for their repos in one call before it decides, see [github-proxy.md](spec/github-proxy.md).
-- Any other `CONNECT` target is a plain TCP tunnel. There is no TLS termination and no token.
+- `codeload.github.com:443` and `release-assets.githubusercontent.com:443` get a plain TCP tunnel. There is no TLS termination and no token. Any other `CONNECT` target is refused. The fixed host list lives in `internal/ghproxy/rules`.
 
 ### A write
 
@@ -105,10 +106,12 @@ start                                       stop (also after a failed start)
 2. open the log                                change, close the control channel
 3. read the remotes and check the pins,    2. remove the container
    preflight (GitLab host token from glab,
-   podman storage dirs, ro dir mounts),
+   podman storage dirs, ro dir mounts,
+   rootless podman 4.9, egress list),
    write the pin,
    print the start lines,
-   sweep dead sessions                      3. stop the GitHub proxy, the MCP proxy and the SSH agent filter
+   sweep dead sessions                      3. stop the GitHub proxy, the MCP proxy and the SSH agent filter, then the
+                                               egress filter holder
 4. create the session dir,                  4. revoke the GitLab session tokens
    write `session.json`                     5. delete the session dir, `stopping` last
 5. GitHub token, GitLab cleanup and mint,      before the lock is released
@@ -116,12 +119,17 @@ start                                       stop (also after a failed start)
    without a valid login)
 6. load CA, ensure image, note its ID,
    after a build remove old images and
-   stale mise volumes
+   stale mise volumes, open the listeners
+   of the GitHub proxy, the SSH agent
+   filter and the MCP proxy, start the
+   egress filter holder and wait until it
+   is ready
 7. read the host global mise tools, write
    their files, with a mise config or
    global tools: lock the mise
    volume, check use and stamp, wipe if
-   needed, run the install step
+   needed, run the install step (joins
+   the holder)
 8. AWS files, empty with no profile
 9. start the MCP proxy if a server is offered,
    Claude dir (needs the proxy port and key)
@@ -129,11 +137,12 @@ start                                       stop (also after a failed start)
 11. SSH dir, start the SSH agent filter, also with no SSH host
 12. start the control channel
 13. merge the contributions, check nested mounts on NFS
-14. run the container by image ID, release
-    the mise lock once it runs, and wait
+14. run the container by image ID (joins
+    the holder), release the mise lock
+    once it runs, and wait
 ```
 
-Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists. Stop step 2 also removes a leftover install step container. The mise volume stays.
+Each start step that sets something up registers its undo step. A failure undoes only what ran before it. Stop step 1 always runs first, once the session dir exists. Stop step 3 also removes the install step container, releases the mise volume lock and removes the egress filter holder, in this order. The mise volume stays.
 
 ### A command on a running session
 
@@ -299,13 +308,14 @@ container
    |                                   v
    |                               upstream proxy ----> GitHub
    |
-   '-- all other traffic ---------> upstream proxy ----> internet
-       HTTP_PROXY / HTTPS_PROXY      (container env, from the host)
+   '-- all other traffic ---------> egress filter ---> upstream proxy ----> internet
+       HTTP_PROXY / HTTPS_PROXY      (listed targets)     (container env, from the host)
 ```
 
 - GitHub entries are removed from `NO_PROXY` in the container, so git always uses the GitHub proxy.
 - Tunnels from the GitHub proxy go through the upstream proxy with their own `CONNECT`.
 - Without an upstream proxy, other traffic keeps its normal path.
+- The egress filter passes only the listed targets. The upstream proxy needs an `egress` entry, see [egress.md](spec/egress.md#the-list).
 
 ## Logging
 
@@ -352,14 +362,14 @@ MCP proxy and the access tokens
 
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
 - Writes: the project dir, the transcripts of this project and its own `HOME` volume. Shared Claude config and the AWS dir are read-only. Writes to `/opt/mise` go to an overlay layer and end with the container.
-- Reaches: the GitHub proxy, the SSH agent filter, the open network and the host loopback. Egress is not locked down. Without the proxy, GitHub requests carry no token.
+- Reaches: the GitHub proxy, the SSH agent filter and the MCP proxy. Also the targets on the `egress` list, see [egress.md](spec/egress.md). With the list `["*"]` egress is open, the host loopback included. Without the proxy, GitHub requests carry no token.
 - Read by the host: host git reads the remotes from the `.git/config` of the current dir, which the agent can write. git runs no hook or filter there. The pins file on the host catches a changed remote. Remote names and URLs are escaped before they are printed. For the SSH remote check, host git runs the two `get-url` calls a second time, like git in the container, with `safe.directory=*`. This is safe: it runs only after the calls with the full host config accepted the repo, `get-url` starts no hook, filter or `core.fsmonitor`, and its output is escaped before it is printed. Its failure only skips the check. See [current-repo.md](spec/current-repo.md).
 - Stays on the host: the GitHub token, the GitLab host token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login, the MCP tokens and client secrets and the session log.
 
 The control channel has its own boundary, the file system:
 
 - The container runs under the developer's uid on the host. A uid check cannot tell it from the host.
-- The socket and `session.json` are in the session dir, which is never mounted. A unix socket can only be reached through a path, so the container cannot reach it. Never a TCP port, the container reaches the host loopback.
+- The socket and `session.json` are in the session dir, which is never mounted. A unix socket can only be reached through a path, so the container cannot reach it. Never a TCP port, the container reaches the host loopback on listed ports, or with `["*"]`.
 - The state dir and the session dir are 0700, the socket is 0600. The command checks the owner and the mode before it connects.
 - The session checks the uid of each peer with the kernel, a second layer against other users.
 - Accepted risk: every process of the developer's user on the host can use the channel, also code the agent planted in the project dir. Such code can do more harm directly.
@@ -392,10 +402,17 @@ The MCP proxy has its own boundary, the session key:
 - The key is written to the generated `~/.claude.json` in the session dir, which only the container mounts, and to no env var. It goes to the log scrubber. No token or key reaches an answer body or the log.
 - Accepted risk: any process in the container can use the proxy with the key for the length of the session. See [mcp.md](spec/mcp.md#accepted-risks).
 
+The egress filter holder is a third container, next to the session container and the install step. Its run settings are in [egress.md](spec/egress.md#the-filter). Its trust boundary:
+
+- It runs g0efilter from the pinned image. No agent code runs in it.
+- It has `NET_ADMIN` and no other capability. It mounts only its policy and its log dir and gets no session env and no secret.
+- The session container and the install step join its network namespace, not its capabilities. They cannot change its kernel rules.
+- Accepted risk: a bug in g0efilter can open egress. See [egress.md](spec/egress.md).
+
 The mise install step is a second container, before the session container:
 
 - It runs `mise install` from the project config, which the agent can write. So it is as untrusted as the session.
-- It gets no session secret: no Claude token, no GitHub proxy, no GitLab token, no SSH agent filter, no git config. None of them is passed to it. The GitHub proxy and the SSH agent filter do not run yet.
+- It gets no session secret: no Claude token, no GitHub proxy, no GitLab token, no SSH agent filter, no git config. None of them is passed to it. The listeners of the GitHub proxy and the SSH agent filter are open, but they do not serve yet.
 - It mounts the project dir read-only and only the mise volume of this project dir read-write. With global tools it also mounts a generated copy of the `[tools]` table and the global lockfile read-only. The host mise dir is never mounted. A planted binary reaches only later sessions of the same project dir. So the volume content is untrusted, even though it lives in a podman storage dir on the host.
 - The session sees the volume only through an overlay, so the session, which has the secrets, never writes it.
 - The stamp that says the volume is current lives on the host, outside every mount. The install step cannot forge it.
@@ -413,12 +430,12 @@ Naming: the code, the docs and the CLI use `tfc` and TFC, the old name Terraform
 | --- | --- |
 | `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove`, `exec`, `prune` and `login`. A `kindCmd` per kind holds the values and the output of that kind |
 | `internal/app` | start and stop order, preflight, the mise volume step of the start (read of the host global tools and their generated files, lock, in-use and stamp check, wipe, install step, lock release once the container runs) and the volume prune after a build, the pin check, the placeholder sets and the start lines of the current repo (read once, handed to `ghproxy/rules` and `gitlab`), project and added dir guard, the mode suffix of `--add-dir` and of `add dir` (`ParseDirMode`) and the overlap planner that gives each dir its mode and mount and orders the mounts, the preflight check that refuses a `ro` added dir with a mount below it (the host mounts from `/proc/self/mountinfo` on Linux, the shares from the podman machine config on macOS), finding the known_hosts files with `ssh -G` |
-| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic), the placeholder names and the `mcp_servers` list |
+| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic), the placeholder names, the `mcp_servers` list and the `egress` list |
 | `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the remote that messages name per repo, builds the `@origin` and `@remotes` sets, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
 | `internal/session` | session dir, lock, log, sweep, shared types |
 | `internal/control` | control channel: server, client transport, session record, kind registry |
 | `internal/ghproxy` | GitHub proxy |
-| `internal/ghproxy/rules` | request rules and the GitHub name rules, no I/O |
+| `internal/ghproxy/rules` | request rules, the GitHub name rules and the fixed GitHub host list, no I/O |
 | `internal/ghproxy/fakegithub` | fake GitHub for tests |
 | `internal/sshagent` | SSH agent filter, host agent connection, known_hosts lookup, the `ssh` kind of the control channel |
 | `internal/sshagent/rules` | bind and sign checks, no I/O |
@@ -439,6 +456,7 @@ Naming: the code, the docs and the CLI use `tfc` and TFC, the old name Terraform
 | `internal/hostclient` | HTTP client of the host API calls, shared by `gitlab` and `tfc`: upstream proxy, CA roots, no redirects, timeout per call, body cap |
 | `internal/tfc` | TFC team tokens: personal token read, account check, team lookup, mint, the files of the `tfc/` dir and the default rule, remove, deletes at exit |
 | `internal/container` | container run, with the read-only mount and env for the global mise config in the install step and the session |
+| `internal/egress` | egress filter adapter: the pinned g0efilter image, the holder run args and env, the policy file, the health check and the reload with `SIGHUP`. No other package knows g0efilter |
 | `internal/misevol` | mise volume store: the volume name from the project dir, label, create, wipe, the in-use check, the stamp files, the volume lock and prune with the stale rule. Runs no container. The podman calls are behind the `misevol.Podman` interface |
 | `internal/miseglobal` | host global mise tools: finds the host mise dir, the host file and its lockfile from the host env and the home dir, with symlinks resolved, and returns the refused dirs. Reads the `[tools]` table of the host file with a TOML library and runs no mise. Writes `mise/` and `mise-install/` into the session dir |
 | `internal/dirmount` | dir mount helper: the request and result types, the helper mode with the Linux mount calls, the runner that starts the helper under `podman unshare` on Linux, and the runner that copies it into the podman machine and starts it there on macOS. `cmd/dirhelper` is the helper alone. The mise task `build-helper` cross-compiles it for Linux amd64 and arm64 into `internal/dirmount/helpers/`, which git ignores. The macOS build embeds both |
@@ -456,6 +474,7 @@ Import rules:
 - The placeholder sets reach `internal/ghproxy/rules` in its own `rules.Config`, as plain lists of repos per placeholder. `internal/ghproxy` passes them through and keeps them when the rules change during the session. Neither imports `internal/currentrepo`.
 - `internal/ghproxy/rules` is pure. For a GraphQL mutation, or a query with node ids (`node`, `nodes`, `isRequired`), it returns "needs lookup" with the node ids and types. `internal/ghproxy` does the upstream lookup, owns the cache, and calls `rules` again with the repo.
 - `internal/container` imports only `internal/session` and `internal/proxyenv`. It takes the merged `Contribution` and knows nothing about the other components.
+- `internal/egress` imports no other stillsuit package. It takes the entries, the network args, the resolver, the dirs, the session label and the holder name as plain values. A swap of the filter replaces this package and its tests.
 - `internal/misevol` imports only `internal/session`, for the state dir and `EnsurePrivateDir`. The name prefix, the label key, the image repo of the stale rule and the dir of the lock and stamp files come in its `Config`. Tests use `misevol.TestConfig`, with the `stillsuit-test` names and their own dir. Under the `integration` build tag its tests import `internal/image` for the shared test image.
 - `internal/image` imports `internal/proxyenv`. Its tests also import `internal/ca`, `internal/container`, `internal/session` and `internal/gitlab`, to check that the files in the image use the same constants as the Go code. Under the `integration` build tag the package imports `internal/ca` for the test image helpers `TestCA`, `TestProxyCA` and `TestImage`.
 - `internal/gitlab` imports `internal/config` for the `gitlab` section and `internal/session` for the session id, the liveness check of the sweep and the `Contribution` it returns. It may import `internal/hostclient` for the host API client and `internal/logscrub` for the log writer. It does not import `internal/ghproxy` or `internal/currentrepo`. It takes the placeholder sets as plain lists and the current repo projects as its own `Repo` list. `internal/gitlab/rules` imports no other stillsuit package.
@@ -473,7 +492,7 @@ Import rules:
 - `internal/miseglobal` imports no other stillsuit package. It takes the host env as a function and the home dir as a value, so tests pass fakes and never read the real host config. Its warning holds only the file name and the line, never the error text of the TOML library. `internal/app` calls it for the refused dir check at start and at `add dir`, and at step 10 to read the host file and write the session dir files.
 - `internal/dirmount` imports no other stillsuit package. The mount calls are Linux only, behind a build tag. Other builds compile, and their helper mode fails. Under the `integration` build tag its tests import `internal/image` for the shared test image. `cmd/stillsuit` imports it to switch into helper mode on `STILLSUIT_DIR_HELPER`, before any argument parsing.
 - `internal/app` owns the `dir` kind and the start record. The kind keeps each dir with its mode and mount id. After a `ro` dir over the project dir, the project dir has the id of its clone, and the outer dir keeps the id below it for its remove. It runs the helper through `dirmount.Runner`. On Linux that is `dirmount.Unshare`. On macOS it is `dirmount.NewMachine`, made at the record step when a helper is embedded. Other builds have no runner, so their dir changes fail. The test binary of `internal/app` also switches into helper mode, because the integration sessions run the start record with it.
-- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. It imports `internal/picker` for the menus and `picker.Sanitize` for lines that it writes as is. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `gitlab` command side imports `internal/config` for the rule checks and `internal/gitlab` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types. The `tfc` command side imports `internal/config` for the team rule and `internal/tfc` for its payload types. `prune` imports `internal/misevol`. `login` imports `internal/config` to read the config file and `internal/mcplogin` and `internal/mcptoken` for the flow.
+- `cmd/stillsuit` imports `internal/control` and `internal/session` for the session commands. It imports `internal/picker` for the menus and `picker.Sanitize` for lines that it writes as is. A kind adds its command side as a `kindCmd` in its own file there, and `internal/control` never knows it. The `github` command side imports `internal/config` for the rule checks and `internal/ghproxy` for its payload types. The `gitlab` command side imports `internal/config` for the rule checks and `internal/gitlab` for its payload types. The `aws` command side imports `internal/awscreds` for the export, the name check and the payload types. The `ssh` command side imports `internal/config` for the entry rules and `internal/sshagent` for its payload types. The `egress` command side imports `internal/config` for the entry rules and `internal/app` for its payload types. The `tfc` command side imports `internal/config` for the team rule and `internal/tfc` for its payload types. `prune` imports `internal/misevol`. `login` imports `internal/config` to read the config file and `internal/mcplogin` and `internal/mcptoken` for the flow.
 - `internal/awscreds` imports `internal/session` and `internal/control`, for the `aws` kind.
 - `internal/control` imports only `internal/session`, for the session dir path and the lock probe of the sweep (`session.Running`). The packages that own a kind implement `control.Kind`, and `internal/app` registers them. `internal/control` imports none of them.
 - `internal/currentrepo` imports `internal/config` for the `gitlab` host and the placeholder names, `internal/session` for the `insteadOf` rewrites of the container (`GitHubRewrites`, `GitLabRewrites`), which `internal/container` and `internal/gitlab` use too, `internal/ghproxy/rules` for the GitHub owner and repo name rules (`ValidOwner`, `ValidRepo`), so the URL parser and the proxy apply the same rules, and `internal/filelock` for the pins lock. `rules` stays pure and imports no other stillsuit package. `internal/ghproxy/rules`, `internal/gitlab` and `internal/gitlab/rules` do not import `currentrepo`. They take the placeholder sets as plain lists of paths keyed by placeholder, and `internal/gitlab` the current repo projects in its own type. `internal/app` converts. `internal/app` reads the remotes once and builds the sets and the start lines from that read. That read runs the `get-url` calls a second time for the container view of the URLs, which only the SSH remote check uses. The sets never come from that second view.

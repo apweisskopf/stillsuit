@@ -70,8 +70,8 @@ func TestSSHStepsOrderAndCleanup(t *testing.T) {
 	}
 	want := []string{
 		"open log", "repo check", "preflight", "container sweep", "sweep", "session", "record",
-		"ghtoken", "token", "ca", "image", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control",
-		"run", "dir rootless", "dir record", "stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log",
+		"ghtoken", "token", "ca", "image", "egress net", "holder", "aws", "claudedir", "proxy", "sshdir", "ssh filter", "control",
+		"run", "dir record", "stopping", "close control", "rm stillsuit-test-2", "close ssh filter", "close proxy", "rm holder", "close log",
 	}
 	if !reflect.DeepEqual(r.events, want) {
 		t.Errorf("events:\n got %v\nwant %v", r.events, want)
@@ -105,9 +105,9 @@ func TestFailingSSHStepCleansUpWhatWasSetUp(t *testing.T) {
 		failAt  string
 		cleanup []string
 	}{
-		{"sshdir", []string{"stopping", "close proxy", "close log"}},
-		{"ssh filter", []string{"stopping", "close proxy", "close log"}},
-		{"run", []string{"stopping", "close control", "rm stillsuit-test", "close ssh filter", "close proxy", "close log"}},
+		{"sshdir", []string{"stopping", "close proxy", "rm holder", "close log"}},
+		{"ssh filter", []string{"stopping", "close proxy", "rm holder", "close log"}},
+		{"run", []string{"stopping", "close control", "rm stillsuit-test-2", "close ssh filter", "close proxy", "rm holder", "close log"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.failAt, func(t *testing.T) {
@@ -127,7 +127,7 @@ func TestFailingSSHStepCleansUpWhatWasSetUp(t *testing.T) {
 			if _, err := os.Stat(r.session.Dir); !os.IsNotExist(err) {
 				t.Error("session dir still exists")
 			}
-			if !strings.Contains(stderr, "log: /fake/log") {
+			if !strings.Contains(stderr, "log: "+r.logPath) {
 				t.Errorf("stderr lacks the log path: %q", stderr)
 			}
 		})
@@ -184,10 +184,10 @@ func TestSSHRelayExitMessage(t *testing.T) {
 	if code != 122 || err == nil || !strings.Contains(err.Error(), "SSH relay in the container did not start") {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
-	if !strings.Contains(stderr, "log: /fake/log") {
+	if !strings.Contains(stderr, "log: "+r.logPath) {
 		t.Errorf("stderr lacks the log path: %q", stderr)
 	}
-	if !contains(r.events, "close ssh filter") || !contains(r.events, "rm stillsuit-test") {
+	if !contains(r.events, "close ssh filter") || !contains(r.events, "rm stillsuit-test-2") {
 		t.Errorf("events: %v", r.events)
 	}
 
@@ -247,7 +247,7 @@ func TestPreflightSSH(t *testing.T) {
 		fake = &fakeSSHG{}
 		return env{
 			lookPath: func(string) (string, error) { return "/bin/x", nil },
-			run:      func(context.Context, string, ...string) (string, error) { return "", nil },
+			run:      func(context.Context, string, ...string) (string, error) { return "true 5.7.0", nil },
 			stat:     func(string) (os.FileInfo, error) { return nil, nil },
 			getenv: func(k string) string {
 				if k == "SSH_AUTH_SOCK" {
@@ -290,7 +290,7 @@ func TestPreflightSSH(t *testing.T) {
 		e := base(home)
 		var socket string
 		e.checkAgent = func(s string) (int, error) { socket = s; return 2, nil }
-		got, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, nil)
+		got, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,12 +325,12 @@ func TestPreflightSSH(t *testing.T) {
 		e := base(t.TempDir())
 		e.checkAgent = func(string) (int, error) { panic("agent asked without SSH hosts") }
 		e.sshG = func(context.Context, string, ...string) (string, string, error) { panic("ssh -G without SSH hosts") }
-		got, _, err := preflight(t.Context(), e, Options{Home: t.TempDir()}, nil, nil)
+		got, _, err := preflight(t.Context(), e, Options{Home: t.TempDir(), Egress: testEgress}, nil, nil)
 		if err != nil || got.agentSocket != "/host/agent.sock" || len(got.hostKeys) != 0 || len(got.warnings) != 0 {
 			t.Errorf("setup %+v, err %v", got, err)
 		}
 		e.getenv = func(string) string { return "" }
-		if got, _, err := preflight(t.Context(), e, Options{Home: t.TempDir()}, nil, nil); err != nil || got.agentSocket != "" {
+		if got, _, err := preflight(t.Context(), e, Options{Home: t.TempDir(), Egress: testEgress}, nil, nil); err != nil || got.agentSocket != "" {
 			t.Errorf("unset: setup %+v, err %v", got, err)
 		}
 	})
@@ -338,7 +338,7 @@ func TestPreflightSSH(t *testing.T) {
 	t.Run("keys from a global file", func(t *testing.T) {
 		home := t.TempDir()
 		writeFile(t, filepath.Join(home, "etc", "ssh_known_hosts2"), line("build.example.com")+line("[git.example.com]:2222"))
-		got, _, err := preflight(t.Context(), base(home), Options{Home: home, SSHHosts: hosts}, nil, nil)
+		got, _, err := preflight(t.Context(), base(home), Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +352,7 @@ func TestPreflightSSH(t *testing.T) {
 		writeKnownHosts(t, home, line("build.example.com")+line("[git.example.com]:2222"))
 		e := base(home)
 		e.checkAgent = func(string) (int, error) { return 0, nil }
-		got, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, nil)
+		got, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -367,7 +367,7 @@ func TestPreflightSSH(t *testing.T) {
 		e := base(home)
 		e.getenv = func(string) string { return "" }
 		e.checkAgent = func(string) (int, error) { panic("agent asked without a socket") }
-		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, nil)
+		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "SSH_AUTH_SOCK is unset or empty") {
 			t.Errorf("err = %v", err)
 		}
@@ -380,7 +380,7 @@ func TestPreflightSSH(t *testing.T) {
 		e.checkAgent = func(s string) (int, error) {
 			return 0, errors.New("ssh-agent at " + s + " does not answer: timeout")
 		}
-		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, nil)
+		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "ssh-agent at /host/agent.sock does not answer") {
 			t.Errorf("err = %v", err)
 		}
@@ -389,7 +389,7 @@ func TestPreflightSSH(t *testing.T) {
 	t.Run("one line per entry without a key", func(t *testing.T) {
 		home := t.TempDir()
 		writeKnownHosts(t, home, line("other.example.com"))
-		_, _, err := preflight(t.Context(), base(home), Options{Home: home, SSHHosts: hosts}, nil, nil)
+		_, _, err := preflight(t.Context(), base(home), Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		if err == nil {
 			t.Fatal("no error")
 		}
@@ -411,7 +411,7 @@ func TestPreflightSSH(t *testing.T) {
 		ca, revoked := newHostKey(t), newHostKey(t)
 		writeKnownHosts(t, home, "@cert-authority *.example.com,[*.example.com]:* "+string(ssh.MarshalAuthorizedKey(ca))+
 			"@revoked * "+string(ssh.MarshalAuthorizedKey(revoked)))
-		got, _, err := preflight(t.Context(), base(home), Options{Home: home, SSHHosts: hosts}, nil, nil)
+		got, _, err := preflight(t.Context(), base(home), Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -427,7 +427,7 @@ func TestPreflightSSH(t *testing.T) {
 		home := t.TempDir()
 		e := base(home)
 		e.getenv = func(string) string { return "" }
-		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, nil)
+		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		if err == nil {
 			t.Fatal("no error")
 		}
@@ -450,7 +450,7 @@ func TestPreflightSSH(t *testing.T) {
 		e.loadHostKeys = func([]sshagent.HostFiles, []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys without files")
 		}
-		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, nil)
+		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		if err == nil || err.Error() != "ssh not found in PATH, it is needed to find the known_hosts files of the SSH hosts" {
 			t.Errorf("want one line for all entries: %v", err)
 		}
@@ -469,7 +469,7 @@ func TestPreflightSSH(t *testing.T) {
 		}
 		var loaded []config.SSHHost
 		loadedFor(&e, &loaded)
-		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, nil)
+		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		want := "ssh host git@git.example.com:2222: ssh -G failed: bad config line"
 		if err == nil || err.Error() != want {
 			t.Errorf("err = %v, want %q", err, want)
@@ -492,7 +492,7 @@ func TestPreflightSSH(t *testing.T) {
 		}
 		var loaded []config.SSHHost
 		loadedFor(&e, &loaded)
-		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, nil)
+		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, nil)
 		want := "ssh host deploy@build.example.com: no known_hosts file is set, UserKnownHostsFile and GlobalKnownHostsFile are none"
 		if err == nil || err.Error() != want {
 			t.Errorf("err = %v, want %q", err, want)
@@ -511,7 +511,7 @@ func TestPreflightSSH(t *testing.T) {
 		e.loadHostKeys = func([]sshagent.HostFiles, []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys with a writable path")
 		}
-		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, []string{project, added})
+		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, []string{project, added})
 		if err == nil {
 			t.Fatal("no error")
 		}
@@ -541,7 +541,7 @@ func TestPreflightSSH(t *testing.T) {
 		e.loadHostKeys = func([]sshagent.HostFiles, []ssh.PublicKey) ([]sshagent.HostKeys, []ssh.PublicKey, []error) {
 			panic("loadHostKeys with a writable path")
 		}
-		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts}, nil, []string{project, claudeProj})
+		_, _, err := preflight(t.Context(), e, Options{Home: home, SSHHosts: hosts, Egress: testEgress}, nil, []string{project, claudeProj})
 		if err == nil {
 			t.Fatal("no error")
 		}

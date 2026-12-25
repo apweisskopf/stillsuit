@@ -2,15 +2,14 @@ package container
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"runtime"
 	"strings"
 	"time"
 )
 
-// Platform holds the host differences that change the podman args. BuildArgs
-// reads it from Spec, so tests set it directly. Run fills it with
-// HostPlatform if it is the zero value.
+// Platform holds the host differences that change the podman args.
 type Platform struct {
 	// PastaLoopback is true on Linux. The container then gets pasta with
 	// the host loopback mapped to HostLoopbackAddr, and
@@ -37,7 +36,7 @@ const HostLoopbackAddr = "169.254.1.2"
 const gatewayGuestAddr = "169.254.1.3"
 
 // NetworkArgs returns the podman network args of p. It is empty if p has
-// none. BuildArgs and the integration tests use it, so the args have one
+// none. OpenNetwork and the integration tests use it, so the args have one
 // source.
 func NetworkArgs(p Platform) []string {
 	if !p.PastaLoopback {
@@ -51,6 +50,45 @@ func NetworkArgs(p Platform) []string {
 	}
 	return []string{"--network", pasta,
 		"--add-host", hostName + ":" + HostLoopbackAddr}
+}
+
+// DNSForwardAddr is the pasta DNS forward of the egress filter holder on
+// Linux. Pasta sends the queries to the host resolver. The holder sends the
+// queries it allows there.
+const DNSForwardAddr = "169.254.1.1"
+
+// HolderNetworkArgs returns the network args of the egress filter holder:
+// those of the session plus IPv4 only and the pasta DNS forward. It is
+// empty if p has none.
+func HolderNetworkArgs(p Platform) []string {
+	args := NetworkArgs(p)
+	if args == nil {
+		return nil
+	}
+	// The gateway form has -4 already.
+	if !p.PastaGateway {
+		args[1] += ",-4"
+	}
+	args[1] += ",--dns-forward," + DNSForwardAddr
+	return args
+}
+
+// Network is the network of a container. The zero value is an error, so a
+// forgotten value never means open network.
+type Network struct {
+	set  bool
+	args []string
+}
+
+var errNoNetwork = errors.New("container: no network is set")
+
+// OpenNetwork returns the network of a host with platform p, unfiltered.
+func OpenNetwork(p Platform) Network { return Network{true, NetworkArgs(p)} }
+
+// JoinNetwork returns the network namespace of the egress filter holder.
+// The container gets no network args of its own.
+func JoinNetwork(holder string) Network {
+	return Network{true, []string{"--network", "container:" + holder}}
 }
 
 // DetectPlatform returns the Platform of a host. goos is runtime.GOOS.

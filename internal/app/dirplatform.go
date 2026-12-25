@@ -19,8 +19,6 @@ import (
 // dirPlatform is the platform side of the dir kind: podman, the dir mount
 // helper and the machine shares. Tests replace it.
 type dirPlatform struct {
-	// rootless asks podman whether it runs rootless.
-	rootless func(ctx context.Context) (bool, error)
 	// pid returns the pid of the container init. It is 0 while the
 	// container does not run.
 	pid func(ctx context.Context, name string) (int, error)
@@ -48,10 +46,9 @@ func (p dirPlatform) builtIn() bool { return p.runner != nil || p.machine != nil
 // setDirRunner.
 func realDirPlatform() dirPlatform {
 	p := dirPlatform{
-		rootless: podmanRootless,
-		pid:      containerPid,
-		poll:     200 * time.Millisecond,
-		storage:  storageDirsOn(runtime.GOOS, podmanStorageDirs),
+		pid:     containerPid,
+		poll:    200 * time.Millisecond,
+		storage: storageDirsOn(runtime.GOOS, podmanStorageDirs),
 	}
 	setDirRunner(&p)
 	return p
@@ -80,21 +77,6 @@ func podmanOutputWithin(ctx context.Context, timeout time.Duration, args ...stri
 		return "", fmt.Errorf("podman %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return string(out), nil
-}
-
-// podmanRootless asks `podman info` for the rootless mode.
-func podmanRootless(ctx context.Context) (bool, error) {
-	out, err := podmanOutput(ctx, "info", "--format", "{{.Host.Security.Rootless}}")
-	if err != nil {
-		return false, err
-	}
-	switch strings.TrimSpace(out) {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
-	}
-	return false, fmt.Errorf("podman info: unexpected rootless value %q", strings.TrimSpace(out))
 }
 
 // podmanStorageDirs asks one `podman info` for the storage dirs: graphroot

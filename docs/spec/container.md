@@ -1,6 +1,6 @@
 # Container
 
-The container runs `claude` from the [image](image.md) with the project dir and the added dirs mounted. Every run starts from the image. Nothing survives except the mounted host dirs. With rootless podman, dirs can be added and removed while it runs, see [Dirs in a running session](#dirs-in-a-running-session).
+The container runs `claude` from the [image](image.md) with the project dir and the added dirs mounted. Every run starts from the image. Nothing survives except the mounted host dirs. Dirs can be added and removed while it runs, see [Dirs in a running session](#dirs-in-a-running-session).
 
 ## Run settings
 
@@ -16,6 +16,7 @@ The container runs `claude` from the [image](image.md) with the project dir and 
 | `-i` | always | |
 | `-t` | only if stdin and stdout are both terminals | with a pipe the output would get CRLF and escapes |
 | `--workdir <project>` | the resolved project path | |
+| `--network container:<holder>` | always, except with [open egress](egress.md#what-it-does), in place of the network args of [Linux](#linux) | the container gets the network of the egress filter, see [Network](#network) |
 | image | the full image ID from the image check at start, not the tag | the mise install step and the session run the same image, see [Install step](#install-step) |
 
 Claude Code runs in auto mode. It does not prompt, but a classifier blocks risky actions. The container is the boundary. Auto mode is a second layer.
@@ -124,14 +125,14 @@ Tests never touch real volumes or real lock and stamp files:
 
 At every start with a mise config or global tools, a separate container runs `mise install` into the volume. Then it exits. With a current volume and no config change it has nothing to do and takes a fraction of a second.
 
-It runs after the image check and the cleanup of old images and volumes. The AWS files, the GitHub proxy and the SSH agent filter do not exist yet. See [session.md](session.md#start) step 10.
+It runs after the image check and the cleanup of old images and volumes. The AWS files do not exist yet. The listeners of the GitHub proxy and the SSH agent filter are open, but they do not serve yet. See [session.md](session.md#start) step 10.
 
 Container:
 
 - the image ID checked at start, not the tag. The session container uses the same ID
 - the same run settings as the session: `--rm`, `--init`, `--userns=keep-id`, `--user UID:GID`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--http-proxy=false`, the session label and a random `stillsuit-` name. So the sweep removes a container left by a crashed start
 - no stdin and no `-t`. Its stdout and stderr both go to the stderr of stillsuit, as the start install does
-- the same network settings as the session, so an upstream proxy on the host loopback works, see [Network](#network)
+- the same network settings as the session, so an upstream proxy on the host loopback works, see [Network](#network). It joins the egress filter holder like the session and gets the same list. See [egress.md](egress.md#start) for a failed install
 - `--workdir` is the resolved project dir
 - it runs `mise install` directly, not the start script
 
@@ -168,7 +169,7 @@ Env:
 - the upstream proxy variables, by the same rules as the session, see [Upstream proxy env](#upstream-proxy-env)
 - the image env, such as `MISE_DATA_DIR` and `PATH`
 
-No session secret reaches it. No Claude token, no GitHub proxy URL or password, no GitLab token, no SSH agent filter address or password, no git config. The GitHub proxy and the SSH agent filter do not run yet at this point.
+No session secret reaches it. No Claude token, no GitHub proxy URL or password, no GitLab token, no SSH agent filter address or password, no git config. The GitHub proxy and the SSH agent filter do not serve yet at this point.
 
 The trust and ceiling rules are the same as for the start install. Implicit parent dirs under `HOME` are root-owned here too. So a project dir under `~/.local` or `~/.cache` fails the install step, as it fails the start install, see [Home dir](#home-dir).
 
@@ -523,7 +524,7 @@ macOS: in the podman machine, as its user.
 
 #### Record at start
 
-After the container starts, the session runs the helper once, on rootless podman only, see [session.md](session.md#start). The session keeps the result in memory. `session.json` does not change.
+After the container starts, the session runs the helper once, see [session.md](session.md#start). The session keeps the result in memory. `session.json` does not change.
 
 - The session records the pid of the container init and the id of its mount namespace.
 - Every later run gets both. After it entered the namespace, the helper compares its own mount namespace with the recorded id. On a mismatch it stops before any change and the add or remove fails with exit code 1. So a pid that the kernel gave to another process cannot point the helper at another namespace.
@@ -537,14 +538,12 @@ After the container starts, the session runs the helper once, on rootless podman
   - a share covers the dir of the helper copy: the message says so, with the reason `helper-shared`
 - A copy error or a copy timeout at the record ends dir changes for the session. Start a new session. The copy stays in the machine, so this is rare.
 - A start dir with no mount id cannot be removed. `remove dir` refuses it with exit code 1, see [control.md](control.md#remove-dir).
-- On macOS the record also reads the machine shares once, after the rootless check. A failed read fails the record. Every later `add dir` and `remove dir` then fails with exit code 1 and the reason `machine-config`. The message is the error of the read, and it names the config file when that is the problem.
+- On macOS the record also reads the machine shares once. A failed read fails the record. Every later `add dir` and `remove dir` then fails with exit code 1 and the reason `machine-config`. The message is the error of the read, and it names the config file when that is the problem.
 - A record that the end of the container cuts off logs a cancelled line.
 - Without a helper runner the record is skipped and the session log says so. Dir changes then fail, see above.
-- With rootful podman the step does not run. Dir changes fail there anyway.
 
 #### Rules
 
-- Rootless podman only. stillsuit asks `podman info` for the mode. With rootful podman the dir commands fail, see [control.md](control.md#directories).
 - The container keeps `--cap-drop=ALL` and `--security-opt=no-new-privileges`. The helper is not a process of the container. Only the session starts it, never a process in the container.
 - The path in the container is the resolved host path, as at start. Missing dirs on the way are created in the container, with mode 0755.
 - The path in the container is walked without following symlinks, also not `/proc` magic links. A symlink on the way fails the add with exit code 1. The agent controls the file system of the container and could otherwise point the mount, or a detach, at another place.
@@ -698,11 +697,13 @@ Rules:
 
 ## Network
 
-No egress lockdown. Only git and gh traffic to GitHub goes through the GitHub proxy. All other traffic keeps its normal path. So anything readable in the container can leak, see [overview.md](overview.md).
+The container and the install step join the network namespace of the egress filter holder with `--network container:<holder>`. They get no network args of their own, the holder has them. They reach only the targets on the `egress` list and the stillsuit services, see [egress.md](egress.md).
 
-The container reaches the host loopback through `host.containers.internal`. The GitHub proxy, the MCP proxy and the SSH agent filter listen on `127.0.0.1` only.
+With the list `["*"]` egress is open. There is no holder and every host is reachable. git and gh traffic to GitHub goes through the GitHub proxy in every session. All other traffic keeps its normal path. Anything readable in the container can leak to every host it reaches, see [overview.md](overview.md).
 
-SSH to the allowed hosts goes out directly, like all other traffic. The agent filter decides which logins can be signed, see [ssh.md](ssh.md).
+The container reaches the host loopback through `host.containers.internal`, but only the listed loopback ports and the stillsuit services. With open egress it reaches every port. The GitHub proxy, the MCP proxy and the SSH agent filter listen on `127.0.0.1` only.
+
+SSH to the allowed hosts goes out directly, like all other traffic. Each SSH host needs an `egress` entry for its port. The agent filter decides which logins can be signed, see [ssh.md](ssh.md).
 
 ### Upstream proxy env
 
@@ -713,6 +714,7 @@ SSH to the allowed hosts goes out directly, like all other traffic. The agent fi
 - `NO_PROXY` and `no_proxy` get the same value. It comes from `NO_PROXY`, else `no_proxy`. The entries `github.com`, `api.github.com`, `uploads.github.com`, `.github.com` and `*.github.com` are removed, so git always uses the GitHub proxy. `host.containers.internal` is added. It covers the MCP proxy, so claude reaches it directly.
 - Nothing is set when the host has no proxy variable. A host `NO_PROXY` alone is not passed.
 - If the upstream proxy inspects TLS, set `proxy_ca_file`, see [image.md](image.md).
+- An upstream proxy needs an `egress` entry with its port. On the host loopback this is a loopback entry such as `localhost:3128`. It is not implicit. The env does not depend on the list.
 
 ## Platforms
 
@@ -720,7 +722,7 @@ SSH to the allowed hosts goes out directly, like all other traffic. The agent fi
 | --- | --- | --- |
 | Runtime | podman machine, which must share the home dir (the default) | rootless podman with pasta |
 | Reach the host loopback | `host.containers.internal` is forwarded to the host loopback by gvproxy | stillsuit adds the pasta mapping below |
-| Tested | yes | Ubuntu 26.04 with podman 5.7, all integration tests pass. Ubuntu 24.04 with podman 4.9, the container integration tests from before the mise volume passed, the mise volume tests did not run, and a manual check of a named volume mounted `:O` passed (nested, rootless, `--userns=keep-id`). SELinux hosts are not supported |
+| Tested | yes | Ubuntu 26.04 with podman 5.7, all integration tests pass. Ubuntu 24.04 with podman 4.9.3, the full integration suite passes, mise volume tests included, and a manual check of a named volume mounted `:O` passed (nested, rootless, `--userns=keep-id`). SELinux hosts are not supported |
 
 ### macOS
 
@@ -753,7 +755,7 @@ stillsuit checks the pasta that podman runs, from `podman info`. That one may be
 Rules:
 
 - The proxy and the SSH agent filter still listen on `127.0.0.1` only. Binding them to a non-loopback address is ruled out.
-- Accepted risk: the container can reach every service on the host loopback, not only the stillsuit proxy. This is the same as on macOS. The proxy tunnel still refuses loopback targets.
+- Accepted risk: with open egress the container can reach every service on the host loopback, not only the stillsuit proxy, see [egress.md](egress.md#accepted-risks). The proxy tunnel still refuses loopback targets.
 - Pasta is required. Podman fails with its own error if it is missing.
 - The first container start after an image rebuild is slow. Podman chowns the image for `keep-id` (`storage-chown-by-maps`). Later starts are fast. The delay is not measured yet.
 - Files created in the project dir and in `rw` added dirs belong to the developer, and `HOME` is writable. The container integration tests check both on Ubuntu.

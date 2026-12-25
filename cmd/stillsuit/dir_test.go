@@ -204,13 +204,13 @@ func TestDirAddPrompt(t *testing.T) {
 	if !strings.Contains(e.errb.String(), "Dir to add (path, :rw for read-write): ") || !reflect.DeepEqual(e.k.adds, []app.DirAddArgs{{Dirs: []app.DirArg{{Path: e.shared, Mode: "rw"}}}}) {
 		t.Errorf("stderr %q, sent %+v", e.errb.String(), e.k.adds)
 	}
-	// dir is the last kind in the menu. This session has no gitlab section.
+	// egress follows dir in the menu. This session has no gitlab section.
 	e.k.adds = nil
 	e.script(pickItem(3))
 	if code := e.run("../shared\n", "add"); code != 0 || len(e.k.adds) != 1 {
 		t.Errorf("code %d, %q", code, e.errb.String())
 	}
-	e.wantMenu(0, "Add what?", "aws", "github", "ssh", "dir")
+	e.wantMenu(0, "Add what?", "aws", "github", "ssh", "dir", "egress")
 	// A bad answer sends nothing. No answer aborts.
 	e.k.adds = nil
 	if code := e.run("nope\n", "add", "dir"); code != 2 || len(e.k.adds) != 0 {

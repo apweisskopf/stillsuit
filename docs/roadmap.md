@@ -6,6 +6,9 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 
 - Pin the base image by digest.
 - Pin the apt key fingerprints and verify the AWS CLI signature.
+- gh downloads that redirect to storage hosts outside GitHub, such as Actions artifacts and run logs. Today the GitHub proxy tunnels only to the fixed GitHub host list, so they fail, see [spec/egress.md](spec/egress.md#github-hosts).
+- An upstream g0efilter option to refuse unlisted names before it forwards them, a small change in its DNS handler. Then use it, so that DNS query names no longer leave the session, see [spec/egress.md](spec/egress.md#accepted-risks).
+- Open egress for configured services automatically: the Claude API, GitLab, SSH hosts, AWS and TFC. For example with words in the `egress` list such as `<claude>` or `<github>`. Today each host is listed by hand, see [spec/egress.md](spec/egress.md#the-list). Such words are bad entries today, so adding them breaks no config.
 - A proxy for `api.anthropic.com`, so the Claude token stays on the host.
 - An opt-in config list of user-curated files to copy into the container, for example git config or dotfiles. This also lets symlinked skills, agents, commands and plugins work, by mounting or copying their targets.
 - Install `gh`, `glab` and maybe `claude` through mise, so the wrappers run the version that mise resolves and project pins work. Today a pin is ignored, see [spec/overview.md](spec/overview.md#accepted-risks).
@@ -23,7 +26,7 @@ Follow-ups that are not done. The current behavior is in [spec/overview.md](spec
 - A real mise tool download in an integration test. Today `TestMiseInstallStep` and `TestMiseGlobalTools` install from a host listener.
 - Integration tests for signals and the terminal: Ctrl-C during a turn, SIGTERM, SIGHUP, `kill -9` and the sweep at the next start, the `exec` terminal and the `list` menu.
 - An integration test with the home dir on NFS, on Linux.
-- Integration tests on macOS. The integration job runs on Linux only. Not covered: `add dir` through the podman machine, also rootful and outside the machine shares, a `ro` dir at start and through `add dir` with a machine share below it, a project dir outside `$HOME`, a stopped podman machine in the preflight, and `NO_PROXY` kept by the podman machine.
+- Integration tests on macOS. The integration job runs on Linux only. Not covered: `add dir` through the podman machine, also outside the machine shares, a `ro` dir at start and through `add dir` with a machine share below it, a project dir outside `$HOME`, a stopped podman machine in the preflight, and `NO_PROXY` kept by the podman machine.
 - A contributor rule on complexity, to discuss and place, for example in `AGENTS.md`. Agents tend to build code for every case instead of steering the feature. Draft:
   - Complexity is a cost. Weigh it like any other part of a feature.
   - Steer the feature, not only the code. Narrowing scope, refusing a case or changing the behavior is often better than handling everything.
@@ -80,7 +83,6 @@ Claude dir:
 
 Containment:
 
-- a network allowlist. It would also close the host loopback and metadata exposure and limit what the agent can send out.
 - snapshot `.git/config`, `.git/hooks`, `.claude/settings*.json` and `.mcp.json` at start and warn on change at exit
 - a retention rule for session logs
 
@@ -90,7 +92,7 @@ MCP servers, see [spec/mcp.md](spec/mcp.md):
 - Import remote HTTP servers from the host claude config. Its `~/.claude.json` has user, local and project scopes in an undocumented format.
 - Keep the tokens in the OS keychain instead of a file.
 - A logout command. Deleting the local token file is the easy part. Better is a real logout at the server: revoke the grant through the provider's revocation endpoint (RFC 7009) where one exists, then delete the file.
-- Entries in `mcp_servers` without a login. Today every entry needs an OAuth login. Such a server needs no proxy, because the container has open network access. It needs only an entry in the container claude config. The user cannot add one today, because that config is not shared with the host.
+- Entries in `mcp_servers` without a login. Today every entry needs an OAuth login. Such a server needs no proxy, only an `egress` entry and an entry in the container claude config. The user cannot add one today, because that config is not shared with the host.
 
 Other:
 

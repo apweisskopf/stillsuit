@@ -22,6 +22,7 @@ func baseSpec() Spec {
 		SessionID: "sess1",
 		UID:       501,
 		GID:       20,
+		Network:   JoinNetwork("stillsuit-holder"),
 		Contribution: session.Contribution{
 			Mounts: []session.Mount{{Host: "/tmp/aws", Container: "/home/u/.aws", ReadOnly: true}},
 			Env:    map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "secret", "B": "2"},
@@ -41,7 +42,7 @@ func TestBuildArgs(t *testing.T) {
 		"run", "--rm", "--init", "--userns=keep-id",
 		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--http-proxy=false",
 		"--name", "stillsuit-test", "-i", "--label", "stillsuit.session=sess1", "-t",
-		"--user", "501:20", "--workdir", "/home/u/proj",
+		"--user", "501:20", "--network", "container:stillsuit-holder", "--workdir", "/home/u/proj",
 		"--mount", "type=volume,destination=/home/u,U=true",
 		"-v", "/home/u/proj:/home/u/proj",
 		"-v", "/tmp/aws:/home/u/.aws:ro",
@@ -104,6 +105,7 @@ func TestBuildArgsErrors(t *testing.T) {
 		"no dir mount":   func(s *Spec) { s.DirMounts = nil },
 		"mount below":    func(s *Spec) { s.DirMounts[0].Container = "/home/u/proj/sub" },
 		"no name":        func(s *Spec) { s.Name = "" },
+		"no network":     func(s *Spec) { s.Network = Network{} },
 		"bad env name":   func(s *Spec) { s.Contribution.Env["A=B"] = "x" },
 		"bad git count": func(s *Spec) {
 			s.Contribution.Env["GIT_CONFIG_COUNT"] = "x"

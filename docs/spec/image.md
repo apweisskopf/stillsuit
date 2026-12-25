@@ -38,7 +38,7 @@ Claude Code, gh, glab and mise are the latest versions at build time, on purpose
 - Without `STILLSUIT_GITHUB_PROXY` it exits 1 with a message and never talks to GitHub directly.
 - It unsets `GITHUB_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `GH_ENTERPRISE_TOKEN`, `NO_PROXY` and `no_proxy`. A `NO_PROXY` with `github.com` would skip the proxy.
 - It sets `HTTPS_PROXY` and `https_proxy` to the GitHub proxy URL and a dummy `GH_TOKEN=stillsuit-dummy-token`, then runs the real `gh`. `gh` refuses to run when logged out, which is why the dummy exists.
-- It sets `GH_TELEMETRY=false`, also over an outer value. Otherwise gh sends usage events to `cafe.github.com` through a plain tunnel of the GitHub proxy.
+- It sets `GH_TELEMETRY=false`, also over an outer value. gh would send usage events to `cafe.github.com`. The GitHub proxy refuses that tunnel with `tunnel-target`, so the setting keeps gh quiet and free of errors.
 
 ## The glab wrapper
 
@@ -140,6 +140,15 @@ glab has no apt repo. The refresh layer installs it like this:
 - It installs the `.deb` with `apt-get`.
 
 The release has no signature. The checksum guards against a broken download, not against a tampered release.
+
+## The egress filter image
+
+Every session runs g0efilter in a holder container, except with [open egress](egress.md#what-it-does). stillsuit does not build this image.
+
+- It is g0efilter's published image, pinned by digest in `internal/egress`: g0efilter 0.11.5, `docker.io/g0lab/g0efilter@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656`, a multi-arch index.
+- Never a tag. A tag can change its content without a stillsuit change.
+- podman pulls it by digest at the first start that needs it. A failed pull is an error with the podman message.
+- No signature check at run time. A bump of the digest is a reviewed change. The maintainer checks the signature and the provenance of the image then, by hand.
 
 ## CAs
 

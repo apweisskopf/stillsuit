@@ -219,7 +219,7 @@ func TestStorageReason(t *testing.T) {
 func storageEnv(storage []string, err error, calls *int) env {
 	return env{
 		lookPath: func(n string) (string, error) { return "/bin/" + n, nil },
-		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
+		run:      func(context.Context, string, ...string) (string, error) { return "true 5.7.0", nil },
 		stat:     func(string) (os.FileInfo, error) { return nil, nil },
 		getenv:   func(string) string { return "" },
 		storageDirs: func(context.Context) ([]string, error) {
@@ -293,18 +293,11 @@ func TestPreflightStorageDir(t *testing.T) {
 		})
 	}
 
-	// One podman call reads the storage dirs and checks that podman is
-	// usable.
+	// The storage dirs are read once.
 	t.Run("no overlap", func(t *testing.T) {
 		calls := 0
 		e := storageEnv(both, nil, &calls)
-		e.run = func(_ context.Context, name string, args ...string) (string, error) {
-			if name == "podman" {
-				t.Errorf("podman %v", args)
-			}
-			return "", nil
-		}
-		o := Options{ProjectDir: proj, Home: home, AddDirs: []string{"~/work"}}
+		o := Options{Egress: testEgress, ProjectDir: proj, Home: home, AddDirs: []string{"~/work"}}
 		if _, _, err := preflight(t.Context(), e, o, nil, nil); err != nil || calls != 1 {
 			t.Errorf("err %v, %d reads", err, calls)
 		}
@@ -323,12 +316,12 @@ func TestPreflightStorageDir(t *testing.T) {
 
 	// On macOS the storage dirs are paths inside the podman machine. The
 	// check never refuses and does not read them, even if a path matches a
-	// host dir. The plain podman info still checks that podman is usable.
+	// host dir. checkPodman still checks that podman is usable.
 	t.Run("macOS", func(t *testing.T) {
 		calls := 0
 		e := storageEnv(both, nil, &calls)
 		e.storageDirs = storageDirsOn("darwin", e.storageDirs)
-		o := Options{ProjectDir: storage, Home: home, AddDirs: []string{inside, volInside}}
+		o := Options{Egress: testEgress, ProjectDir: storage, Home: home, AddDirs: []string{inside, volInside}}
 		if _, _, err := preflight(t.Context(), e, o, nil, nil); err != nil || calls != 0 {
 			t.Errorf("err %v, %d reads", err, calls)
 		}

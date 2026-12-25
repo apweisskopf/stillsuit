@@ -22,10 +22,10 @@ func isCommandWord(s string) bool {
 }
 
 // kindWords are the kinds add and remove can name, in menu order.
-var kindWords = []string{control.KindAWS, control.KindTFC, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir}
+var kindWords = []string{control.KindAWS, control.KindTFC, control.KindGitHub, control.KindGitLab, control.KindSSH, control.KindDir, control.KindEgress}
 
-// psKinds are the kinds with a ps column, in order. tfc has none.
-var psKinds = slices.DeleteFunc(slices.Clone(kindWords), func(k string) bool { return k == control.KindTFC })
+// psKinds are the kinds with a ps column, in order. tfc and egress have none.
+var psKinds = slices.DeleteFunc(slices.Clone(kindWords), func(k string) bool { return k == control.KindTFC || k == control.KindEgress })
 
 // Command is a parsed command line, from the command word on.
 type Command struct {

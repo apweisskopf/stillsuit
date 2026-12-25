@@ -11,8 +11,9 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 - GitLab: git over HTTPS and `glab` for one self-hosted host, `read` or `write` per project. `write` adds push and merge request creation, edits and comments. GitLab enforces it through a fine-grained token minted per session, see [gitlab.md](gitlab.md).
 - AWS: role credentials for chosen profiles
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
+- Network: blocked by default. The `egress` list opens targets by name or address, see [egress.md](egress.md).
 - Claude Code: works with a regular Anthropic subscription
-- Session control: change AWS profiles, GitHub rules, GitLab rules, SSH hosts and added dirs of a running session from the host, and open a shell in its container, see [control.md](control.md)
+- Session control: change AWS profiles, GitHub rules, GitLab rules, SSH hosts, added dirs and the egress list of a running session from the host, and open a shell in its container, see [control.md](control.md)
 - Works with and without an upstream proxy
 - macOS and Linux hosts, podman only (no docker)
 
@@ -30,7 +31,7 @@ One Go binary on the host does everything. It starts the container and serves it
 
 The host needs podman, gh, the `claude` CLI, for AWS profiles AWS CLI v2 and, with a `gitlab` section, glab.
 
-Details are in [cli.md](cli.md), [current-repo.md](current-repo.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [gitlab.md](gitlab.md), [mcp.md](mcp.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
+Details are in [cli.md](cli.md), [current-repo.md](current-repo.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [egress.md](egress.md), [gitlab.md](gitlab.md), [mcp.md](mcp.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
 
 ## Threat model
 
@@ -43,11 +44,12 @@ What stillsuit protects:
 - The CA private key, the SSO session and the `gh` and `glab` login data stay on the host.
 - SSH private keys stay in the host ssh-agent. The agent filter signs only logins for allowed `user@host` pairs.
 - Host files outside the mounts are not visible.
+- The container and the mise install step have no network access by default. They reach only the stillsuit services on the host and the targets on the `egress` list, see [egress.md](egress.md).
 - The sandbox cannot change how `claude` behaves on the host (settings, hooks, plugins, MCP servers).
 
 What stillsuit does not protect:
 
-- Anything the container can read can be sent out, also what it reads from the GitHub proxy and from MCP servers. Egress is open.
+- Anything the container can read can be sent out, also what it reads from the GitHub proxy and from MCP servers. It can go to every target on the `egress` list, and with the list `["*"]` to every host, see [egress.md](egress.md#accepted-risks). DNS query names can still leave the session.
 - Credentials that the container holds (AWS role credentials, GitLab session token, Claude token) can be copied.
 - Anything the agent writes to the project dir or to an added dir.
 - Anything an allowed SSH login can do on the remote host.
@@ -74,8 +76,8 @@ These are project decisions. Do not raise them again without new facts.
 | Swap before mount. The project dir and added dirs are checked at start or at `add dir`, but podman or the mount helper resolves them again when it mounts them. A process on the host can swap a checked dir for a symlink to a refused dir in between, for example the agent of another session that has a parent dir mounted. | stillsuit trusts the host it runs on. The guard catches mistakes, not a hostile host. |
 | A read-only added dir protects only its own tree. Inside a writable dir, the agent can change what lives around it and affects it, for example a build file in the parent or a git dir outside the read-only dir. A file hard-linked from a read-only dir into a writable dir can be written through the writable path. Read-only applies to the container only, host processes still write the dir. A host mount that appears below a read-only dir after the check at start, or after the dir was added during the session, can stay writable in the container. | Read-only is for reference material. Give it a place outside writable dirs when that matters. At start a `ro` dir with a host mount below it is refused. During a session the dir mount helper makes the mounts below a `ro` dir read-only too. See [container.md](container.md#host-mounts-below-a-ro-dir). |
 | Shared transcripts. `projects/<this project>/` is mounted read-write. The agent can read every earlier host session of this project. Old transcripts may hold pasted secrets or env dumps. | Resume in both directions depends on it. |
-| Readable private data. The token cannot leak, but anything it can read can be read and sent out. | Network restrictions are out of scope for now. A narrowly scoped token limits the damage. Later: a network allowlist. |
-| Host loopback and instance metadata. The container reaches every service on the host loopback and, on cloud VMs, the metadata service. | This comes from gvproxy (macOS) and pasta (Linux). On Linux stillsuit maps the host loopback on purpose, see [container.md](container.md). With old pasta the container gets IPv4 only, so the host `::1` stays out of reach. The proxy tunnel itself refuses loopback targets. Binding the proxy to a non-loopback address is ruled out. |
+| Readable private data. The token cannot leak, but anything it can read can be read and sent out. | A narrowly scoped token limits the damage. The `egress` list limits where it can go, but it is not a complete guard, see [egress.md](egress.md). |
+| Host loopback and instance metadata. A listed loopback port opens whatever listens there. The list `["*"]` opens every service on the host loopback and the metadata service, see [egress.md](egress.md#accepted-risks). | Only listed loopback ports and the stillsuit services are reachable, see [egress.md](egress.md). On Linux stillsuit maps the host loopback on purpose, see [container.md](container.md). With old pasta the container gets IPv4 only, so the host `::1` stays out of reach. The proxy tunnel itself refuses loopback targets. Binding the proxy to a non-loopback address is ruled out. |
 | GitHub `write` is only as safe as the server. The proxy narrows what the host token can do. It cannot inspect a push, so a force push or a workflow file in a push passes. Branch protection on the server is the real guard for the default branch. | Pushes cannot be checked for content or for non-fast-forward. Use branch protection and give `write` only to repos where that is acceptable. |
 | GitHub links into other repos. An allowed repo shows the titles and states of linked issues and pull requests in other repos, for example a parent, a sub-issue, a blocker or a cross-reference. It also shows the names and basic fields of other repos it links to: a fork's parent and source, and the head repo of a pull request, in GraphQL and in REST repo objects. Commits of other repos in the same fork network can be read by a known SHA, through git and REST. | `gh` shows linked issues and needs their titles. Bodies, comments and code of other repos stay denied. GitHub keeps one object store per fork network, so the proxy cannot tell which repo a commit came from. The SHA must be known: the fork list and cross-repo compare are denied, see [github-proxy.md](github-proxy.md#links-into-other-repos). |
 | A repo rename can make a cached node-id lookup stale for the rest of the session. | The cache holds Repository and PullRequest ids only. A new session starts clean. |
@@ -93,7 +95,7 @@ These are project decisions. Do not raise them again without new facts.
 | GraphQL queries can use up the developer's GitHub rate limit. | Rare. |
 | GitLab: the agent can copy the session token, which stays valid until revoked or for at most 48 hours. There is no push check, so branch deletes and tag moves are stopped only by protected branches and tags. `write` lets the agent edit and comment on any merge request in the project. The host token has full `api` scope. One inactive token per session, and one more per GitLab change, stays in the developer's token list. | See [gitlab.md](gitlab.md#accepted-risks). |
 | Session logs are mode 0600 and never rotated. | The log is on the developer's own machine. A retention rule can come later. |
-| Tunnels through an upstream proxy skip the loopback check, because the upstream proxy resolves the name. | Loopback IP literals and `localhost` never go through the upstream proxy. |
+| Tunnels through an upstream proxy skip the address check after DNS, because the upstream proxy resolves the name. | Tunnels go only to the two GitHub tunnel hosts on port 443, see [egress.md](egress.md#github-hosts). Loopback IP literals and `localhost` are refused before any dial. |
 | Tunnel clients that half-close a connection may hang until the idle timeout. | Tunnel clients are TLS clients that do not half-close. |
 | An added repo with its own `user.name` or `user.email` on the host commits with the identity of the project dir. | The identity is passed as env vars, which apply in every dir. One identity per session keeps it simple. |
 | A remove during a session does not take back what already happened. Copied AWS credentials stay valid until they expire. A copied GitLab token stays valid until it is revoked. Clones, pushes and reads stay done. Open ssh connections stay open, and connection sharing can reuse them. A process keeps the files it holds open in a removed dir. | Remove narrows what comes next. Pick narrow profiles and rules from the start. See [control.md](control.md). |
@@ -145,7 +147,7 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Bind the GitHub proxy to `0.0.0.0` or another non-loopback address | It would expose the proxy to the LAN. |
 | Reach the proxy through the bridge gateway IP or `--add-host ...:host-gateway` | Both fail on podman machine. |
 | Docker as a runtime | Podman is the only supported runtime. |
-| Outbound network filtering for SSH | It sees addresses and ports only. It cannot check the user or the hosts behind a jump host. |
+| Outbound network filtering in place of the SSH agent filter | The egress filter limits hosts and ports, see [egress.md](egress.md). It cannot check the user or the hosts behind a jump host. |
 | Reusing OpenSSH code for the host certificate check | OpenSSH has no library and no offline host certificate check. Running `ssh` checks only during a live connection. Tests pin the parity instead, with certificates made by `ssh-keygen -s` and real `ssh` and `sshd` through the filter. |
 | Passing the host ssh-agent socket into the container | The agent could sign anything with every key. podman machine cannot pass a unix socket anyway. |
 | Copying `~/.ssh/config`, or host aliases in `ssh_hosts` | Entries use real host names. Nothing from the host ssh config or known_hosts files is copied except the `known_hosts` lines of allowed hosts and the `@revoked` lines. |

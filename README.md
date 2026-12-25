@@ -8,14 +8,14 @@ Runs Claude Code in a container. The agent works with GitHub, GitLab, TFC, AWS a
 - AWS: the agent gets short-lived role credentials for the profiles you choose.
 - SSH: the agent logs in to the hosts you list, with the keys of your ssh-agent. The keys never enter the container.
 - MCP servers: the OAuth token stays on the host. A proxy adds it to requests.
-- Session control: add or remove AWS profiles, TFC teams, GitHub rules and SSH hosts while a session runs. Open a shell in its container.
+- Session control: add or remove AWS profiles, TFC teams, GitHub rules, SSH hosts and egress targets while a session runs. Open a shell in its container.
 - Your Claude settings, hooks and plugins in `~/.claude` cannot be changed from inside the container.
 
 ## What it protects and what not
 
 - The GitHub token, SSH keys, SSO session, `terraform login` token and `gh` and `glab` logins stay on the host.
 - Anything the container holds can be copied: AWS role credentials, the GitLab session token, the TFC team tokens and the Claude token.
-- Network access is open. This includes services on the host loopback and, on cloud VMs, the metadata service. Anything the container can read can leave.
+- Network access is blocked by default. The container reaches only the targets on your [egress list](#egress-filter) and the stillsuit services on the host. Anything the container can read can leave to a listed target.
 - The project dir and every `--add-dir PATH:rw` are writable. The agent can plant code that runs on the host later, for example in `.git/config`, `.git/hooks`, `.claude/settings.json`, `.mcp.json` or a `Makefile`. Review the diff before you run git, claude or make on the host.
 - An allowed SSH login can change things on the remote host for good.
 - Claude Code runs in auto mode. That is a second layer, not a security control.
@@ -26,7 +26,7 @@ The full threat model is in [docs/spec/overview.md](docs/spec/overview.md#threat
 
 Needs:
 
-- podman, rootless. On Linux it needs pasta. Docker is not supported, nor are SELinux hosts.
+- podman 4.9 or later, rootless. On Linux it needs pasta. Docker is not supported, nor are SELinux hosts.
 - gh, logged in with `gh auth login`
 - the `claude` CLI
 - AWS CLI v2, only for AWS profiles
@@ -44,25 +44,32 @@ Copy `bin/stillsuit` somewhere on your `PATH`, or run `go install ./cmd/stillsui
 
 ## First run
 
-Run `stillsuit` in a project dir. On the first run it does three things:
-
-- It creates a CA in `~/.config/stillsuit/ca`. The private key stays on the host.
-- It runs `claude setup-token`. Approve in the browser, then paste the token. It is stored in `~/.config/stillsuit/claude-token`, mode 0600.
-- It builds the container image. This takes a few minutes. Later runs reuse the image.
-
-On macOS, start `podman machine` first. The machine must share your home dir, which is the default. Keep your projects under the home dir.
-
-For GitHub access, copy this into `~/.config/stillsuit/config.json` before you start:
+Copy this into `~/.config/stillsuit/config.json` before you start:
 
 ```json
 {
+  "egress": [
+    "api.anthropic.com:443",
+    "github.com:443",
+    "api.github.com:443",
+    "release-assets.githubusercontent.com:443"
+  ],
   "github": [
     { "match": "@origin", "permissions": "write" }
   ]
 }
 ```
 
-Without a config the agent gets no GitHub access, not even to the repo in the current dir. Other remotes, like the upstream of a fork, get no access until you add a rule such as `@remotes read`, see [Config file](#config-file). With a direct clone, `origin` is the shared repo and the agent can push to it. Branch protection on the server guards that.
+- `egress` lists what the container reaches. It is required. Without an entry stillsuit stops at the start and names the config file. The first entry is all Claude Code needs to run. The three GitHub hosts are for tools that mise downloads from GitHub. Every other host needs an entry, such as package registries and the download hosts of your mise tools, see [Egress filter](#egress-filter). Behind an upstream proxy, list the proxy, for example `localhost:3128`.
+- `github` gives access to the repo in the current dir. Without a rule the agent gets no GitHub access. Other remotes, like the upstream of a fork, get no access until you add a rule such as `@remotes read`, see [Config file](#config-file). With a direct clone, `origin` is the shared repo and the agent can push to it. Branch protection on the server guards that.
+
+Then run `stillsuit` in a project dir. On the first run it does three things:
+
+- It creates a CA in `~/.config/stillsuit/ca`. The private key stays on the host.
+- It runs `claude setup-token`. Approve in the browser, then paste the token. It is stored in `~/.config/stillsuit/claude-token`, mode 0600.
+- It builds the container image. This takes a few minutes. Later runs reuse the image.
+
+On macOS, start `podman machine` first. The machine must share your home dir, which is the default. Keep your projects under the home dir.
 
 ## Start a session
 
@@ -92,6 +99,7 @@ stillsuit --rebuild-mise               # wipe and refill the mise tools of this 
 - `--rebuild` is gone. Use `--rebuild-image`.
 - The project dir and `--add-dir` refuse your home dir, `~/.ssh`, `~/.aws`, `~/.claude`, `/tmp`, system dirs and the podman storage dirs.
 - Two sessions can run in the same project dir.
+- The hosts of AWS profiles, SSH hosts and GitLab need an `egress` entry too, see [Egress filter](#egress-filter).
 - `stillsuit -h` shows the usage and the version.
 
 `stillsuit` exits with the exit code of `claude`. With SSH hosts at start, exit code 122 means the SSH relay in the container did not start. When the session stops, stillsuit removes the container, stops the proxy and the SSH filter, revokes the GitLab token, deletes the TFC team tokens and deletes the session dir. Changes made with `add` and `remove` are gone.
@@ -108,7 +116,7 @@ stillsuit remove [KIND [VALUE...]]
 stillsuit exec [-- COMMAND [ARGS...]]
 ```
 
-KIND is `aws`, `tfc`, `github`, `gitlab`, `ssh` or `dir`.
+KIND is `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir` or `egress`.
 
 ```
 stillsuit add tfc myorg/dev            # mints a team token
@@ -117,6 +125,7 @@ stillsuit add github --last myorg/app read
 stillsuit add gitlab team/app write
 stillsuit add aws dev                  # adds a profile, or refreshes one the session has
 stillsuit add ssh deploy@build.example.com
+stillsuit add egress db.example.com:5432   # opens one more target
 stillsuit add dir ../shared-lib        # mounted read-only, without a restart, :rw for read-write
 stillsuit remove aws dev
 stillsuit remove dir ../shared-lib
@@ -137,10 +146,18 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 ## Config file
 
-`~/.config/stillsuit/config.json`. A missing file means no rules, so no GitHub or GitLab access. `--config PATH` reads another file instead. That file must exist.
+`~/.config/stillsuit/config.json`. A missing file stops the start, because the `egress` list is required. `--config PATH` reads another file instead. That file must exist.
 
 ```json
 {
+  "egress": [
+    "api.anthropic.com:443",
+    "gitlab.example.com:443",
+    "app.terraform.io:443",
+    "build.example.com:22",
+    "db.example.com:2222",
+    "sts.eu-central-1.amazonaws.com:443"
+  ],
   "github": [
     { "match": "@origin", "permissions": "write" },
     { "match": "myorg/*", "permissions": "write" },
@@ -172,6 +189,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 | `ssh_hosts` | SSH logins the agent may use. Flags replace this list. |
 | `mcp_servers` | Remote MCP servers, each with `name` and `url`. No key means no MCP server. See [MCP servers](#mcp-servers). |
 | `proxy_ca_file` | PEM file with extra CA certificates, absolute or starting with `~/`. |
+| `egress` | Targets the session may reach, as `host` or `host:port`. `["*"]` opens everything. The list is required. See [Egress filter](#egress-filter). |
 
 ## GitHub
 
@@ -190,6 +208,7 @@ What to watch out for:
 - Public repos need a rule too.
 - Search works only within one repo with a rule, for example `gh search issues --repo owner/repo`.
 - `gh repo list`, `gh org list`, notifications and `gh discussion` comment reads are denied.
+- `gh` downloads from hosts other than `codeload.github.com` and `release-assets.githubusercontent.com` fail, for example Actions artifacts and run logs.
 - GraphQL queries are checked against a list of the fields `gh` reads. A new `gh` version can need a field the list does not have yet. The command then fails with `denied by GitHub proxy`.
 - git, tools that call git, and `gh` use the proxy. A plain `curl https://api.github.com` does not and fails with an auth error.
 - Any process in the container can use the proxy. The rules are the only limit.
@@ -257,7 +276,7 @@ Each entry is `user@host` or `user@host:port`. The agent can sign logins for the
 - Each host key must be in a known_hosts file that ssh uses on the host. If not, connect once on the host. The start error says so.
 - `ssh -A` and `ssh -J` work. Every hop needs its own entry.
 - Commit signing with SSH keys does not work.
-- ssh connects directly. Behind an upstream proxy that blocks direct connections it fails.
+- Each host needs an [egress](#egress-filter) entry with its port. ssh connects directly, so behind an upstream proxy that blocks direct connections it fails.
 - An entry for GitHub lets ssh reach GitHub with your own key. That skips the `github` rules.
 
 Details: [docs/spec/ssh.md](docs/spec/ssh.md).
@@ -281,11 +300,36 @@ stillsuit login mcp atlassian
 
 Details: [docs/spec/mcp.md](docs/spec/mcp.md).
 
+## Egress filter
+
+The container reaches only the targets on the `egress` list in the config file and the stillsuit services on the host. Everything else is blocked, also the local network and other ports on the host loopback. This makes data leaks harder, but it is not a complete guard against them.
+
+- You write the list by hand. stillsuit adds nothing for services you configure. GitLab, TFC, AWS endpoints, SSH hosts and package registries each need an entry.
+- git and `gh` need no entry. They go through the GitHub proxy on the host, as MCP servers go through the MCP proxy. A tool that connects to GitHub directly, such as a mise download, needs one.
+- Behind an upstream proxy, the entry of the proxy is enough if everything goes through it. For a proxy on the host loopback that is `localhost:PORT`.
+- `"egress": ["*"]` opens everything and runs no filter, see [the risk](docs/spec/egress.md#accepted-risks).
+- An entry is a DNS name or an IPv4 address, with an optional port. A port means TCP to that port only. Without a port every port of the host is open.
+- A name matches only itself, not its subdomains. Other wildcards, CIDR ranges and IPv6 are refused.
+- It works for any protocol over TCP, also ssh and database clients. An unlisted name fails at once. A direct connection to a blocked address, or to a port that is not listed, hangs until the client times out.
+- The mise install step gets the same list. If it fails, look into the deny log for a blocked host.
+
+Blocked targets go to the deny log, one dir per run next to the session log: `~/.local/state/stillsuit/logs/<time>-<random>-egress/`. It is kept after the session. It holds allowed connections too, not only blocked ones.
+
+If something is blocked:
+
+1. Find the host in `decisions.jsonl` in the deny log dir.
+2. Run `stillsuit add egress HOST:PORT` in another terminal, with the port from the log.
+3. Put the entry in the config file to keep it. After a failed start, for example a blocked mise download, only this step applies, because there is no running session.
+
+`stillsuit add egress ENTRY...`, `remove egress ENTRY...` and `list egress` change the list of a running session. The config file stays as it is. A session that started with `["*"]` has no list to change. `list egress` shows where the deny log is.
+
+Details: [docs/spec/egress.md](docs/spec/egress.md).
+
 ## Claude in the container
 
 - The image holds Claude Code, gh, glab, git, AWS CLI, python3, build tools and mise.
 - With a mise config in the project dir, stillsuit installs its tools before claude starts, without any session secret. They are kept in a mise volume per project dir, so the next start finds them in place. After an image rebuild the next start installs them again. The session can add tools, but they are lost at exit.
-- That install needs a complete `mise.lock` in the project for the container platform. Run `mise lock` on the host and commit the file. Without it the start ends with exit 123.
+- That install needs a complete `mise.lock` in the project for the container platform. Run `mise lock` on the host and commit the file. Without it the start ends with exit 123. The hosts it downloads from must be on the [egress list](#egress-filter).
 - The `[tools]` table of your global mise config, `~/.config/mise/config.toml`, is installed too, also in a project without a mise config. Settings, env, hooks and tasks of the global config stay out. Run `mise lock -g` on the host, the install needs the global `mise.lock`. A tool that only works on the host needs the `os` option in its entry. `~/.config/mise` cannot be a project dir or an added dir.
 - Claude Code never updates itself. Run `stillsuit --rebuild-image`. It also refreshes gh, glab and mise. On Linux, the first start after a rebuild is slow.
 - The `model` from your Claude `settings.json` is kept. Auto memory is off.
@@ -312,6 +356,8 @@ set -g set-clipboard on
 ## Upstream proxy
 
 `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container as they are. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.
+
+The proxy needs an [egress](#egress-filter) entry with its port, such as `localhost:3128`.
 
 If the proxy inspects TLS, set `proxy_ca_file`. It also covers a GitLab host with a private CA.
 

@@ -64,6 +64,7 @@ func TestRunIntegration(t *testing.T) {
 		Workdir:   proj,
 		DirMounts: []session.Mount{{Host: proj, Container: proj}},
 		HomeDir:   home,
+		Network:   OpenNetwork(HostPlatform(t.Context())),
 		Name:      name,
 		Command:   []string{"sh", "-c"},
 		ClaudeArgs: []string{
@@ -168,6 +169,7 @@ func TestHomeVolumeAndMise(t *testing.T) {
 			Workdir:    proj,
 			DirMounts:  mounts,
 			HomeDir:    home,
+			Network:    OpenNetwork(HostPlatform(t.Context())),
 			Name:       NewName(),
 			SSH:        SSHOptional,
 			Command:    []string{"sh", "-c"},
@@ -280,7 +282,7 @@ func TestHomeVolumeAndMise(t *testing.T) {
 func TestRunPodmanFailure(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	code, err := Run(t.Context(), Spec{
-		Image: "stillsuit:does-not-exist", Workdir: home, HomeDir: home,
+		Image: "stillsuit:does-not-exist", Workdir: home, HomeDir: home, Network: OpenNetwork(HostPlatform(t.Context())),
 		DirMounts: []session.Mount{{Host: home, Container: home}},
 		Stdin:     strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
 	})
@@ -401,6 +403,7 @@ func TestMiseInstallStep(t *testing.T) {
 		var out bytes.Buffer
 		code, err := RunInstall(t.Context(), InstallSpec{
 			Image: id, Workdir: proj, HomeDir: home, Volume: vol, Name: name, Output: &out,
+			Network: OpenNetwork(HostPlatform(t.Context())),
 		})
 		return code, out.String(), err
 	}
@@ -462,6 +465,7 @@ func TestMiseInstallStep(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code, err = Run(t.Context(), Spec{
 		Image: id, Workdir: proj, DirMounts: []session.Mount{{Host: proj, Container: proj}}, HomeDir: home, Name: name, MiseVolume: vol,
+		Network: OpenNetwork(HostPlatform(t.Context())),
 		Command: []string{"sh", "-c"},
 		ClaudeArgs: []string{`stillsuit-hello; touch /opt/mise/session-file && echo wrote; ` +
 			`rm -rf /opt/mise/installs && echo removed; mise install >/dev/null 2>&1 && echo reinstalled; exit 7`},
@@ -576,6 +580,7 @@ func TestMiseGlobalTools(t *testing.T) {
 		var out bytes.Buffer
 		code, err := RunInstall(t.Context(), InstallSpec{
 			Image: id, Workdir: proj, HomeDir: home, Volume: vol, Name: name, Output: &out,
+			Network:   OpenNetwork(HostPlatform(t.Context())),
 			GlobalDir: filepath.Join(sess, "mise-install"), NoProjectConfig: true,
 		})
 		return code, out.String(), err
@@ -608,6 +613,7 @@ func TestMiseGlobalTools(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code, err = Run(t.Context(), Spec{
 		Image: id, Workdir: proj, DirMounts: []session.Mount{{Host: proj, Container: proj}}, HomeDir: home, Name: name, MiseVolume: vol,
+		Network:       OpenNetwork(HostPlatform(t.Context())),
 		MiseGlobalDir: filepath.Join(sess, "mise"),
 		Command:       []string{"sh", "-c"},
 		ClaudeArgs: []string{`mise ls | grep -c stillsuit-hello; stillsuit-hello; ` +

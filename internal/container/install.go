@@ -49,9 +49,8 @@ type InstallSpec struct {
 	// UID and GID run the container process. RunInstall fills them from
 	// the host user if both are 0.
 	UID, GID int
-	// Platform sets the Linux specific args. RunInstall fills it from the
-	// host if it is the zero value.
-	Platform Platform
+	// Network is the network, as in Spec.
+	Network Network
 	// Name is the container name. internal/app sets it and registers the
 	// container for removal before the run.
 	Name string
@@ -92,6 +91,9 @@ func BuildInstallArgs(spec InstallSpec, hostEnv []string) (Built, error) {
 	if err := checkVolumeName(spec.Volume); err != nil {
 		return Built{}, err
 	}
+	if !spec.Network.set {
+		return Built{}, errNoNetwork
+	}
 
 	// The same trust and ceiling rules as the start install in the
 	// session. The ceiling keeps mise from loading, and so trusting, a
@@ -128,7 +130,7 @@ func BuildInstallArgs(spec InstallSpec, hostEnv []string) (Built, error) {
 	if spec.UID != 0 || spec.GID != 0 {
 		args = append(args, "--user", fmt.Sprintf("%d:%d", spec.UID, spec.GID))
 	}
-	args = append(args, NetworkArgs(spec.Platform)...)
+	args = append(args, spec.Network.args...)
 	args = append(args, "--workdir", spec.Workdir)
 	// No nocopy on the volume. On its first mount podman gives the empty
 	// volume the owner and mode of the image dir, which is 0777. So the
@@ -155,9 +157,6 @@ func BuildInstallArgs(spec InstallSpec, hostEnv []string) (Built, error) {
 func RunInstall(ctx context.Context, spec InstallSpec) (int, error) {
 	if spec.UID == 0 && spec.GID == 0 {
 		spec.UID, spec.GID = os.Getuid(), os.Getgid()
-	}
-	if spec.Platform == (Platform{}) {
-		spec.Platform = HostPlatform(ctx)
 	}
 	built, err := BuildInstallArgs(spec, os.Environ())
 	if err != nil {

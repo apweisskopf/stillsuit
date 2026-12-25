@@ -10,6 +10,7 @@ What can be changed, by kind:
 - `gitlab`: GitLab rules
 - `ssh`: SSH hosts
 - `dir`: added dirs
+- `egress`: egress list entries
 
 Commands:
 
@@ -27,7 +28,7 @@ Rules for every change:
 
 - A change applies to the running session only. It ends with the session.
 - Nothing is written back to the config file. The next session starts from the config and the flags again.
-- A change never needs a restart of the container or of claude. The exception is a dir change on rootful podman, see [Directories](#directories).
+- A change never needs a restart of the container or of claude.
 - claude is not told about a change. Tell it yourself, for example "you can now push to myorg/app". For a new dir stillsuit prints the claude command to run, see [add dir](#add-dir).
 
 A guided setup on first start is not in this feature. Its word is reserved, see [Commands](#commands).
@@ -66,7 +67,7 @@ Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` 
 - `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `ps`. `stillsuit -- prune` sends `prune` to claude the same way. This is the way to send a reserved word or any other prompt to claude as a first argument.
 - `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
 
-Kinds: `aws`, `tfc`, `github`, `gitlab`, `ssh` and `dir`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2. `mcp` is a kind of `login` only. For `add`, `remove` and `list` it is an unknown kind, and the other kinds are unknown kinds for `login`.
+Kinds: `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir` and `egress`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2. `mcp` is a kind of `login` only. For `add`, `remove` and `list` it is an unknown kind, and the other kinds are unknown kinds for `login`.
 
 Flags and arguments:
 
@@ -240,8 +241,8 @@ dir
   ~/src/shared  ro  added
 ```
 
-- The kinds come in this order: `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir`.
-- Each kind shows the lines described in [list aws](#list-aws), [list tfc](#tfc), [list github](#list-github), [list gitlab](#list-gitlab), [list ssh](#list-ssh) and [list dir](#list-dir).
+- The kinds come in this order: `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir`, `egress`.
+- Each kind shows the lines described in [list aws](#list-aws), [list tfc](#tfc), [list github](#list-github), [list gitlab](#list-gitlab), [list ssh](#list-ssh), [list dir](#list-dir) and [list egress](#egress).
 - A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, see [list github](#list-github). For `gitlab` without a `gitlab` section, it shows `no gitlab section`.
 - The output is for people. The layout may change.
 
@@ -254,7 +255,7 @@ The file system is the boundary:
 - The container runs as the developer. With rootless podman and `--userns=keep-id`, container processes run under the developer's uid on the host, see [container.md](container.md). So a check of the uid does not tell the container from the host.
 - The container cannot reach the socket because no path to it is mounted. A unix socket can only be reached through the file system.
 - The session dir itself is never mounted into the container. Only the entries listed in [container.md](container.md#mounts) are, and `control.sock` and `session.json` are not among them. No dir the developer adds can expose it either, because the state dir is refused, see [cli.md](cli.md#refused-dirs).
-- Never a TCP port. The container reaches the host loopback, see [overview.md](overview.md#accepted-risks).
+- Never a TCP port. The container reaches the host loopback only on listed ports, or with `["*"]`, see [overview.md](overview.md#accepted-risks).
 
 Permissions are strict, like for an SSH private key:
 
@@ -381,6 +382,17 @@ Accepted risk: a remove from two profiles to one creates a default. The agent th
 - A failed change, and `add tfc` of a team the session already has, exit with code 1.
 - `list tfc` shows one line per team: the team, the local expiry time and `default` for the default team. Never a token or a token ID. `none` when the session has no team.
 
+## egress
+
+`add egress ENTRY...`, `remove egress ENTRY...` and `list egress` change the egress list of the session. The behavior is in [egress.md](egress.md#changes-during-a-session).
+
+- `add egress` without a value asks for one entry as a line in a terminal. Without a terminal it is an error with exit code 2.
+- A bad entry, `*` included, and a remove of an entry the session lacks are errors with exit code 2. Nothing is sent or changed.
+- A session with [open egress](egress.md#what-it-does) fails `add egress` and `remove egress` with exit code 1. A failed apply exits with code 1 and keeps the list.
+- `remove egress` without a value shows a menu of the entries, like `remove ssh`.
+- `list egress` shows one line per entry with `config` or `added`, then `deny log:` and the deny log dir. An empty list shows `none, all network access is blocked` in place of the entries. A session with open egress shows only `egress is open`.
+- `egress` is in the kind menus of `add` and `remove` in every session, after `dir`. `ps` has no column for it.
+
 ## GitHub
 
 `add github MATCH PERMISSIONS` adds one rule. `remove github MATCH...` removes rules. `list github` shows the rules in order.
@@ -436,7 +448,7 @@ Every session starts the SSH agent filter, the relay, the env vars and the mount
 
 Why prepare always:
 
-- The env of a running container cannot change. A mount can be added only on rootless podman, see [Directories](#directories). Without them, `add ssh` could only work in sessions that started with SSH hosts.
+- The env of a running container cannot change. A mount can be added, see [Directories](#directories). Without them, `add ssh` could only work in sessions that started with SSH hosts.
 - With an empty allowlist the filter denies every request, also the list of public keys. The container learns no key.
 - ssh in the container refuses unknown hosts by default, because the `ssh/` dir has an empty `known_hosts`. This is not the limit. The agent can override it with `-o` options and log in with a password. The filter is the real limit: no login with a key of the host agent.
 
@@ -563,12 +575,6 @@ In `ps` the GITLAB column counts the rules.
 `add dir PATH...` mounts more host dirs into the running container, read-only by default. `remove dir PATH...` takes added dirs away. `list dir` shows the project dir and the added dirs.
 
 The container keeps running. Processes that already run, claude too, see a new dir at once. stillsuit attaches the dir in the mount namespace of the container, see [container.md](container.md#dirs-in-a-running-session).
-
-Rootless podman only:
-
-- `add dir` and `remove dir` work with rootless podman, on Linux and on macOS.
-- With rootful podman, for example a rootful podman machine, they fail with exit code 1. The message says that a running session can change dirs only with rootless podman, and to start a new session with `--add-dir`.
-- `list dir` works with both.
 
 Text from the dir mount helper in messages and log lines has its control characters written as `\xNN`. It can hold a path that the agent controls.
 
@@ -727,7 +733,6 @@ control: remove ssh deploy@build.example.com
 control: add dir /home/me/src/shared mode=ro mount=412
 control: remove dir /home/me/src/shared mount=412
 control: remove dir /home/me/src/old mount=398 gone
-control: fail add dir /home/me/src/shared reason=rootful
 control: exec bash
 control: fail exec bash reason=no-container
 control: deny peer uid=1001
@@ -766,7 +771,7 @@ control: fail add gitlab team/new reason=no-project
 | Code | Case |
 | --- | --- |
 | 0 | the command did what it was asked, `ps` with no session, `prune` with nothing to remove, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a failed TFC login, mint or delete, an `add tfc` of a team the session has, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change on rootful podman or without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt or menu, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a failed TFC login, mint or delete, an `add tfc` of a team the session has, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt or menu, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
 | 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or menu, a menu ended by SIGTERM or SIGHUP, or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |
@@ -785,7 +790,7 @@ The cleanup guarantee in [session.md](session.md#stop) also covers the control c
 | --- | --- |
 | A `stillsuit resume` command | Resume is a claude argument and stays passthrough: `stillsuit -- --resume`. |
 | Keeping or recycling containers between sessions | Every session starts from the image and ends with no container. A kept container would carry what the agent left in it. |
-| A control channel on a TCP port | The container reaches the host loopback. |
+| A control channel on a TCP port | The container reaches the host loopback on listed ports, or with `["*"]`. |
 | Writing changes back to the config file | Changes are for the running session. Saved setups come as per-project profiles, see [../roadmap.md](../roadmap.md). |
 | A profile or a config file in the project dir | The agent can write there. |
 | Changing the mode of a dir in place | Remove the dir and add it again with the new mode. |

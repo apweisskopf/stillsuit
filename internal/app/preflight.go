@@ -16,6 +16,7 @@ import (
 
 	"stillsuit/internal/config"
 	"stillsuit/internal/container"
+	"stillsuit/internal/egress"
 	"stillsuit/internal/gitlab"
 	"stillsuit/internal/session"
 	"stillsuit/internal/sshagent"
@@ -28,7 +29,8 @@ const claudeTokenFile = "claude-token"
 // env is what preflight and the container sweep need from the host.
 type env struct {
 	lookPath func(name string) (string, error)
-	// run runs a command with a timeout and returns its combined output.
+	// run runs a command with a timeout and returns its stdout. On failure
+	// stderr follows.
 	run  func(ctx context.Context, name string, args ...string) (string, error)
 	stat func(path string) (os.FileInfo, error)
 	// getenv reads a host env var.
@@ -62,7 +64,13 @@ func hostEnv() env {
 		run: func(ctx context.Context, name string, args ...string) (string, error) {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+			// Only stdout is the result, so a warning on stderr of a
+			// command that succeeds does not break the parsing. The
+			// stderr of a failed command goes with the error.
+			out, err := exec.CommandContext(ctx, name, args...).Output()
+			if ee, ok := err.(*exec.ExitError); ok {
+				return string(out) + string(ee.Stderr), err
+			}
 			return string(out), err
 		},
 		stat:         os.Stat,
@@ -129,7 +137,7 @@ func preflight(ctx context.Context, e env, o Options, added []AddedDir, writable
 		add("podman not found in PATH, install podman")
 	} else {
 		// The storage dir read asks podman, so it also checks that podman
-		// is usable. Without dirs, as on macOS, podman was not asked yet.
+		// is usable. Without dirs, as on macOS, checkPodman asks first.
 		var storage []string
 		var err error
 		if e.storageDirs != nil {
@@ -137,15 +145,16 @@ func preflight(ctx context.Context, e env, o Options, added []AddedDir, writable
 		}
 		if err != nil {
 			add("podman is not usable, is the podman machine or service running? %s", oneLine(err.Error()))
-		} else if len(storage) == 0 {
-			if out, err := e.run(ctx, "podman", "info"); err != nil {
-				add("podman is not usable, is the podman machine or service running? %s", lastLine(out, err))
-			}
 		} else if err := checkStorageDir(o.ProjectDir, o.AddDirs, o.Home, storage); err != nil {
 			// A refused dir is a bad argument, as before the preflight. It
 			// ends the start alone, with exit code 2.
 			return sshSetup{}, "", err
+		} else {
+			errs = append(errs, checkPodman(ctx, e))
 		}
+	}
+	if !o.EgressOpen && len(o.Egress) == 0 {
+		add("the egress list is missing or empty, so Claude could not reach its API. Add \"egress\": [\"api.anthropic.com:443\"] to %s. With an upstream proxy, add its HOST:PORT instead", o.ConfigFile)
 	}
 	errs = append(errs, checkROSubmounts(ctx, e, added)...)
 	if _, err := e.lookPath("gh"); err != nil {
@@ -184,6 +193,24 @@ func preflight(ctx context.Context, e env, o Options, added []AddedDir, writable
 		return sshSetup{}, "", err
 	}
 	return ssh, gitlabToken, nil
+}
+
+// checkPodman checks that podman is usable, rootless and at least 4.9.
+func checkPodman(ctx context.Context, e env) error {
+	out, err := e.run(ctx, "podman", "info", "--format", "{{.Host.Security.Rootless}} {{.Version.Version}}")
+	if err != nil {
+		return fmt.Errorf("podman is not usable, is the podman machine or service running? %s", lastLine(out, err))
+	}
+	f := append(strings.Fields(out), "", "")
+	var major, minor int
+	fmt.Sscanf(f[1], "%d.%d", &major, &minor)
+	if f[0] != "true" {
+		return errors.New("stillsuit needs rootless podman, and podman runs rootful. Switch to rootless podman")
+	}
+	if major < 4 || major == 4 && minor < 9 {
+		return fmt.Errorf("stillsuit needs podman 4.9 or later, found version %q. Upgrade podman", f[1])
+	}
+	return nil
 }
 
 // sshResult is what sshChecks found. reason names the first group of
@@ -294,6 +321,8 @@ type labelled struct{ name, session string }
 
 // parsePs reads the JSON output of podman ps. Names is a list and Labels is
 // a map or null. It skips containers without a name or a session label.
+// Egress filter holders come last, podman refuses to remove one while a
+// container joins it.
 func parsePs(out string) ([]labelled, error) {
 	var ps []struct {
 		Names  []string
@@ -302,13 +331,18 @@ func parsePs(out string) ([]labelled, error) {
 	if err := json.Unmarshal([]byte(out), &ps); err != nil {
 		return nil, fmt.Errorf("podman ps: %w", err)
 	}
-	var l []labelled
+	var l, holders []labelled
+	role, value, _ := strings.Cut(egress.RoleLabel, "=")
 	for _, p := range ps {
 		if s := p.Labels[container.LabelSession]; s != "" && len(p.Names) > 0 {
-			l = append(l, labelled{p.Names[0], s})
+			if p.Labels[role] == value {
+				holders = append(holders, labelled{p.Names[0], s})
+			} else {
+				l = append(l, labelled{p.Names[0], s})
+			}
 		}
 	}
-	return l, nil
+	return append(l, holders...), nil
 }
 
 // removeOrphans removes the containers whose session is dead. It continues

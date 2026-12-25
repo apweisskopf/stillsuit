@@ -32,8 +32,6 @@ func runSpec(t *testing.T) Spec {
 	s := baseSpec()
 	s.GitName, s.GitEmail = "n", "e@example.com"
 	s.Contribution.Mounts = nil
-	// A set Platform skips host detection, which would run the fake podman.
-	s.Platform = Platform{PastaLoopback: true}
 	return s
 }
 

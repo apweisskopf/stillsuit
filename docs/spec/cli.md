@@ -89,11 +89,11 @@ What claude gets:
 - Only the project dir is trusted in `~/.claude.json`. Transcripts and history stay keyed on the project dir alone. See [container.md](container.md#claudejson).
 - The git identity is read from the project dir and applies in added dirs too, see [container.md](container.md#git).
 
-`stillsuit add dir` and `remove dir` change the dirs of a running session, with rootless podman. `stillsuit list dir` shows them. See [control.md](control.md#directories).
+`stillsuit add dir` and `remove dir` change the dirs of a running session, `stillsuit list dir` shows them. See [control.md](control.md#directories).
 
 ## Config file
 
-`~/.config/stillsuit/config.json`, in JSON. A missing file means defaults.
+`~/.config/stillsuit/config.json`, in JSON. A missing file means defaults, except that the `egress` list is required, so the start fails.
 
 `--config PATH` replaces this path. A leading `~/` is expanded to the home dir and a relative path is relative to the current dir. The file is read the same way and must be valid. Unlike the default path, an explicit path that does not exist or cannot be read is an error with exit code 1, and the message names the file. The flag changes nothing else. The Claude token, the session logs and all other state stay under `~/.config/stillsuit` and the state dir.
 
@@ -106,6 +106,7 @@ What claude gets:
 | `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied, the current repo included. See below. |
 | `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
 | `mcp_servers` | none | List of remote MCP servers with an OAuth login, each with `name` and `url`. There is no flag. See [mcp.md](mcp.md#config). |
+| `egress` | none, the list is required | List of `host` or `host:port` entries the session reaches. `["*"]` opens everything. There is no flag. See [egress.md](egress.md#the-list). |
 
 The file is read strictly. These are errors, and the message names the file:
 
@@ -120,6 +121,7 @@ The file is read strictly. These are errors, and the message names the file:
 - a `tfc_teams` value that is not a list of strings, an entry that breaks the [team name rule](tfc.md#cli), or a duplicate entry. A duplicate `--tfc-team` flag is not an error, it counts once.
 - an `ssh_hosts` value that is not a list of strings, an entry that breaks the [SSH host rules](#ssh-hosts), or a duplicate entry. A duplicate `--ssh-host` flag is not an error, it counts once. This is the same as for AWS profiles.
 - an `mcp_servers` value that is not a list of objects, an entry with unknown keys or a missing `name` or `url`, a `name` or `url` that breaks the [MCP config rules](mcp.md#config), or two entries with the same `name`
+- an `egress` value that is not a list of strings, an entry that breaks the [entry rules](egress.md#the-list), `*` next to another entry, or a duplicate entry
 
 ### The `github` section
 
@@ -205,7 +207,7 @@ These are the codes of a session start. Commands have their own, see [control.md
 | --- | --- |
 | claude's code | claude ran and exited |
 | 0 | `--help` |
-| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, TFC login or team token mint, image, mise volume lock or volume, proxy, MCP proxy, SSH agent filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. Also `:` or `,` in the project path, an added dir path or the home path, see [Refused dirs](#refused-dirs), a `ro` added dir with a host mount or a machine share below it, and machine shares that cannot be read for that check, see [container.md](container.md#host-mounts-below-a-ro-dir). |
+| 1 | startup failed (preflight, a changed pinned remote, token, GitLab token mint, TFC login or team token mint, image, mise volume lock or volume, proxy, MCP proxy, SSH agent filter, egress filter, container), `--rebuild-mise` while a container uses the mise volume, running as root, config or home dir error, a host Claude `settings.json` that is not valid JSON, a dir on NFS that needs `go+x`, a generated mise file that cannot be written in the session dir, a host global mise lockfile that exists but cannot be read, a symlink loop or an unresolvable target of the host global mise file or its lockfile. Each of the last three messages names the file or path. Also `:` or `,` in the project path, an added dir path or the home path, see [Refused dirs](#refused-dirs), a `ro` added dir with a host mount or a machine share below it, and machine shares that cannot be read for that check, see [container.md](container.md#host-mounts-below-a-ro-dir). |
 | 2 | bad arguments, `--rebuild`, a bad `--add-dir` mode, the same dir given with different modes, a refused project dir or added dir (list below), the host mise dir and the symlink target dirs of the global mise files included, or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
@@ -268,5 +270,7 @@ Before any side effect or slow step, stillsuit checks the host. It prints one li
 - SSH hosts are set and `SSH_AUTH_SOCK` is unset or empty, or the agent does not answer, see [ssh.md](ssh.md#host-agent)
 - SSH hosts are set and `ssh` is missing, `ssh -G` fails for an entry, or a known_hosts path is not allowed or cannot be read, see [ssh.md](ssh.md#known-hosts-files)
 - an SSH host has no usable key and no usable CA key in its known_hosts files, one line per entry, see [ssh.md](ssh.md#known-hosts-files)
+- podman is not rootless, or older than 4.9, see [egress.md](egress.md#not-supported)
+- the `egress` list is missing or empty, see [egress.md](egress.md#start)
 
 The known_hosts check is an exception to "no slow step". It runs `ssh -G` for each SSH host, which may run `Match exec` commands from the ssh config. The calls run in parallel, each with a timeout of 10 seconds.

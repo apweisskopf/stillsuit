@@ -171,12 +171,17 @@ func testSSHSession(t *testing.T, h *sessionHarness) {
 	if err := os.WriteFile(globalFile, []byte(globalKH), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The filter opens the published ports. The deny of other comes from
+	// the agent filter.
+	for _, s := range []*sshd{hop, other, certOK, certOld, certRev} {
+		h.egress = append(h.egress, egressList(t, "localhost:"+strconv.Itoa(s.port))...)
+	}
 	// The SSH part of the real preflight: the real known_hosts resolver
 	// and loader, and the real check of the fake host agent. The other
 	// host checks pass.
 	e := env{
 		lookPath: func(n string) (string, error) { return "/fake/bin/" + n, nil },
-		run:      func(context.Context, string, ...string) (string, error) { return "", nil },
+		run:      func(context.Context, string, ...string) (string, error) { return "true 5.7.0", nil },
 		stat:     func(string) (os.FileInfo, error) { return nil, nil },
 		getenv: func(k string) string {
 			if k == "SSH_AUTH_SOCK" {
@@ -193,7 +198,7 @@ func testSSHSession(t *testing.T, h *sessionHarness) {
 		},
 		loadHostKeys: sshagent.LoadKnownHosts,
 	}
-	setup, _, err := preflight(t.Context(), e, Options{Home: khHome, SSHHosts: hosts}, nil, []string{t.TempDir()})
+	setup, _, err := preflight(t.Context(), e, Options{Egress: h.egress, Home: khHome, SSHHosts: hosts}, nil, []string{t.TempDir()})
 	if err != nil {
 		t.Fatalf("preflight: %v", err)
 	}
@@ -202,7 +207,7 @@ func testSSHSession(t *testing.T, h *sessionHarness) {
 	}
 	h.sshHosts = hosts
 	h.ssh = setup
-	defer func() { h.sshHosts, h.ssh = nil, sshSetup{} }()
+	defer func() { h.sshHosts, h.ssh, h.egress = nil, sshSetup{}, nil }()
 
 	t.Run("logins", func(t *testing.T) {
 		fake := fakegithub.New(t)

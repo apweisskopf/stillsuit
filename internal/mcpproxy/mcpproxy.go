@@ -62,6 +62,9 @@ type Config struct {
 	Log io.Writer
 	// OnSecret gets the session key, for the log scrubber. nil drops it.
 	OnSecret func(string)
+	// Listener is where the proxy serves, opened early by the caller. Nil
+	// makes Start listen on 127.0.0.1 on a random port. Close closes it.
+	Listener net.Listener
 
 	// Test hooks. Zero means the default.
 	headerTimeout         time.Duration
@@ -151,10 +154,14 @@ func Start(cfg Config) (*Proxy, error) {
 		transport: t,
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("mcpproxy: listen: %w", err)
+	// Without a listener, listen on 127.0.0.1 on a random port.
+	ln := cfg.Listener
+	if ln == nil {
+		var err error
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			cancel()
+			return nil, fmt.Errorf("mcpproxy: listen: %w", err)
+		}
 	}
 	p.ln = ln
 	p.srv = &http.Server{
