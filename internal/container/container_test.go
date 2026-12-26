@@ -176,14 +176,6 @@ func TestIsTerminal(t *testing.T) {
 }
 
 func TestHostGitIdentity(t *testing.T) {
-	// Inside a git hook, or wherever GIT_DIR is exported, it points to a real repo
-	// and wins over -C. Unset all GIT_ vars, or the test writes there.
-	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "GIT_") {
-			t.Setenv(k, "") // restores the old value after the test
-			os.Unsetenv(k)
-		}
-	}
 	dir := t.TempDir()
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "none"))
 	t.Setenv("GIT_CONFIG_SYSTEM", filepath.Join(dir, "none"))

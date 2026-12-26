@@ -18,6 +18,7 @@ import (
 	"stillsuit/internal/ca"
 	"stillsuit/internal/ghproxy/fakegithub"
 	"stillsuit/internal/ghproxy/rules"
+	"stillsuit/internal/testenv"
 )
 
 // Runs real git, gh and curl on the host through the proxy against a fake
@@ -28,6 +29,7 @@ import (
 // stillsuit session. It fails rather than skips, so nobody thinks the tests
 // ran.
 func TestMain(m *testing.M) {
+	testenv.ClearGit()
 	if err := sessionGuard(os.Getenv); err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL:", err)
 		os.Exit(1)

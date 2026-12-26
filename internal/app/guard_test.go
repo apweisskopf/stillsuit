@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"stillsuit/internal/dirmount"
+	"stillsuit/internal/testenv"
 )
 
 // TestMain clears the system dirs. Most tests use temp dirs, and those sit
@@ -24,6 +25,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(dirmount.EnvHelper) == "1" {
 		os.Exit(dirmount.HelperMain(os.Stdin, os.Stdout))
 	}
+	testenv.ClearGit()
 	systemDirs = nil
 	os.Exit(m.Run())
 }
