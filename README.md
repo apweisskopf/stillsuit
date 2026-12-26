@@ -9,7 +9,7 @@ Runs Claude Code in a container. The agent works with GitHub, GitLab, TFC, AWS a
 - SSH: the agent logs in to the hosts you list, with the keys of your ssh-agent. The keys never enter the container.
 - MCP servers: the OAuth token stays on the host. A proxy adds it to requests.
 - Session control: add or remove AWS profiles, TFC teams, GitHub rules, SSH hosts and egress targets while a session runs. Open a shell in its container.
-- Your Claude settings, hooks and plugins in `~/.claude` cannot be changed from inside the container.
+- Your Claude settings, hooks and plugins in `~/.claude` cannot be changed from inside the container. Plugins get an empty writable data dir that ends with the session.
 
 ## What it protects and what not
 

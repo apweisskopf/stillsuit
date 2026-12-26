@@ -391,6 +391,7 @@ The host mise dir and the symlink target dirs of the host file and the host lock
 | `~/.claude/plugins/`, `skills/`, `agents/`, `commands/`, `CLAUDE.md` | same path | ro, each only if it exists |
 | status line and hook files under `~/.claude`, see [Settings copy](#settings-copy) | same path | ro |
 | `~/.claude/projects/<this project>/` | same path | rw |
+| session `claude-plugin-data/` (empty), only if `~/.claude/plugins/` exists | `~/.claude/plugins/data/` | rw |
 | session `claude-memory/` (empty) | `~/.claude/projects/<this project>/memory/` | rw |
 | the mise volume of the project dir, only with a mise config or global tools, see [Session mount](#session-mount) | `/opt/mise` | overlay (`:O`), writes end with the container |
 | session `mise/`, only with global tools, see [Host global tools](#host-global-tools) | `/etc/stillsuit/mise` | ro |
@@ -411,6 +412,7 @@ Rules:
 - Symlinks of the top-level entries are resolved on the host. A symlink inside `skills/` and similar dirs that points outside `~/.claude` is dead in the container.
 - Mount targets inside the session `claude/` dir are created on the host by stillsuit, as the developer. If podman created them, they would belong to the subuid of container root and the session dir could not be deleted on Linux.
 - The `~/.claude/projects/<this project>/memory/` dir is created on the host if missing, so podman does not create the mount point.
+- Claude Code keeps plugin state in `~/.claude/plugins/data/`, so the `plugins/data/` dir must be writable. The empty session dir is mounted there, after `plugins/`. Plugin state does not carry over from the host and ends with the session. The host `plugins/data/` is never writable from the container. stillsuit creates an empty `data/` in the host `plugins/` dir if missing, because the mount target must exist in the read-only mount.
 - Nested mounts on NFS have extra rules, see [NFS](#nfs).
 
 ### Host mounts below a ro dir
@@ -460,7 +462,7 @@ Rules:
 - On Linux, at start, stillsuit checks the dirs it did not create, see [session.md](session.md#start) step 16. For each nested mount whose outer mount source is on NFS, every dir from the root of the outer mount down to the parent of the target must allow `go+x`. stillsuit finds NFS with `statfs`. Dirs on a local file system are never checked. On macOS podman machine reaches the home dir through the VM share, not as a subuid, so there is no check.
 - If a dir fails the check, stillsuit exits with code 1 before the container starts. The message says the dirs are on NFS and need `go+x`, and names each one. It prints the command to fix it: `chmod go+x` followed by all failing dirs as absolute paths, quoted for the shell where needed.
 
-With the mounts above, the check can fail on an existing `~/.claude/projects/<this project>/`, and on the dirs on the way from an added dir down to a dir nested in it. At start the project dir and the added dirs nest only when their modes differ, for example a `rw` project dir inside a `ro` added dir. A dir inside another one with the same mode gets no mount of its own, see [cli.md](cli.md#added-dirs). A dir added during the session needs no check. The dir mount helper creates and opens its mount targets as the developer, not as a subuid, so no `go+x` check applies, see [Dirs in a running session](#dirs-in-a-running-session).
+With the mounts above, the check can fail on an existing `~/.claude/projects/<this project>/`, on the host `~/.claude/plugins/`, and on the dirs on the way from an added dir down to a dir nested in it. At start the project dir and the added dirs nest only when their modes differ, for example a `rw` project dir inside a `ro` added dir. A dir inside another one with the same mode gets no mount of its own, see [cli.md](cli.md#added-dirs). A dir added during the session needs no check. The dir mount helper creates and opens its mount targets as the developer, not as a subuid, so no `go+x` check applies, see [Dirs in a running session](#dirs-in-a-running-session).
 
 ### Dirs in a running session
 
@@ -574,6 +576,7 @@ Goal: the sandbox cannot change how `claude` behaves on the host.
 | --- | --- | --- |
 | `settings.json` | hooks run code on the host | a copy, the host file is never modified |
 | `plugins/`, `skills/`, `agents/`, `commands/` | scripts run on the host | read-only |
+| `plugins/data/` | host plugins read it | hidden under an empty writable mount |
 | `CLAUDE.md` | steers host sessions | read-only |
 | `~/.claude.json` | MCP servers run commands on the host | generated per run |
 | `projects/<this project>/` transcripts | injection into resumed host sessions | read-write, accepted, see [overview.md](overview.md) |

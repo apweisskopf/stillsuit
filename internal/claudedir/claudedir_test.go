@@ -576,15 +576,16 @@ func TestPrepare(t *testing.T) {
 		host string
 		ro   bool
 	}{
-		claudeDir:                             {filepath.Join(s.Dir, "claude"), false},
-		filepath.Join(home, ".claude.json"):   {filepath.Join(s.Dir, "claude.json"), false},
-		ManagedSettingsPath:                   {filepath.Join(s.Dir, "managed-settings.json"), true},
-		filepath.Join(claudeDir, "s.sh"):      {filepath.Join(realHome, ".claude", "s.sh"), true},
-		filepath.Join(claudeDir, "plugins"):   {filepath.Join(realHome, ".claude", "plugins"), true},
-		filepath.Join(claudeDir, "skills"):    {filepath.Join(realHome, ".claude", "skills"), true},
-		filepath.Join(claudeDir, "CLAUDE.md"): {filepath.Join(realHome, "dotfiles", "CLAUDE.md"), true},
-		projDir:                               {filepath.Join(realHome, ".claude", "projects", ProjectDirName(s.ProjectPath)), false},
-		memDir:                                {filepath.Join(s.Dir, "claude-memory"), false},
+		claudeDir:                                   {filepath.Join(s.Dir, "claude"), false},
+		filepath.Join(home, ".claude.json"):         {filepath.Join(s.Dir, "claude.json"), false},
+		ManagedSettingsPath:                         {filepath.Join(s.Dir, "managed-settings.json"), true},
+		filepath.Join(claudeDir, "s.sh"):            {filepath.Join(realHome, ".claude", "s.sh"), true},
+		filepath.Join(claudeDir, "plugins"):         {filepath.Join(realHome, ".claude", "plugins"), true},
+		filepath.Join(claudeDir, "skills"):          {filepath.Join(realHome, ".claude", "skills"), true},
+		filepath.Join(claudeDir, "plugins", "data"): {filepath.Join(s.Dir, "claude-plugin-data"), false},
+		filepath.Join(claudeDir, "CLAUDE.md"):       {filepath.Join(realHome, "dotfiles", "CLAUDE.md"), true},
+		projDir:                                     {filepath.Join(realHome, ".claude", "projects", ProjectDirName(s.ProjectPath)), false},
+		memDir:                                      {filepath.Join(s.Dir, "claude-memory"), false},
 	}
 	if len(c.Mounts) != len(want) {
 		t.Errorf("got %d mounts, want %d: %+v", len(c.Mounts), len(want), c.Mounts)
@@ -933,8 +934,8 @@ func TestPrepareCreatesMountTargets(t *testing.T) {
 		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 			continue
 		}
-		// The memory target sits in the host project dir.
-		if filepath.Base(rel) == "memory" {
+		// The memory and plugins/data targets sit in host dirs.
+		if filepath.Base(rel) == "memory" || rel == filepath.Join("plugins", "data") {
 			continue
 		}
 		fi, err := os.Stat(filepath.Join(base, rel))

@@ -117,7 +117,8 @@ func setup(t *testing.T) *testHome {
 	claudeDir := filepath.Join(home, ".claude")
 	proj := filepath.Join(home, "proj.dir")
 	memDir := filepath.Join(claudeDir, "projects", ProjectDirName(proj), "memory")
-	for _, d := range []string{proj, memDir, filepath.Join(claudeDir, "projects", "-other-project")} {
+	pluginsDir := filepath.Join(claudeDir, "plugins")
+	for _, d := range []string{proj, memDir, pluginsDir, filepath.Join(claudeDir, "projects", "-other-project")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -127,14 +128,17 @@ func setup(t *testing.T) *testHome {
 	if onNFS, err := IsNFS(claudeDir); err != nil {
 		t.Fatal(err)
 	} else if onNFS {
-		if err := os.Chmod(filepath.Dir(memDir), 0o711); err != nil {
-			t.Fatal(err)
+		for _, d := range []string{filepath.Dir(memDir), pluginsDir} {
+			if err := os.Chmod(d, 0o711); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	files := map[string]string{
 		// A status line script under ~/.claude stays. A hook that calls a
 		// host tool is removed from the settings copy.
 		filepath.Join(claudeDir, "settings.json"):                   `{"model":"opus","statusLine":{"type":"command","command":"$HOME/.claude/status.sh"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"no-such-host-tool"}]}]}}`,
+		filepath.Join(pluginsDir, "x"):                              "plugin\n",
 		filepath.Join(claudeDir, "status.sh"):                       "#!/bin/sh\necho status-ok\n",
 		filepath.Join(memDir, "MEMORY.md"):                          "host memory\n",
 		filepath.Join(claudeDir, "projects", "-other-project", "x"): "other\n",
@@ -201,6 +205,8 @@ grep -q defaultMode /etc/claude-code/managed-settings.json || fail "managed sett
 echo t > "$P/t.jsonl" || fail "project dir not writable"
 echo m > "$P/memory/m.md" || fail "memory dir not writable"
 echo s > "$C/state.json" || fail "claude dir not writable"
+mkdir -p "$C/plugins/data/p" && touch "$C/plugins/data/p/f" || fail "plugins/data not writable"
+touch "$C/plugins/y" 2>/dev/null && fail "plugins writable"
 echo '{}' > "$HOME/.claude.json.tmp" && mv "$HOME/.claude.json.tmp" "$HOME/.claude.json" 2>/dev/null || echo "NOTE: rename over .claude.json fails"
 echo done
 `
@@ -224,6 +230,9 @@ echo done
 	}
 	if b, _ := os.ReadFile(filepath.Join(projDir, "memory", "MEMORY.md")); string(b) != "host memory\n" {
 		t.Errorf("host memory changed: %q", b)
+	}
+	if ents, err := os.ReadDir(filepath.Join(claudeDir, "plugins", "data")); err != nil || len(ents) != 0 {
+		t.Errorf("host plugins/data not empty: %v, %v", ents, err)
 	}
 }
 

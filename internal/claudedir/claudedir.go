@@ -90,6 +90,10 @@ func Prepare(ctx context.Context, s *session.Session, claudeArgs []string, mcp M
 	if err != nil {
 		return session.Contribution{}, err
 	}
+	pluginData, err := s.Subdir("claude-plugin-data")
+	if err != nil {
+		return session.Contribution{}, err
+	}
 
 	cfg, err := claudeJSON(s.ProjectPath, mcp)
 	if err != nil {
@@ -153,6 +157,17 @@ func Prepare(ctx context.Context, s *session.Session, claudeArgs []string, mcp M
 			return session.Contribution{}, err
 		}
 		mounts = append(mounts, session.Mount{Host: host, Container: p, ReadOnly: true})
+		if name == "plugins" {
+			// Claude Code writes plugin state to plugins/data. The agent gets an
+			// empty writable dir there. The host dir is never writable. The
+			// target is an empty dir in the host plugins dir, because the
+			// plugins mount is read-only.
+			dataDir := filepath.Join(host, "data")
+			if err := mkdirAllTraversable(dataDir); err != nil {
+				return session.Contribution{}, fmt.Errorf("create plugin data mount target %s: %w", dataDir, err)
+			}
+			mounts = append(mounts, session.Mount{Host: pluginData, Container: filepath.Join(p, "data")})
+		}
 	}
 	hostProj, err := filepath.EvalSymlinks(projDir)
 	if err != nil {
