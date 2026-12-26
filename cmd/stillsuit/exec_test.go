@@ -69,6 +69,24 @@ func TestExecShell(t *testing.T) {
 	}
 }
 
+func TestExecRoot(t *testing.T) {
+	useFakeCmds(t)
+	out := fakePodman(t)
+	h := newHarness(t)
+	proj := filepath.Join(h.home, "src", "app")
+	s := h.startSession(sessionOpts{project: proj, exec: running("stillsuit-abc")})
+	if code := h.run("", "exec", "--root", "--", "id"); code != 0 {
+		t.Fatalf("code %d, %s", code, h.errb.String())
+	}
+	want := []string{"exec", "-i", "--user", "0", "--privileged", "--workdir", proj, "stillsuit-abc", "id"}
+	if got := podmanArgs(t, out); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if !strings.Contains(s.Log.String(), "control: exec id\n") {
+		t.Errorf("log %q", s.Log.String())
+	}
+}
+
 func TestExecTerminalAndTERM(t *testing.T) {
 	useFakeCmds(t)
 	out := fakePodman(t)

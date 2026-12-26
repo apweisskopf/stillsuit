@@ -115,6 +115,8 @@ func TestParseCommand(t *testing.T) {
 		{name: "kind after session", args: []string{"add", "-s", "gitlab", "aws"}, want: Command{Name: "add", Session: "gitlab", Kind: "aws"}},
 		{name: "exec", args: []string{"exec"}, want: Command{Name: "exec"}},
 		{name: "exec session", args: []string{"exec", "-s", "5"}, want: Command{Name: "exec", Session: "5"}},
+		{name: "exec root", args: []string{"exec", "--root", "-s", "5", "--", "id"}, want: Command{Name: "exec", Session: "5", Root: true, Exec: []string{"id"}}},
+		{name: "root for another command", args: []string{"add", "--root"}, code: 2, msg: "unknown flag --root"},
 		{name: "exec command", args: []string{"exec", "--", "ls", "-la"}, want: Command{Name: "exec", Exec: []string{"ls", "-la"}}},
 		{name: "exec session and command", args: []string{"exec", "-s", "5", "--", "make", "test"}, want: Command{Name: "exec", Session: "5", Exec: []string{"make", "test"}}},
 		{name: "exec nothing is parsed after dash", args: []string{"exec", "--", "-h", "-s", "x", "--", "--last"}, want: Command{Name: "exec", Exec: []string{"-h", "-s", "x", "--", "--last"}}},

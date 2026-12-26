@@ -113,7 +113,7 @@ stillsuit ps                           # list the running sessions
 stillsuit list [KIND]                  # show what the session has
 stillsuit add [KIND [VALUE...]]
 stillsuit remove [KIND [VALUE...]]
-stillsuit exec [-- COMMAND [ARGS...]]
+stillsuit exec [--root] [-- COMMAND [ARGS...]]
 ```
 
 KIND is `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir` or `egress`.
@@ -131,6 +131,7 @@ stillsuit remove aws dev
 stillsuit remove dir ../shared-lib
 stillsuit exec                         # a shell in the container, in the project dir
 stillsuit exec -- git status           # one command, no shell
+stillsuit exec --root -- apt-get install -y jq
 ```
 
 - A change lasts until the session ends. Nothing is written to the config file.
@@ -140,6 +141,7 @@ stillsuit exec -- git status           # one command, no shell
 - `remove` does not undo what already happened. Copied AWS credentials stay valid, pushes stay done and open ssh connections stay open.
 - `add dir` and `remove dir` need rootless podman and Linux 6.8 or later, on macOS in the podman machine. On macOS the dir must be under a share of the machine, by default the home dir. After `add dir`, run `/add-dir PATH` in claude, the command prints it.
 - `exec` runs as you, with the same environment as claude. That includes the tokens.
+- `exec --root` runs as root, with `podman exec --privileged`, for example to install packages. A root process can leave the sandbox and bypass the egress filter. The root shell reads files the agent can write, for example `~/.bashrc` and scripts in the project dir. So the agent can run code as root through it. On a Linux host, files root creates in the project dir belong to root in the container. With `--userns=keep-id` that is a subuid, so you cannot change or delete them on the host without `podman unshare`.
 - `stillsuit COMMAND -h` shows the usage of one command.
 
 Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/control.md).

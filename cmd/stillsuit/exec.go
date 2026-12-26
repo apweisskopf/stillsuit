@@ -14,13 +14,19 @@ import (
 
 // execArgs are the arguments of podman for the shell or command. The user
 // and the dir are the ones claude runs with. -t only when stdin and stdout
-// are terminals, like for the session start.
-func (e *cmdEnv) execArgs(container, workdir string, command []string) []string {
+// are terminals, like for the session start. With root the process runs as
+// root and privileged, see docs/spec/control.md#exec.
+func (e *cmdEnv) execArgs(container, workdir string, command []string, root bool) []string {
 	args := []string{"exec", "-i"}
 	if e.TTY {
 		args = append(args, "-t")
 	}
-	args = append(args, "--user", strconv.Itoa(e.UID)+":"+strconv.Itoa(e.GID), "--workdir", workdir)
+	if root {
+		args = append(args, "--user", "0", "--privileged")
+	} else {
+		args = append(args, "--user", strconv.Itoa(e.UID)+":"+strconv.Itoa(e.GID))
+	}
+	args = append(args, "--workdir", workdir)
 	if term := e.Getenv("TERM"); term != "" {
 		args = append(args, "--env", "TERM="+term)
 	}
@@ -47,7 +53,7 @@ func (e *cmdEnv) runExec(ctx context.Context, info control.Info, c Command) erro
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("podman", e.execArgs(name, info.Record.Project, c.Exec)...)
+	cmd := exec.Command("podman", e.execArgs(name, info.Record.Project, c.Exec, c.Root)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = e.Stdin, e.Stdout, e.Stderr
 
 	// Ctrl-C belongs to the program in the container. With a TTY podman

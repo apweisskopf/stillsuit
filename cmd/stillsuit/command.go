@@ -44,6 +44,8 @@ type Command struct {
 	Help bool
 	// Exec are the words after a bare "--" of exec.
 	Exec []string
+	// Root is --root of exec.
+	Root bool
 	// Config is --config of login as given. Empty means the default path.
 	Config string
 }
@@ -146,6 +148,8 @@ loop:
 			if err := setConfig(strings.TrimPrefix(arg, "--config=")); err != nil {
 				return c, err
 			}
+		case c.Name == "exec" && arg == "--root":
+			c.Root = true
 		case arg == "--last":
 			c.Last = true
 		case strings.HasPrefix(arg, "-") && arg != "-":
@@ -260,12 +264,14 @@ from a menu in a terminal.
 
   -s, --session ID  The session, see stillsuit list -h.
 `,
-	"exec": `Usage: stillsuit exec [-s ID] [-- COMMAND [ARGS...]]
+	"exec": `Usage: stillsuit exec [-s ID] [--root] [-- COMMAND [ARGS...]]
 
 Runs a shell in the container of a running session, as the developer in the
 project dir. With -- it runs COMMAND instead, with no shell. The exit code
 is the one of the shell or command.
 
   -s, --session ID  The session, see stillsuit list -h.
+  --root            Run as root with --privileged. This can leave the sandbox
+                    and bypass the egress filter. Only you should run it.
 `,
 }

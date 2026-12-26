@@ -40,7 +40,7 @@ stillsuit ps
 stillsuit list [-s ID] [KIND]
 stillsuit add [-s ID] [KIND [VALUE...]]
 stillsuit remove [-s ID] [KIND [VALUE...]]
-stillsuit exec [-s ID] [-- COMMAND [ARGS...]]
+stillsuit exec [-s ID] [--root] [-- COMMAND [ARGS...]]
 stillsuit prune
 stillsuit login [--config PATH] [mcp [NAME]]
 ```
@@ -72,6 +72,7 @@ Kinds: `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir` and `egress`. The kind is 
 Flags and arguments:
 
 - `-s ID` and `--session ID` choose the session, see [Choosing a session](#choosing-a-session). The `=` form works too.
+- `--root` belongs to `exec`. For any other command it is an unknown flag.
 - `--last` belongs to `add github` and `add gitlab`. With another kind or without a kind it is an error with exit code 2.
 - `-h` and `--help` after a command word print the usage of that command and exit 0.
 - Flags of a command can stand anywhere after the command word and before a bare `--`. After `--`, nothing is parsed.
@@ -313,7 +314,11 @@ What the shell gets:
 - The process ends when the session ends. podman removes it with the container. A running `exec` does not keep the session alive and does not delay its stop. The exit code is then the one podman returns.
 - The session log gets a `control: exec` line with the first word of the command, or `bash`. The arguments are not logged.
 
-The shell runs inside the boundary. The agent can have left files in the home dir or the project dir that the shell reads, for example a `~/.bashrc`. They run in the container, not on the host.
+`--root` runs the shell or command as root with `podman exec --user 0 --privileged`, instead of the developer user. Everything else is the same. `--privileged` is needed because `podman exec` has no `--cap-add` and the container runs with `--cap-drop=ALL`. The session log line is the same as without it. On a Linux host, files root creates in the project dir belong to root in the container. With `--userns=keep-id` that is a subuid, so the developer cannot change or delete them on the host without `podman unshare`.
+
+Accepted risk: a `--root` process is privileged. It can leave the sandbox and bypass the egress filter, because the session container shares the network namespace of the filter. There is no restricted capability set and no prompt. The root shell reads files the agent can write, for example `~/.bashrc` and scripts in the project dir. So the agent can run code as root through it. See [overview.md](overview.md#accepted-risks).
+
+Without `--root`, the shell runs inside the boundary. The agent can have left files in the home dir or the project dir that the shell reads, for example a `~/.bashrc`. They run in the container, not on the host.
 
 ## prune
 
