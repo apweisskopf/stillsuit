@@ -649,12 +649,41 @@ A managed settings file overrides entries of the host `settings.json` that fail 
 | `permissions.defaultMode` | `auto` |
 | `env.DISABLE_AUTOUPDATER` | `"1"`. This also turns off plugin marketplace auto-update |
 | `autoMemoryEnabled` | `false` |
+| `claudeMd` | the fixed session instructions, see [Session instructions](#session-instructions) |
 
 Auto memory is off. Claude Code keys it on the git root, so hiding one `memory/` dir would miss subdirs and worktrees. The empty mount over `memory/` stays as a second layer.
 
 Not handled:
 
 - the helper settings `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`. stillsuit does not remove them.
+
+### Session instructions
+
+The `claudeMd` key holds a fixed text that is embedded in the binary, from `internal/claudedir/instructions.md`. It is the same for every session and every config. Claude Code loads it before the host `~/.claude/CLAUDE.md` and the project files, which still load as before. `claudeMdExcludes` cannot skip it.
+
+The text says:
+
+- the session is a rootless podman container, Linux, with no root and no container runtime
+- which kinds of access exist, and the `stillsuit add` command for each
+- AWS, SSH, GitLab and TFC hosts, Terraform provider hosts and package registries also need an egress entry
+- use `gh` and `glab`, never raw API calls or other clients
+- other local repos are not mounted, so ask for them instead of cloning
+- what each denial looks like
+- on a denial, stop and give the user the exact `stillsuit add ...` command, or say that none allows it
+- ask for an ephemeral Linux VM when the task needs a full Linux system
+- `/etc/stillsuit/info/list.txt` shows what the session has now
+
+The text holds no secret, host path, user name or config value.
+
+The text is guidance, not a control. The container and the filters are the boundary. It applies to the whole session, also against a `CLAUDE.md` of the developer that says otherwise.
+
+Not supported:
+
+- a custom or per-project text
+- agents other than Claude Code
+- Claude Code with memory file loading turned off. The managed text does not load then, and nothing detects it.
+
+The docs say a project-root `CLAUDE.md` is re-read after `/compact`. They do not say it for managed content, so the manual check covers it. Check that Claude Code loads the text on each new Claude Code version, see [testing.md](../testing.md).
 
 ## Environment
 

@@ -335,6 +335,7 @@ Details: [docs/spec/egress.md](docs/spec/egress.md).
 - The `[tools]` table of your global mise config, `~/.config/mise/config.toml`, is installed too, also in a project without a mise config. Settings, env, hooks and tasks of the global config stay out. Run `mise lock -g` on the host, the install needs the global `mise.lock`. A tool that only works on the host needs the `os` option in its entry. `~/.config/mise` cannot be a project dir or an added dir.
 - Claude Code never updates itself. Run `stillsuit --rebuild-image`. It also refreshes gh, glab and mise. On Linux, the first start after a rebuild is slow.
 - The `model` from your Claude `settings.json` is kept. Auto memory is off.
+- Every session gets fixed instructions for the agent, as managed Claude Code memory. They describe the sandbox, the `stillsuit add` command for each kind of access and what a denial looks like. Your own `~/.claude/CLAUDE.md` and the project `CLAUDE.md` still load. The instructions are guidance, the container and filters enforce the limits.
 - Transcripts of the project are shared with the host, so `--resume` works both ways. The agent can read earlier host sessions of the project.
 - The `env` block in your `settings.json` also applies in the container. It can override variables that stillsuit sets, such as the proxy or auth variables.
 - Helpers in `settings.json` that use host paths fail in the container. This covers `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`.

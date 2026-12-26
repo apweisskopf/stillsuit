@@ -102,9 +102,16 @@ func TestManagedSettings(t *testing.T) {
 		"permissions":       map[string]any{"defaultMode": "auto"},
 		"env":               map[string]any{"DISABLE_AUTOUPDATER": "1"},
 		"autoMemoryEnabled": false,
+		"claudeMd":          instructions,
 	}
 	if !jsonEqual(got, want) {
 		t.Errorf("got %s", b)
+	}
+	// The text holds no host specific value.
+	for _, bad := range []string{"/home/", "/Users/", "ghp_", "gho_", "github_pat_"} {
+		if strings.Contains(instructions, bad) {
+			t.Errorf("instructions contain %q", bad)
+		}
 	}
 }
 
@@ -636,6 +643,9 @@ func TestPrepare(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(claudeDir, "settings.json")); string(b) != settings {
 		t.Errorf("host settings.json changed: %s", b)
+	}
+	if managed["claudeMd"] != instructions {
+		t.Error("written managed settings lack the claudeMd text")
 	}
 	if managed["autoMemoryEnabled"] != false {
 		t.Errorf("auto memory not off: %+v", managed)
