@@ -384,6 +384,7 @@ The host mise dir and the symlink target dirs of the host file and the host lock
 | session `gitlab/` (only with a `gitlab` section, empty with no GitLab token), see [gitlab.md](gitlab.md#in-the-container) | `/etc/stillsuit/gitlab` | ro |
 | session `tfc/`, also with no team, see [tfc.md](tfc.md#in-the-container) | `/etc/stillsuit/tfc` | ro |
 | session `ssh/`, also with no SSH host, see [ssh.md](ssh.md#in-the-container) | `/etc/stillsuit/ssh` | ro |
+| session `info/`, the grants mirror `list.txt`, see [control.md](control.md#list) | `/etc/stillsuit/info` | ro |
 | session `ssh/config`, also with no SSH host | `/etc/ssh/ssh_config.d/stillsuit.conf` | ro |
 | session `claude/` | `~/.claude` | rw |
 | session `claude.json` | `~/.claude.json` | rw |

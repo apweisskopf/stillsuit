@@ -29,7 +29,7 @@ Rules for every change:
 - A change applies to the running session only. It ends with the session.
 - Nothing is written back to the config file. The next session starts from the config and the flags again.
 - A change never needs a restart of the container or of claude.
-- claude is not told about a change. Tell it yourself, for example "you can now push to myorg/app". For a new dir stillsuit prints the claude command to run, see [add dir](#add-dir).
+- claude is not told about a change. It can read what the session has in the grants mirror, see [list](#list). Tell it yourself when it should know, for example "you can now push to myorg/app". For a new dir stillsuit prints the claude command to run, see [add dir](#add-dir).
 
 A guided setup on first start is not in this feature. Its word is reserved, see [Commands](#commands).
 
@@ -246,6 +246,14 @@ dir
 - Each kind shows the lines described in [list aws](#list-aws), [list tfc](#tfc), [list github](#list-github), [list gitlab](#list-gitlab), [list ssh](#list-ssh), [list dir](#list-dir) and [list egress](#egress).
 - A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, see [list github](#list-github). For `gitlab` without a `gitlab` section, it shows `no gitlab section`.
 - The output is for people. The layout may change.
+
+The session writes the same text, with all kinds, to the grants mirror `info/list.txt` in the session dir. The container sees it read-only at `/etc/stillsuit/info/list.txt`, see [container.md](container.md#mounts). `stillsuit list` and the mirror use the same render func, so they cannot drift.
+
+- The session writes it once before the control socket listens, then again after every `add` and `remove` request it answers, also one that failed or changed nothing. The rewrite runs while the request holds its turn, so an older list never overwrites a newer one.
+- It is written in place, never by atomic rename. A reader can see a half-written file during a rewrite. A second read works.
+- Mode 0600, in the `info/` dir with mode 0700.
+- A failed write at start ends the start with exit code 1. The message names the file.
+- A failed write later is the session log line `control: write list.txt failed: <error>`. The file can then be old or cut, and the change stands. The mirror is advice, the host enforces every grant.
 
 ## Control channel
 

@@ -194,6 +194,19 @@ func (r *Registry) Names() []string {
 	return append([]string(nil), r.names...)
 }
 
+// List returns the list of every kind in registry order.
+func (r *Registry) List() ([]KindList, error) {
+	out := []KindList{}
+	for _, n := range r.Names() {
+		items, err := r.kinds[n].List()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, KindList{Kind: n, Items: items})
+	}
+	return out, nil
+}
+
 // Get returns the kind of that name.
 func (r *Registry) Get(name string) (Kind, bool) {
 	if r == nil {

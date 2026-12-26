@@ -36,13 +36,25 @@ func (e *cmdEnv) runList(ctx context.Context, info control.Info, c Command) erro
 	if err != nil {
 		return err
 	}
+	text, err := formatList(lists)
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(e.Stdout, text)
+	return nil
+}
+
+// formatList returns the list text of stillsuit list. The session writes the
+// same text to its grants mirror.
+func formatList(lists []control.KindList) (string, error) {
 	var b strings.Builder
 	for _, l := range lists {
 		fmt.Fprintln(&b, l.Kind)
 		var lines []string
+		var err error
 		if k, ok := kindCmds[l.Kind]; ok {
 			if lines, err = k.FormatList(l.Items); err != nil {
-				return fmt.Errorf("bad list of %s from the session: %v", l.Kind, err)
+				return "", fmt.Errorf("bad list of %s from the session: %v", l.Kind, err)
 			}
 		} else {
 			lines = []string{string(l.Items)}
@@ -54,8 +66,7 @@ func (e *cmdEnv) runList(ctx context.Context, info control.Info, c Command) erro
 			fmt.Fprintf(&b, "  %s\n", line)
 		}
 	}
-	fmt.Fprint(e.Stdout, b.String())
-	return nil
+	return b.String(), nil
 }
 
 // done prints the success lines of a change. The session applied the change,

@@ -135,7 +135,7 @@ start                                       stop (also after a failed start)
    Claude dir (needs the proxy port and key)
 10. start the GitHub proxy
 11. SSH dir, start the SSH agent filter, also with no SSH host
-12. start the control channel
+12. write `info/list.txt` (failure exits 1), start the control channel
 13. merge the contributions, check nested mounts on NFS
 14. run the container by image ID (joins
     the holder), release the mise lock
@@ -469,6 +469,7 @@ Import rules:
 - `internal/session` imports no other stillsuit package. This keeps it free of import cycles.
 - Packages that add to the container return a `session.Contribution`.
 - `internal/app` owns the start and stop order. `cmd/stillsuit` only calls it.
+- `cmd/stillsuit` passes its list render func into `internal/app` as `Options.FormatList`, because `internal/app` cannot import `cmd/stillsuit`. `stillsuit list` and the grants mirror use the same func.
 - `internal/ghproxy` may import `internal/ca`, `internal/proxyenv` and `internal/control`. It implements the `github` kind of the control channel.
 - `internal/ghproxy` imports `internal/config` for the rule list and its checks, and converts it into the rule type that `internal/ghproxy/rules` defines. `rules` imports no other stillsuit package, not even `config`.
 - The placeholder sets reach `internal/ghproxy/rules` in its own `rules.Config`, as plain lists of repos per placeholder. `internal/ghproxy` passes them through and keeps them when the rules change during the session. Neither imports `internal/currentrepo`.

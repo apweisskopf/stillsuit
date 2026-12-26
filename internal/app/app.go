@@ -112,6 +112,9 @@ type Options struct {
 	// Version is the stillsuit version. It goes into the session record
 	// and the control channel.
 	Version string
+	// FormatList returns the text of stillsuit list. The session writes it
+	// to the grants mirror. Required.
+	FormatList func([]control.KindList) (string, error)
 	// Release is called when the container has exited. The caller uses it
 	// to stop its signal handling, so a second signal ends the process
 	// while the cleanup runs.
@@ -216,6 +219,8 @@ type steps struct {
 	// startControl returns an error that wraps control.ErrPathTooLong
 	// when the session dir is too deep for a unix socket.
 	startControl func(c control.Config) (controlServer, error)
+	// formatList is Options.FormatList. Tests set a stub.
+	formatList   func([]control.KindList) (string, error)
 	markStopping func(dir string) error
 	// isNFS is nil where the NFS check does not apply, see checkNFS.
 	isNFS           func(path string) (bool, error)
@@ -339,7 +344,9 @@ func Run(ctx context.Context, o Options) (int, error) {
 			release()
 		}
 	}
-	return run(ctx, startCtx, realSteps(), o)
+	st := realSteps()
+	st.formatList = o.FormatList
+	return run(ctx, startCtx, st, o)
 }
 
 // SignalError is the cause of a context that NotifyContext cancelled.
@@ -916,6 +923,30 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
 
+	// The grants mirror is written before the control channel, so a change
+	// cannot come before it. Later rewrites run in the turn of the request,
+	// so they never interleave.
+	infoDir := filepath.Join(s.Dir, "info")
+	listFile := filepath.Join(infoDir, "list.txt")
+	writeList := func() error {
+		lists, err := kinds.List()
+		if err != nil {
+			return err
+		}
+		text, err := st.formatList(lists)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(listFile, []byte(text), 0o600)
+	}
+	if err := os.Mkdir(infoDir, 0o700); err != nil {
+		return fail(fmt.Errorf("grants mirror: %w", err))
+	}
+	if err := writeList(); err != nil {
+		return fail(fmt.Errorf("grants mirror %s: %w", listFile, err))
+	}
+	infoC := session.Contribution{Mounts: []session.Mount{{Host: infoDir, Container: "/etc/stillsuit/info", ReadOnly: true}}}
+
 	// Changes made before the container runs apply to it from the start.
 	ctl, err = st.startControl(control.Config{
 		Dir:     s.Dir,
@@ -925,6 +956,11 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 			return runningContainer(ctx)
 		},
 		Log: s.Log,
+		AfterChange: func() {
+			if err := writeList(); err != nil {
+				fmt.Fprintf(s.Log, "control: write list.txt failed: %v\n", err)
+			}
+		},
 	})
 	if errors.Is(err, control.ErrPathTooLong) {
 		w := fmt.Sprintf("no control channel for this session: %v", err)
@@ -934,7 +970,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
 
-	merged, err := session.Merge(tokenC, gitlabC, tfcC, awsC, dirC, px.Contribution(), sshDirC, filterC)
+	merged, err := session.Merge(tokenC, gitlabC, tfcC, infoC, awsC, dirC, px.Contribution(), sshDirC, filterC)
 	if err != nil {
 		return fail(fmt.Errorf("merge: %w", err))
 	}

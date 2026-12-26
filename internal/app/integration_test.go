@@ -308,6 +308,8 @@ touch "$HOME/.aws/x" 2>/dev/null && echo aws_writable
 touch "$HOME/.terraform.d/x" 2>/dev/null && echo tfc_home_writable
 [ "$(cat "$HOME/.terraform.d/credentials.tfrc.json" 2>/dev/null)" = "{}" ] && echo tfc_link_default
 touch /etc/stillsuit/tfc/x 2>/dev/null && echo tfc_mount_writable
+[ "$(cat /etc/stillsuit/info/list.txt)" = "stub list" ] && echo info_list_ok
+touch /etc/stillsuit/info/x 2>/dev/null && echo info_mount_writable
 [ -e ` + gitlab.ContainerDir + ` ] && echo gitlab_dir_exists
 git config --list | grep -iE '^credential\.|followredirects|` + gitlab.ContainerDir + `' | sed 's/^/gitlab_git_config /'
 git config --get-regexp '^url\.' | grep -iv '^url\.https://github\.com/\.insteadof ' | sed 's/^/gitlab_git_config /'
@@ -332,12 +334,12 @@ true
 		}
 		// Without SSH hosts the SSH env, mounts and relay are there, with
 		// an empty allowlist. The filter denies even the list of keys.
-		for _, want := range []string{"ssh_known_hosts_empty", "ssh_config_ok", "ssh_relay_ok", "ssh_agent_env_set", "aws_files_empty", "tfc_home_writable", "tfc_link_default"} {
+		for _, want := range []string{"ssh_known_hosts_empty", "ssh_config_ok", "ssh_relay_ok", "ssh_agent_env_set", "aws_files_empty", "tfc_home_writable", "tfc_link_default", "info_list_ok"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q without SSH hosts and AWS profiles", want)
 			}
 		}
-		for _, bad := range []string{"home_ssh_exists", "ssh_add_exit=0", "aws_writable", "aws_profile_set", "tfc_mount_writable"} {
+		for _, bad := range []string{"home_ssh_exists", "ssh_add_exit=0", "aws_writable", "aws_profile_set", "tfc_mount_writable", "info_mount_writable"} {
 			if strings.Contains(out, bad) {
 				t.Errorf("output has %q", bad)
 			}
@@ -920,6 +922,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 
 	// Wrap steps to learn what the run created.
 	st := realSteps()
+	st.formatList = func([]control.KindList) (string, error) { return "stub list\n", nil }
 	// The real preflight asks gh for its login and the real container
 	// sweep touches the developer's containers. Neither belongs in this test.
 	// The SSH part comes from the test, not from the host agent and the
