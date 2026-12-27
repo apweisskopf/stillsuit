@@ -20,7 +20,7 @@ Steps run in this order. The cheap checks come first, so a missing login fails b
 12. With at least one offered MCP server, start the MCP proxy on its listener from step 9, see [mcp.md](mcp.md#session-start). Then prepare the Claude dir, see [container.md](container.md).
 13. Start the GitHub proxy on its listener from step 9, see [github-proxy.md](github-proxy.md).
 14. Write the session `ssh/` dir and start the SSH agent filter on its listener from step 9, also with no SSH host, see [ssh.md](ssh.md).
-15. Start the control channel, see [control.md](control.md#control-channel).
+15. Write the grants mirror `info/list.txt`, where a failed write ends the start with exit 1, see [control.md](control.md#list). Start the control channel, see [control.md](control.md#control-channel).
 16. Merge the mounts and env of all parts. Two mounts at the same path, or one env var with two values, is an error. On Linux and NFS, check that each nested mount can reach its target, see [container.md](container.md#nfs).
 17. Start the container, by the image ID from step 9. Unless egress is open, it joins the holder.
 18. Once the container runs, release the mise volume lock of step 10. If `podman run` returns before the container is seen running, the lock is released then. Run the dir mount helper once. It records the mount namespace of the container and the mount ids of the start dirs, see [container.md](container.md#record-at-start). A failure goes to the session log and does not end the start.

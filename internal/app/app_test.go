@@ -88,6 +88,10 @@ type recorder struct {
 	revokeErr    error
 	revokeCtxErr error
 	dirAtRevoke  bool
+	// listNote ends the text of the stub list render, listErr is its
+	// error.
+	listNote string
+	listErr  error
 	// record and controlConfig are what the control steps got.
 	// controlErr is returned by the control start. stoppingAtClose is
 	// whether the stopping file existed when the control channel closed.
@@ -332,6 +336,13 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 				return err
 			}
 			return control.WriteRecord(dir, rec)
+		},
+		formatList: func(lists []control.KindList) (string, error) {
+			var b strings.Builder
+			for _, l := range lists {
+				fmt.Fprintf(&b, "%s %s\n", l.Kind, l.Items)
+			}
+			return b.String() + r.listNote, r.listErr
 		},
 		markStopping: func(dir string) error {
 			r.events = append(r.events, "stopping")

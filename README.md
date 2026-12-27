@@ -135,7 +135,7 @@ stillsuit exec --root -- apt-get install -y jq
 ```
 
 - A change lasts until the session ends. Nothing is written to the config file.
-- claude is not told. Tell it yourself, for example "you can now push to myorg/app".
+- claude is not told. Tell it yourself, for example "you can now push to myorg/app". The session keeps the text of `stillsuit list` in `/etc/stillsuit/info/list.txt`, read-only, so claude can look it up.
 - `-s ID` picks a session, with the id from `ps`. With one session, it is used. With several, a terminal gets a menu.
 - In a terminal, missing values are asked for. In a script, give all values.
 - `remove` does not undo what already happened. Copied AWS credentials stay valid, pushes stay done and open ssh connections stay open.
@@ -335,6 +335,7 @@ Details: [docs/spec/egress.md](docs/spec/egress.md).
 - The `[tools]` table of your global mise config, `~/.config/mise/config.toml`, is installed too, also in a project without a mise config. Settings, env, hooks and tasks of the global config stay out. Run `mise lock -g` on the host, the install needs the global `mise.lock`. A tool that only works on the host needs the `os` option in its entry. `~/.config/mise` cannot be a project dir or an added dir.
 - Claude Code never updates itself. Run `stillsuit --rebuild-image`. It also refreshes gh, glab and mise. On Linux, the first start after a rebuild is slow.
 - The `model` from your Claude `settings.json` is kept. Auto memory is off.
+- Every session gets fixed instructions for the agent, as managed Claude Code memory. They describe the sandbox, the `stillsuit add` command for each kind of access and what a denial looks like. Your own `~/.claude/CLAUDE.md` and the project `CLAUDE.md` still load. The instructions are guidance, the container and filters enforce the limits.
 - Transcripts of the project are shared with the host, so `--resume` works both ways. The agent can read earlier host sessions of the project.
 - The `env` block in your `settings.json` also applies in the container. It can override variables that stillsuit sets, such as the proxy or auth variables.
 - Helpers in `settings.json` that use host paths fail in the container. This covers `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`.

@@ -8,6 +8,7 @@ package claudedir
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,12 @@ import (
 	"stillsuit/internal/nfs"
 	"stillsuit/internal/session"
 )
+
+// instructions is the fixed text for the claudeMd key of the managed
+// settings. It is the same in every session.
+//
+//go:embed instructions.md
+var instructions string
 
 // ManagedSettingsPath is where Claude Code reads managed settings on Linux.
 const ManagedSettingsPath = "/etc/claude-code/managed-settings.json"
@@ -388,6 +395,7 @@ func managedSettings() ([]byte, error) {
 		"permissions":       map[string]any{"defaultMode": "auto"},
 		"env":               map[string]any{"DISABLE_AUTOUPDATER": "1"},
 		"autoMemoryEnabled": false,
+		"claudeMd":          instructions,
 	}
 	return marshal(m)
 }

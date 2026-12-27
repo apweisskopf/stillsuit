@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1094,5 +1095,38 @@ func TestNoKinds(t *testing.T) {
 	all, err := client().List(t.Context(), s.Dir, "")
 	if err != nil || len(all) != 0 {
 		t.Errorf("list %v err %v", all, err)
+	}
+}
+
+// AfterChange runs after every add and remove, also a failed one, and
+// never after the other requests. It runs in the turn of the request, so
+// two runs never overlap.
+func TestAfterChange(t *testing.T) {
+	k := &fakeKind{}
+	var srv *Server
+	var seen []string
+	ts := startServer(t, k, func(c *Config) {
+		c.AfterChange = func() {
+			seen = append(seen, fmt.Sprintf("%v turn=%d", k.Items(), len(srv.turn)))
+		}
+	})
+	srv = ts.srv
+	c := client()
+	ctx := t.Context()
+	if _, err := c.Add(ctx, ts.dir, "fake", []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Remove(ctx, ts.dir, "fake", []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Add(ctx, ts.dir, "fake", "not a list"); err == nil {
+		t.Fatal("bad add accepted")
+	}
+	c.List(ctx, ts.dir, "")
+	c.Counts(ctx, ts.dir)
+	c.Do(ctx, ts.dir, Request{Op: OpExec, Args: json.RawMessage(`{"command":"bash"}`)})
+	want := []string{"[a] turn=1", "[] turn=1", "[] turn=1"}
+	if !reflect.DeepEqual(seen, want) {
+		t.Errorf("AfterChange runs %q, want %q", seen, want)
 	}
 }

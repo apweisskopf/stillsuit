@@ -46,6 +46,9 @@ type Config struct {
 	Exec func(ctx context.Context, command string) (string, error)
 	// Log is the session log.
 	Log io.Writer
+	// AfterChange runs after every add and remove request, whatever the
+	// result, while the request holds the turn. Nil means nothing.
+	AfterChange func()
 
 	// peerUID and uid replace the kernel peer check and the own uid in
 	// tests. A test cannot connect as another user.
@@ -281,6 +284,9 @@ func (s *Server) handle(c *net.UnixConn) {
 // apply runs one request. The caller holds the turn.
 func (s *Server) apply(req Request) Response {
 	result, err := s.dispatch(req)
+	if (req.Op == OpAdd || req.Op == OpRemove) && s.cfg.AfterChange != nil {
+		s.cfg.AfterChange()
+	}
 	if err != nil {
 		if s.applyCtx.Err() != nil && errors.Is(err, s.applyCtx.Err()) {
 			return endingResponse(s.cfg.Version)
@@ -306,23 +312,22 @@ func (s *Server) dispatch(req Request) (json.RawMessage, error) {
 		}
 		return k.Remove(s.applyCtx, req.Args)
 	case OpList:
-		names := s.cfg.Kinds.Names()
-		if req.Kind != "" {
-			if _, ok := s.cfg.Kinds.Get(req.Kind); !ok {
-				return nil, UsageError("unknown kind %q", req.Kind)
-			}
-			names = []string{req.Kind}
-		}
-		res := ListResult{Kinds: []KindList{}}
-		for _, n := range names {
-			k, _ := s.cfg.Kinds.Get(n)
-			items, err := k.List()
+		if req.Kind == "" {
+			lists, err := s.cfg.Kinds.List()
 			if err != nil {
 				return nil, err
 			}
-			res.Kinds = append(res.Kinds, KindList{Kind: n, Items: items})
+			return json.Marshal(ListResult{Kinds: lists})
 		}
-		return json.Marshal(res)
+		k, ok := s.cfg.Kinds.Get(req.Kind)
+		if !ok {
+			return nil, UsageError("unknown kind %q", req.Kind)
+		}
+		items, err := k.List()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(ListResult{Kinds: []KindList{{Kind: req.Kind, Items: items}}})
 	case OpCounts:
 		res := CountsResult{Counts: map[string]*int{}}
 		for _, n := range s.cfg.Kinds.Names() {
