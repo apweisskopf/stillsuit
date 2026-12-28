@@ -58,6 +58,7 @@ Path handling:
 - A bare `~` and a leading `~/` are expanded to the home dir. A path that starts with `~` followed by anything else, for example `~user/x`, is an error with exit code 2.
 - A relative path is relative to the current dir.
 - Symlinks are resolved. The resolved path is used from then on.
+- On a case-insensitive filesystem, the path is used as spelled on disk, not as typed. This holds for the project dir too. A part of the path whose on-disk name cannot be found stays as typed.
 - The path must exist and be a dir. Otherwise stillsuit exits with code 2, and the message names the path as given.
 - Each added dir goes through the same checks as the project dir, see [Refused dirs](#refused-dirs).
 
@@ -227,6 +228,8 @@ These rules apply to the project dir and to every added dir. stillsuit exits wit
 - equal to, a parent of or inside a podman storage dir: `graphroot` and the volume path from `podman info`
 - equal to, a parent of or inside the host mise dir, or the dir of the final target of the host global mise file or its lockfile when that is a symlink, see [Host global mise dirs](#host-global-mise-dirs)
 - equal to, a parent of or inside a system dir: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/tmp`, and on macOS also `/private` and `/System`
+
+A refused dir typed in another letter case or Unicode form is refused too, if the filesystem takes it as the same dir.
 
 System dirs hold host sockets, such as ssh-agent, gpg-agent and the podman API socket. The podman socket would let the agent start a container with the whole disk. Other system dirs hide parts of the image and break the container. "A parent of" matters: `/var` contains `/var/run`. Each system dir is checked as written and with symlinks resolved, because on macOS `/tmp`, `/var` and `/etc` point into `/private`, and on Linux `/var/run` usually points to `/run`. A system dir that does not exist is skipped. Other dirs such as `/opt`, `/srv`, `/mnt` and `/home` are allowed.
 
