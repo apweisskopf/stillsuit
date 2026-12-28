@@ -2,7 +2,7 @@
 
 The repos behind the remotes of the current dir are ordinary rule targets. A rule names them with a placeholder, `@origin` or `@remotes`, see [Placeholders](#placeholders). The first matching rule decides, for the current repo like for any other repo. There is no implicit access. No rules means no access, the current repo included.
 
-A fresh setup adds `{ "match": "@remotes", "permissions": "read" }` to the `github` list to read the repo it starts in. On GitHub, a rule that matches a repo also opens the few reads that are not tied to a repo, such as `GET /user`, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
+By default `stillsuit init` adds `{ "match": "@origin", "permissions": "read" }` to the `github` list to read the repo it starts in, see [cli.md](cli.md#init). On GitHub, a rule that matches a repo also opens the few reads that are not tied to a repo, such as `GET /user`, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
 
 The project dir is mounted, so the agent can edit `.git/config` and point a remote at another repo. A pins file on the host guards against this, see [Pins](#pins).
 
@@ -318,7 +318,7 @@ Remote names and URLs come from `.git/config`, which the agent can write. Every 
 | `@remotes write` gives write to every repo behind a remote, also upstream. The agent can then push to and write on upstream as far as the token allows. | It is written by the developer. The guards of `write` still apply, see [github-proxy.md](github-proxy.md#write-rules) and [gitlab.md](gitlab.md#accepted-risks). |
 | A changed remote fails the start also when no rule uses a placeholder. | A placeholder can be added during the session. The fix is one hand delete in `pins.json`. |
 | Placeholders keep the remotes of the start. A remote the agent changes during the session changes nothing until the next start, where the pin check catches it. | Re-reading `.git/config` during the session would let the agent steer what an added placeholder covers. |
-| A fresh setup without rules has no GitHub access, the current repo included. | Simpler rules, no implicit access. Adding `@remotes read` is one line, and the start line shows `no access`. |
+| A fresh setup without rules has no GitHub access, the current repo included. | Simpler rules, no implicit access. `stillsuit init` offers the `@origin` rule, and the start line shows `no access`. |
 | "origin no, other remotes read" cannot be written. There is no rule that denies, and `@remotes` includes `origin`. | Rare case. |
 | Without working file locks, a pin of one dir can get lost when two first starts in different dirs write at the same time. | Rare. The lost dir is pinned at its next start. |
 

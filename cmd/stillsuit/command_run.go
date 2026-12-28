@@ -108,6 +108,8 @@ func (e *cmdEnv) run(ctx context.Context, c Command) error {
 		return e.runPrune(ctx)
 	case "login":
 		return e.runLogin(ctx, c)
+	case "init":
+		return e.runInit(ctx)
 	}
 	if _, ok := kindCmds[c.Kind]; c.Kind != "" && c.Name != "list" && !ok {
 		return usagef("%s is not available yet", c.Kind)

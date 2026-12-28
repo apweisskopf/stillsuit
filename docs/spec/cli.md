@@ -92,9 +92,37 @@ What claude gets:
 
 `stillsuit add dir` and `remove dir` change the dirs of a running session, `stillsuit list dir` shows them. See [control.md](control.md#directories).
 
+## init
+
+`stillsuit init` creates `~/.config/stillsuit/config.json` by asking questions. It takes no arguments except `-h`, and no `--config`.
+
+- If anything is at that path, also a symlink, it stops before the first question: the file already exists, edit it by hand. Exit 1.
+- It needs a terminal. Without one it exits with code 2.
+
+It prints first that a rule for the current repo applies to the repo of whatever dir stillsuit is started in. Then it asks, one by one:
+
+| Question | Answers, the default first | Result |
+| --- | --- | --- |
+| GitHub access to the current repo (`origin`) | `read`, `write`, `none` | an `@origin` rule in `github`. `none` leaves the `github` key out. |
+| Self-hosted GitLab host | empty for none | `gitlab.host`, checked by the rules of [The `gitlab` section](#the-gitlab-section). Empty leaves the `gitlab` key out. A bad value ends init with exit code 2. |
+| GitLab access to the current repo, only with a host | `read`, `write`, `none` | an `@origin` rule in `gitlab.rules`. `none` keeps the section without rules, so `add gitlab` works in a session. |
+| Network access | listed hosts only, everything, also your local network | the `egress` list, see below |
+
+With listed hosts only, `egress` holds `api.anthropic.com:443`, `github.com:443`, `api.github.com:443`, `release-assets.githubusercontent.com:443` and, with a GitLab host, that host name with port 443, without the context root. With everything it is `["*"]`.
+
+Then init prints the path and the whole file and asks `Write this file? [Y/n]`. Empty, `y` or `yes` writes it, in any case. Anything else aborts.
+
+- The file has mode 0600. A missing config dir is created with mode 0700.
+- An existing file is never replaced, also one that appears while the questions are open. A failed write leaves no partial file at the path.
+- Esc, the end of input or a `no` aborts with exit code 1 and writes nothing. Ctrl-C exits with 130. At the two line questions an empty line is an answer, see the defaults above.
+
+At the end it prints the next steps: `glab auth login --hostname <host>` with a GitLab host, `stillsuit` to start a session, how to allow a blocked host with listed hosts, and that the README covers AWS, TFC, SSH and MCP.
+
+Left out on purpose: rules for other remotes or repos, package registries, AWS, TFC, SSH and MCP questions, language detection and editing an existing file.
+
 ## Config file
 
-`~/.config/stillsuit/config.json`, in JSON. A missing file means defaults, except that the `egress` list is required, so the start fails.
+`~/.config/stillsuit/config.json`, in JSON. A missing file means defaults, except that the `egress` list is required, so the start fails. The error says to run `stillsuit init`, see [init](#init).
 
 `--config PATH` replaces this path. A leading `~/` is expanded to the home dir and a relative path is relative to the current dir. The file is read the same way and must be valid. Unlike the default path, an explicit path that does not exist or cannot be read is an error with exit code 1, and the message names the file. The flag changes nothing else. The Claude token, the session logs and all other state stay under `~/.config/stillsuit` and the state dir.
 
@@ -141,7 +169,7 @@ The file is read strictly. These are errors, and the message names the file:
 - `match` can also be a placeholder for the repos of the current dir: `@origin` or `@remotes`, see [current-repo.md](current-repo.md#placeholders). A placeholder is the whole `match` and lowercase. Any other `match` that starts with `@` is an error.
 - The first matching rule wins, for the current repo like for any other repo. A repo that matches no rule is denied, reads included.
 - A missing section or an empty list is valid. It means no rules, so every repo is denied, the current repo included. Nothing is added to a written list. The message says `no github section` for a missing section and `no github rule matches` for an empty list.
-- `@remotes read` gives read access to the repos of the current dir. A fresh setup adds it by hand.
+- `@remotes read` gives read access to the repos of the current dir.
 - There is no old-format fallback.
 
 The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md#access-rules). Rules and permission sets are separate on purpose, so custom sets and finer rules can come later without a change of shape.

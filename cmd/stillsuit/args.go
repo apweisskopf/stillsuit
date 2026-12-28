@@ -250,7 +250,7 @@ Run stillsuit COMMAND -h for the usage of one.
   exec    Run a shell or a command in the container of a session.
   prune   Remove the mise volumes that are no longer needed.
   login   Log in to a remote MCP server of the config file.
-  init    Not available yet.
+  init    Create the config file by answering a few questions.
 
 Stillsuit flags:
   --add-dir PATH      Mount this dir too and give it to claude. Read-only by

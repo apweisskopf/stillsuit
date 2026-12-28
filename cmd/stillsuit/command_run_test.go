@@ -32,7 +32,7 @@ func (h *harness) deadSession(id string) string {
 
 func TestHelpPrintsUsageOnStdout(t *testing.T) {
 	h := newHarness(t)
-	for _, name := range []string{"ps", "list", "add", "remove", "exec", "prune"} {
+	for _, name := range []string{"ps", "list", "add", "remove", "exec", "prune", "init"} {
 		if code := h.run("", name, "-h"); code != 0 {
 			t.Errorf("%s -h: code %d", name, code)
 		}
@@ -55,18 +55,14 @@ func TestParseErrorsExit2WithUsage(t *testing.T) {
 	}
 }
 
-func TestInitAndReservedKinds(t *testing.T) {
+func TestReservedKinds(t *testing.T) {
 	useFakeCmds(t)
 	h := newHarness(t)
 	h.startSession(sessionOpts{kinds: allKinds()})
-	for _, args := range [][]string{{"init"}, {"add", "dir"}, {"remove", "dir", "x"}, {"add", "foo"}} {
+	for _, args := range [][]string{{"add", "dir"}, {"remove", "dir", "x"}, {"add", "foo"}} {
 		if code := h.run("", args...); code != 2 {
 			t.Errorf("%v: code %d", args, code)
 		}
-	}
-	h.run("", "init")
-	if !strings.Contains(h.errb.String(), "not available yet") {
-		t.Errorf("stderr %q", h.errb.String())
 	}
 }
 
@@ -75,7 +71,7 @@ func TestRefusesRoot(t *testing.T) {
 	h := newHarness(t)
 	h.startSession(sessionOpts{kinds: allKinds()})
 	h.env.EUID = 0
-	for _, args := range [][]string{{"ps"}, {"list"}, {"add", "aws", "x"}, {"remove", "aws", "x"}, {"exec"}, {"prune"}} {
+	for _, args := range [][]string{{"ps"}, {"list"}, {"add", "aws", "x"}, {"remove", "aws", "x"}, {"exec"}, {"prune"}, {"init"}} {
 		if code := h.run("", args...); code != 1 {
 			t.Errorf("%v: code %d", args, code)
 		}

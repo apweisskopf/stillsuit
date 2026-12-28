@@ -29,8 +29,8 @@ var psKinds = slices.DeleteFunc(slices.Clone(kindWords), func(k string) bool { r
 
 // Command is a parsed command line, from the command word on.
 type Command struct {
-	// Name is the command word: add, list, remove, exec, ps, prune or
-	// login.
+	// Name is the command word: add, list, remove, exec, ps, prune, login
+	// or init.
 	Name string
 	// Session is the -s value as given.
 	Session string
@@ -75,9 +75,6 @@ func usagef(format string, args ...any) error {
 // nothing after it is parsed.
 func parseCommand(argv []string) (Command, error) {
 	c := Command{Name: argv[0]}
-	if c.Name == "init" {
-		return c, &cmdError{code: 2, msg: "init is not available yet"}
-	}
 	bad := func(format string, args ...any) error {
 		return &cmdError{code: 2, msg: fmt.Sprintf(format, args...), usage: commandUsage[c.Name]}
 	}
@@ -160,7 +157,7 @@ loop:
 	}
 
 	switch c.Name {
-	case "ps", "prune":
+	case "ps", "prune", "init":
 		if len(pos) > 0 {
 			return c, bad("%s takes no arguments", c.Name)
 		}
@@ -199,10 +196,17 @@ loop:
 
 // noSession reports whether the command acts on no session, so it takes
 // no -s.
-func noSession(name string) bool { return name == "ps" || name == "prune" || name == "login" }
+func noSession(name string) bool {
+	return name == "ps" || name == "prune" || name == "login" || name == "init"
+}
 
 // commandUsage is the text of -h per command, and of a bad command line.
 var commandUsage = map[string]string{
+	"init": `Usage: stillsuit init
+
+Asks a few questions and creates ~/.config/stillsuit/config.json. Needs a
+terminal. An existing file is never changed.
+`,
 	"ps": `Usage: stillsuit ps
 
 Lists the running sessions on stdout, newest first. The counts are the AWS

@@ -131,7 +131,7 @@ The listeners of the stillsuit services open early in every session. One order, 
 
 - Step 4, preflight, before the Claude login and the image build. Each failure is one preflight line, exit 1:
   - podman must be rootless and at least version 4.9, also with open egress. The line says to upgrade podman or to switch to rootless.
-  - The list must have an entry. Any entry is enough. The line names the config file and the entry to add: `api.anthropic.com:443`, or the address of the upstream proxy if one is used.
+  - The list must have an entry. Any entry is enough. The line names the config file and the entry to add: `api.anthropic.com:443`, or the address of the upstream proxy if one is used. Without a config file at the default path, the line says to run `stillsuit init` instead.
 - Step 9, after the image check:
   1. Open the listeners of the GitHub proxy, the SSH agent filter and, with an offered MCP server, the MCP proxy. Each takes its port now, so the policy at start holds them. This runs in every session.
   2. On macOS, read the resolver and the host address, see [Platforms](#platforms).

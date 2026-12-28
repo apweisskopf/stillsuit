@@ -128,9 +128,10 @@ func TestParseCommand(t *testing.T) {
 		{name: "help after dir", args: []string{"add", "dir", "-h"}, want: Command{Name: "add", Help: true}},
 		{name: "bad flag before help", args: []string{"add", "--bogus", "-h"}, code: 2, msg: "unknown flag --bogus"},
 		{name: "help after dash", args: []string{"exec", "--", "-h"}, want: Command{Name: "exec", Exec: []string{"-h"}}},
-		{name: "init", args: []string{"init"}, code: 2, msg: "init is not available yet"},
-		{name: "init help", args: []string{"init", "-h"}, code: 2, msg: "init is not available yet"},
-		{name: "init argument", args: []string{"init", "x"}, code: 2, msg: "init is not available yet"},
+		{name: "init", args: []string{"init"}, want: Command{Name: "init"}},
+		{name: "init help", args: []string{"init", "-h"}, want: Command{Name: "init", Help: true}},
+		{name: "init argument", args: []string{"init", "x"}, code: 2, msg: "init takes no arguments"},
+		{name: "init config", args: []string{"init", "--config", "c.json"}, code: 2, msg: "unknown flag --config"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,17 +158,12 @@ func TestParseCommand(t *testing.T) {
 
 // A bad command line shows the usage of the command.
 func TestParseCommandErrorHasUsage(t *testing.T) {
-	for _, name := range []string{"ps", "list", "add", "remove", "exec"} {
+	for _, name := range []string{"ps", "list", "add", "remove", "exec", "init"} {
 		_, err := parseCommand([]string{name, "--bogus"})
 		ce, ok := err.(*cmdError)
 		if !ok || ce.usage != commandUsage[name] || !strings.HasPrefix(ce.usage, "Usage: stillsuit "+name) {
 			t.Errorf("%s: %+v", name, err)
 		}
-	}
-	// init prints a message only.
-	_, err := parseCommand([]string{"init"})
-	if ce := err.(*cmdError); ce.usage != "" {
-		t.Errorf("usage for init: %q", ce.usage)
 	}
 }
 

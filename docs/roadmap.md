@@ -4,7 +4,6 @@ Ideas and follow-ups that are not done. The current behavior is in [spec/overvie
 
 ## Setup and sessions
 
-- Guided setup on first start with `stillsuit init`
 - Per-project profiles: a saved set of AWS profiles, rules, SSH hosts and dirs, picked at start
 - Warn at exit when `.git/config`, `.git/hooks`, `.claude/settings*.json` or `.mcp.json` changed
 - Delete old session logs automatically
