@@ -498,6 +498,22 @@ func TestDeniedSearchAndCrossRepoNeverReachUpstream(t *testing.T) {
 	}
 }
 
+// TestEncodedSlashForwardedRaw checks that the upstream gets the path
+// bytes of the client, not the decoded form the rules check.
+func TestEncodedSlashForwardedRaw(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Rules = rules.Config{HasSection: true, Rules: []rules.Rule{{Match: "o/r", Permission: rules.PermRead}}}
+	})
+	const uri = "/repos/o/r/contents/a%2Fb%2fc%20d?ref=x%2Fy"
+	req, _ := http.NewRequest("GET", "https://api.github.com"+uri, nil)
+	if code, body := h.do(req); code != 200 {
+		t.Fatalf("got %d %q", code, body)
+	}
+	if seen := h.up.requests(); len(seen) != 1 || seen[0].URI != uri {
+		t.Errorf("upstream saw %+v", seen)
+	}
+}
+
 // TestRESTReadWithBodyNeverReachesUpstream checks that a REST read with
 // a body is denied, with a known length and with a chunked body.
 func TestRESTReadWithBodyNeverReachesUpstream(t *testing.T) {

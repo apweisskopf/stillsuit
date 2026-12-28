@@ -246,8 +246,9 @@ What to watch out for:
 - `gh` reads on one repo work, for example `gh release list`, `gh label list`, `gh ruleset list`, `gh discussion list` and the `--json` fields. These do not:
   - project fields and the commit email fields of `gh repo view --json`
   - `gh discussion view` of a single comment
-  - `gh skill install` and `gh skill preview`
-  - reads where `gh` sends a `/` as `%2F`, for example `gh repo read-file dir/file` and `gh workflow view --yaml`. Use `git` or `gh api repos/OWNER/REPO/contents/dir/file` instead.
+  - `gh skill install`
+  - `gh release verify` and `gh release verify-asset`
+  - `gh secret list` and `gh variable list` with an `--env` name that holds a `/`
 - Actions run logs and artifacts work with `read`, for example `gh run view --log` and `gh run download`. Other `gh` downloads from hosts off the [GitHub host list](docs/spec/egress.md#github-hosts) fail.
 - GraphQL queries are checked against a list of the fields `gh` reads. A new `gh` version can need a field the list does not have yet. The command then fails with `denied by GitHub proxy`.
 - git, tools that call git, and `gh` use the proxy. A plain `curl https://api.github.com` does not and fails with an auth error.

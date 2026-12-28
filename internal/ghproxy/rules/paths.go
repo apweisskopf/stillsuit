@@ -169,6 +169,29 @@ func restPath(p string) ([]string, string) {
 	return segs, ""
 }
 
+// slashRoutes are the paths under /repos/{owner}/{repo} where gh reads a
+// name and sends each "/" in it as %2F.
+var slashRoutes = []string{"contents/", "git/ref/", "releases/tags/", "rules/branches/"}
+
+var slashDecoder = strings.NewReplacer("%2F", "/", "%2f", "/")
+
+// decodeSlashes decodes %2F in the name part of a read on slashRoutes, so
+// the rules check the path that GitHub resolves. Any other path stays as
+// it is, and restPath refuses its %2F. So does a path with %25, which
+// could hide a second encoding.
+func decodeSlashes(method, p string) string {
+	s := strings.SplitN(p, "/", 5)
+	if !isRead(method) || len(s) < 5 || s[1] != "repos" || strings.Contains(p, "%25") {
+		return p
+	}
+	for _, route := range slashRoutes {
+		if name, ok := strings.CutPrefix(s[4], route); ok {
+			return strings.TrimSuffix(p, name) + slashDecoder.Replace(name)
+		}
+	}
+	return p
+}
+
 // noEscapeInHead reports whether the first three segments have no "%".
 // So an escape like /%72epos cannot slip past the repo check.
 func noEscapeInHead(segs []string) bool {
@@ -318,7 +341,7 @@ func classifyAPI(req Request) (target, *Decision) {
 	}
 
 	// 1. request checks
-	segs, why := restPath(req.Path)
+	segs, why := restPath(decodeSlashes(req.Method, req.Path))
 	if why != "" {
 		return fail(denyNoRule("rest", w, why))
 	}

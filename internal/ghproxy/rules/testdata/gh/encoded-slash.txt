@@ -1,0 +1,24 @@
+# command: gh workflow view ci.yml --yaml
+
+# gh v2.108.0 pkg/cmd/workflow/shared/shared.go GetWorkflowContent
+GET /repos/o/r/contents/.github%2Fworkflows%2Fci.yml
+
+# command: gh repo read-file docs/a.md
+
+# gh v2.108.0 pkg/cmd/repo/read-file/http.go contentsAPIPath
+GET /repos/o/r/contents/docs%2Fa.md
+
+# command: gh skill preview o/r my-skill
+
+# gh v2.108.0 internal/skills/discovery/discovery.go resolveTagRef
+GET /repos/o/r/git/ref/tags%2Fv1.0.0
+
+# command: gh release view sub/v1.0.0
+
+# gh v2.108.0 pkg/cmd/release/shared/fetch.go FetchRelease
+GET /repos/o/r/releases/tags/sub%2Fv1.0.0
+
+# command: gh ruleset check feat/x
+
+# gh v2.108.0 pkg/cmd/ruleset/check/check.go checkRun
+GET /repos/o/r/rules/branches/feat%2Fx

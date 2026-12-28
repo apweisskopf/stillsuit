@@ -256,6 +256,12 @@ The inner `Host` header must equal the `CONNECT` host, case-insensitive, with an
   - The denial rule is `git` for git paths and `repo-unknown` for REST.
 - Paths with an empty segment (`//`), a `.` or `..` segment, a backslash, a space, a control byte or a non-ASCII byte are denied.
 - REST paths with `%2f`, `%2e`, `%5c` or `%00` are denied, and so are bad escapes. Other escapes (for example `%20`) are allowed.
+- One exception: `%2F` in any case is allowed in the last part of these `GET` and `HEAD` paths on `api.github.com`, because `gh` sends a `/` in a name that way. Paths are under `/repos/{owner}/{repo}`:
+  - `contents/{path}`
+  - `git/ref/{ref}`, for example for the tag lookup of `gh skill preview`
+  - `releases/tags/{tag}`
+  - `rules/branches/{branch}`
+- This is safe because the rules decide on the path with `%2F` decoded, so it reads nothing that a plain `/` does not. All path rules apply to the decoded path. A path with both `%2F` and `%25` is denied, because `%25` can hide a second encoding. The proxy forwards the path without decoding the `%2F`.
 - On `api.github.com`, a first segment that starts with `graphql` (any case, any suffix, also decoded) is denied unless the request is exactly `POST /graphql`. This closes variants like `/graphql.json` and `/%67raphql`. No real REST endpoint starts that way. Paths under `/api`, such as `/api/graphql`, are denied by the `rest` rule.
 
 ### GraphQL rules
@@ -353,8 +359,9 @@ The table covers the `--json` fields and the other GraphQL reads of `gh` v2.108.
 | `projectItems` and `projectCards` in `gh pr` and `gh issue`, `projects` and `projectsV2` in `gh repo view --json` | projects belong to an owner |
 | `viewerDefaultCommitEmail` and `viewerPossibleCommitEmails` in `gh repo view --json` | account data, not repo data |
 | `gh discussion view` with a comment id or comment URL | reads the comment through `node`, which takes only Issue and PullRequest ids |
-| `gh skill install` and `gh skill preview` | git objects, tags and file text through GraphQL are not in the table. `preview` also sends `%2F` |
-| `gh repo read-file` below the top directory, `gh workflow view --yaml`, `gh release verify`, and `gh release view` or `gh ruleset check` with a name that holds a `/` | `gh` sends the `/` as `%2F`, which the [path rules](#path-rules) deny |
+| `gh skill install` | reads the GraphQL field `Release.tagCommit`, which is not in the table |
+| `gh release verify` and `gh release verify-asset` | the tag lookup works, but trust data and signatures come from hosts off the [GitHub host list](egress.md#github-hosts) |
+| `gh secret` and `gh variable` reads with an `--env` name that holds a `/`, and `gh release create --fail-on-no-commits` when the latest tag holds one | `gh` sends the `/` as `%2F` on a path where the [path rules](#path-rules) deny it |
 
 ## Write rules
 
