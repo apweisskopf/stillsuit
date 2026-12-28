@@ -346,6 +346,13 @@ func TestPreflightNoEgressList(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `Add "egress": ["api.anthropic.com:443"] to /cfg/config.json. With an upstream proxy, add its HOST:PORT instead`) {
 		t.Errorf("err = %v", err)
 	}
+	// Without a config file the error points to init.
+	e := storageEnv(nil, nil, new(int))
+	e.stat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	_, _, err = preflight(t.Context(), e, Options{ConfigFile: "/cfg/config.json"}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "there is no config file /cfg/config.json, run stillsuit init") {
+		t.Errorf("err = %v", err)
+	}
 }
 
 func TestParsePs(t *testing.T) {

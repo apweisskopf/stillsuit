@@ -53,9 +53,9 @@ type Config struct {
 // GitHubRule is one entry of the github section.
 type GitHubRule struct {
 	// Match is "owner/repo". A "*" is a wildcard inside one name.
-	Match string
+	Match string `json:"match"`
 	// Permissions is the permission set name, PermRead or PermWrite.
-	Permissions string
+	Permissions string `json:"permissions"`
 }
 
 // Permission set names.

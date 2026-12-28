@@ -77,7 +77,14 @@ Copy `bin/stillsuit` somewhere on your `PATH`.
 
 ## First run
 
-Copy this into `~/.config/stillsuit/config.json` before you start:
+Run `stillsuit init` once, in any dir. It writes `~/.config/stillsuit/config.json` from your answers to these questions:
+
+- GitHub access to the current repo: `read`, `write` or none. The default is `read`.
+- a self-hosted GitLab host. The default is empty, for none.
+- with a GitLab host, access to the current repo there: `read`, `write` or none. The default is `read`.
+- network access: listed hosts only, or everything, also your local network. The default is listed hosts only.
+
+The current repo is the repo of whatever dir you start stillsuit in. init never changes an existing file, edit it by hand. With the defaults the file is:
 
 ```json
 {
@@ -88,13 +95,13 @@ Copy this into `~/.config/stillsuit/config.json` before you start:
     "release-assets.githubusercontent.com:443"
   ],
   "github": [
-    { "match": "@origin", "permissions": "write" }
+    { "match": "@origin", "permissions": "read" }
   ]
 }
 ```
 
 - `egress` lists what the container reaches. It is required. Without an entry stillsuit stops at the start and names the config file. The first entry is all Claude Code needs to run. The three GitHub hosts are for tools that mise downloads from GitHub. Every other host needs an entry, such as package registries and the download hosts of your mise tools, see [Egress filter](#egress-filter). Behind an upstream proxy, list the proxy, for example `localhost:3128`.
-- `github` gives access to the repo in the current dir. Without a rule the agent gets no GitHub access. Other remotes, like the upstream of a fork, get no access until you add a rule such as `@remotes read`, see [Config file](#config-file). With a direct clone, `origin` is the shared repo and the agent can push to it. Branch protection on the server guards that.
+- `github` gives access to the repo in the current dir. Without a rule the agent gets no GitHub access. `write` also lets it push. Other remotes, like the upstream of a fork, get no access until you add a rule such as `@remotes read`, see [Config file](#config-file). With `write` and a direct clone, `origin` is the shared repo and the agent can push to it. Branch protection on the server guards that.
 
 Then run `stillsuit` in a project dir. On the first run it does three things:
 
@@ -126,7 +133,7 @@ stillsuit --rebuild-all                # rebuild every layer, also the Debian pa
 stillsuit --rebuild-mise               # wipe and refill the mise tools of this project
 ```
 
-- The words `add`, `list`, `remove`, `exec`, `ps`, `prune`, `init` and `login` as the first argument are commands, see the next section. `prune` is under [Logs and cleanup](#logs-and-cleanup). `login` is under [MCP servers](#mcp-servers). To send one to claude as a prompt, start with `--`, for example `stillsuit -- ps`.
+- The words `add`, `list`, `remove`, `exec`, `ps`, `prune`, `init` and `login` as the first argument are commands, see the next section. `init` is under [First run](#first-run). `prune` is under [Logs and cleanup](#logs-and-cleanup). `login` is under [MCP servers](#mcp-servers). To send one to claude as a prompt, start with `--`, for example `stillsuit -- ps`.
 - Stillsuit flags go before `--`. Everything after `--` goes to `claude` unchanged. To start with a prompt, write `stillsuit -- "fix it"`.
 - Any other argument before `--`, for example `stillsuit help` or `stillsuit --version`, is refused with exit code 2.
 - `--rebuild` is gone. Use `--rebuild-image`.
@@ -181,7 +188,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 ## Config file
 
-`~/.config/stillsuit/config.json`. A missing file stops the start, because the `egress` list is required. `--config PATH` reads another file instead. That file must exist.
+`~/.config/stillsuit/config.json`. [`stillsuit init`](#first-run) creates it. A missing file stops the start, because the `egress` list is required. `--config PATH` reads another file instead. That file must exist.
 
 ```json
 {

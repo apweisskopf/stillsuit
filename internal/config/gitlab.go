@@ -31,9 +31,9 @@ func (g GitLab) Loaded() string {
 type GitLabRule struct {
 	// Match is a project path. A "*" is a wildcard inside one segment and
 	// a "**" segment stands for any number of segments.
-	Match string
+	Match string `json:"match"`
 	// Permissions is the permission set name, PermRead or PermWrite.
-	Permissions string
+	Permissions string `json:"permissions"`
 }
 
 // rawGitLab uses a pointer and a raw message so a missing key can be told
@@ -55,19 +55,11 @@ func parseGitLab(raw json.RawMessage) (*GitLab, error) {
 	if r.Host == nil {
 		return nil, errors.New("gitlab: missing host")
 	}
-	if strings.Contains(*r.Host, "://") {
-		return nil, fmt.Errorf("gitlab: host %q has a scheme, want a host name with an optional context root", *r.Host)
+	gl, err := ParseGitLabHost(*r.Host)
+	if err != nil {
+		return nil, err
 	}
-	host, root, hasRoot := strings.Cut(strings.TrimSuffix(*r.Host, "/"), "/")
-	if err := checkGitLabHost(host); err != nil {
-		return nil, fmt.Errorf("gitlab: %w", err)
-	}
-	if hasRoot {
-		if err := checkGitLabRoot(root); err != nil {
-			return nil, fmt.Errorf("gitlab: %w", err)
-		}
-	}
-	host = strings.ToLower(host)
+	host, root := gl.Host, gl.Root
 	if r.Rules == nil {
 		// A missing rules list counts as an empty list.
 		return &GitLab{Host: host, Root: root, Rules: []GitLabRule{}}, nil
@@ -88,6 +80,24 @@ func parseGitLab(raw json.RawMessage) (*GitLab, error) {
 		rules = append(rules, rule)
 	}
 	return &GitLab{Host: host, Root: root, Rules: rules}, nil
+}
+
+// ParseGitLabHost checks the value of gitlab.host, a host name with an
+// optional context root. The result has no rules.
+func ParseGitLabHost(s string) (GitLab, error) {
+	if strings.Contains(s, "://") {
+		return GitLab{}, fmt.Errorf("gitlab: host %q has a scheme, want a host name with an optional context root", s)
+	}
+	host, root, hasRoot := strings.Cut(strings.TrimSuffix(s, "/"), "/")
+	if err := checkGitLabHost(host); err != nil {
+		return GitLab{}, fmt.Errorf("gitlab: %w", err)
+	}
+	if hasRoot {
+		if err := checkGitLabRoot(root); err != nil {
+			return GitLab{}, fmt.Errorf("gitlab: %w", err)
+		}
+	}
+	return GitLab{Host: strings.ToLower(host), Root: root}, nil
 }
 
 // checkGitLabHost takes the host name as written, without the context root.

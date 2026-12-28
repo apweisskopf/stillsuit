@@ -106,7 +106,7 @@ func startsCommand(argv []string) bool {
 }
 
 // runCommandMain runs a command, mostly on a running session. Only login
-// reads the config.
+// reads the config. init creates it.
 func runCommandMain(argv []string) int {
 	home, err := os.UserHomeDir()
 	if err != nil {

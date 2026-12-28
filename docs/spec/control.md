@@ -31,7 +31,7 @@ Rules for every change:
 - A change never needs a restart of the container or of claude.
 - claude is not told about a change. It can read what the session has in the grants mirror, see [list](#list). Tell it yourself when it should know, for example "you can now push to myorg/app". For a new dir stillsuit prints the claude command to run, see [add dir](#add-dir).
 
-A guided setup on first start is not in this feature. Its word is reserved, see [Commands](#commands).
+`init` acts on no session either. It creates the config file, see [cli.md](cli.md#init).
 
 ## Commands
 
@@ -42,6 +42,7 @@ stillsuit add [-s ID] [KIND [VALUE...]]
 stillsuit remove [-s ID] [KIND [VALUE...]]
 stillsuit exec [-s ID] [--root] [-- COMMAND [ARGS...]]
 stillsuit prune
+stillsuit init
 stillsuit login [--config PATH] [mcp [NAME]]
 ```
 
@@ -65,7 +66,7 @@ Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` 
 - A reserved word counts only as the very first argument. `stillsuit ps` is a command. `stillsuit -p ps` is refused, and `stillsuit -- -p ps` sends `-p ps` to claude.
 - Any other first argument that starts with `-` starts a session, see [cli.md](cli.md). An argument that is not a stillsuit flag, for example `stillsuit help`, is refused with exit code 2. Startup flags such as `--config` come after `stillsuit` and before the `--`, never in front of a command word. `stillsuit --config x login` is a session start with the stray argument `login`, refused with exit code 2. `login` takes its `--config` after the command word.
 - `--` as the first argument forces a session start. `stillsuit -- ps` starts a session and claude gets `ps`. `stillsuit -- prune` sends `prune` to claude the same way. This is the way to send a reserved word or any other prompt to claude as a first argument.
-- `init` is reserved for a later feature. It prints a short message that the command is not available yet and exits with code 2.
+- `init` creates the config file, see [cli.md](cli.md#init). `-h` shows its usage. Any other argument is exit 2.
 
 Kinds: `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir` and `egress`. The kind is the first argument after the command word that is not a flag. An unknown kind is an error with exit code 2. `mcp` is a kind of `login` only. For `add`, `remove` and `list` it is an unknown kind, and the other kinds are unknown kinds for `login`.
 
@@ -78,7 +79,7 @@ Flags and arguments:
 - Flags of a command can stand anywhere after the command word and before a bare `--`. After `--`, nothing is parsed.
 - Only `exec` takes a bare `--`. After `add`, `remove` or `list` it is an error with exit code 2. For `exec`, a bare `--` with nothing after it is an error with exit code 2.
 - An unknown flag, a value after `list KIND` or an argument to `ps` or `prune` is an error with exit code 2. The message shows the usage of the command.
-- Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--tfc-team`, `--config`, `--rebuild-image`, `--rebuild-all`, `--rebuild-mise`) after a command word are unknown flags. So is the removed `--rebuild`. A command never reads the config file. The exception is `login`: it reads the config file to find the server, and `--config PATH` is a flag of `login`, see [mcp.md](mcp.md#login).
+- Startup flags (`--add-dir`, `--aws-profile`, `--ssh-host`, `--tfc-team`, `--config`, `--rebuild-image`, `--rebuild-all`, `--rebuild-mise`) after a command word are unknown flags. So is the removed `--rebuild`. A command never reads the config file. `init` creates it. The exception is `login`: it reads the config file to find the server, and `--config PATH` is a flag of `login`, see [mcp.md](mcp.md#login).
 - A command refuses to run as root, like a session start.
 
 Resume stays a claude argument, for example `stillsuit -- --resume`. There is no `resume` command.
@@ -784,8 +785,8 @@ control: fail add gitlab team/new reason=no-project
 | Code | Case |
 | --- | --- |
 | 0 | the command did what it was asked, `ps` with no session, `prune` with nothing to remove, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a failed TFC login, mint or delete, an `add tfc` of a team the session has, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt or menu, running as root, `prune` when podman is not usable or a removal fails for another reason than use |
-| 2 | bad arguments, an unknown kind or flag, `init`, a missing kind or value without a terminal, a bad value, a value the session does not have, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a failed TFC login, mint or delete, an `add tfc` of a team the session has, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt or menu, running as root, `init` with an existing config file or a failed write, `prune` when podman is not usable or a removal fails for another reason than use |
+| 2 | bad arguments, an unknown kind or flag, `init` without a terminal or a bad GitLab host in it, a missing kind or value without a terminal, a bad value, a value the session does not have, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or menu, a menu ended by SIGTERM or SIGHUP, or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |
 
