@@ -377,7 +377,7 @@ A running session keeps its access token in memory until it expires or the serve
 | --- | --- |
 | During a session the agent can use every permission the developer granted on the consent page, on every resource the account can reach. A prompt injection can read, write or delete there. | Scoping comes from the consent page. Untick what the agent does not need. Tool filtering is on the roadmap. |
 | The token's `scope` field lists every scope, whatever the developer ticked. stillsuit cannot show what was granted. | The provider enforces the choice server-side. stillsuit stores the field and does not use it. |
-| The refresh token and the access token are at rest in a 0600 file in the state dir. Every process of the developer on the host can read it, also code the agent planted in the project dir. | The container cannot reach the state dir. Code on the host can do more harm directly. An OS keychain may come later. |
+| The refresh token and the access token are at rest in a 0600 file in the state dir. Every process of the developer on the host can read it, also code the agent planted in the project dir. | The container cannot reach the state dir. Code on the host can do more harm directly. |
 | The refresh token is long-lived. Its lifetime is set by the provider. | Logout at the provider ends it, see [Logout](#logout). |
 | Any process in the container can use the MCP proxy with the session key. The key is readable in `~/.claude.json`. | The key ends with the session and keeps out host processes and other containers. The consent page is the limit, as the rules are for the GitHub proxy. |
 | All sessions share one login per server. The provider sees them as one app. | One login per server keeps it simple. |

@@ -66,7 +66,7 @@ Permission sets:
 | `read` | clone and fetch, REST reads, GraphQL queries. |
 | `write` | everything in `read`, plus the writes in [Write rules](#write-rules) |
 
-Rules and permission sets are two separate concepts on purpose. A rule says which repos. A permission set says what is allowed. This is the extension point for later: custom permission sets and finer rules can be added without changing the shape of the config. See [../roadmap.md](../roadmap.md).
+Rules and permission sets are two separate concepts on purpose. A rule says which repos. A permission set says what is allowed. This is the extension point for later: custom permission sets and finer rules can be added without changing the shape of the config. A `delete` permission is on the [roadmap](../roadmap.md).
 
 ### Placeholder rules
 
@@ -359,7 +359,7 @@ Details:
 - Release asset uploads are streamed with no size limit. The 1 MiB body limit is only for GraphQL.
 - Creating a release can create its tag. This is accepted.
 - No body is inspected on these routes. The proxy does not check what a release says.
-- Pull request, issue and comment endpoints and `POST .../git/refs` are not in v1. They are denied with the normal no-rule message. GraphQL mutations and push cover the day-to-day flow. See [../roadmap.md](../roadmap.md).
+- Pull request, issue and comment endpoints and `POST .../git/refs` are not in the list. They are denied with the normal no-rule message. GraphQL mutations and push cover the day-to-day flow.
 - Each write is allowed over one path only, the one `gh` uses. Reads work over REST and GraphQL. The supported surface for agents is `gh` commands, not raw `gh api` calls.
 - Fields like labels, assignees, milestone and projects inside an allowed GraphQL mutation pass. Only the separate mutations for them are denied.
 - `generate-notes` is used by `gh release create --generate-notes`.

@@ -6,7 +6,7 @@ Guidelines for contributors and their coding agents.
 
 Everything committed is written for any reader and any contributor: code, comments, docs and commit messages.
 
-Describe the project, not a personal setup. No host names, IP addresses, user names, company or vendor names. Say "upstream proxy".
+Describe the project, not a personal setup. No host names, IP addresses, user names, company or vendor names. No details of a real environment either, such as server versions, instance layout or account counts. Say what was tested, not where.
 
 ## Rules
 
@@ -15,6 +15,30 @@ Describe the project, not a personal setup. No host names, IP addresses, user na
 - An agent that develops stillsuit inside a stillsuit session runs in a Linux container. It cannot run all integration tests, and no macOS tests.
 - If a change needs a macOS run and the macOS CI job on merge to `main` is not enough, ask the maintainer for a final macOS run. The same goes for Linux tests that cannot run in the container.
 - If a feature needs direct access to a full Linux system, the agent asks for an ephemeral Linux VM.
+
+## Versions and releases
+
+Semver on 0.x:
+
+- middle number: something breaks, the user must change config, flags or habits
+- last number: everything else, features included
+
+Release text: one intro sentence, then these sections. Leave out empty ones.
+
+```
+## Breaking
+
+## New
+
+## Fixed
+```
+
+To release, when the maintainer asks for it:
+
+1. Pick the version and draft the release text from the commits since the last tag.
+2. Show both to the maintainer and wait for the OK.
+3. Run `gh release create vX.Y.Z --target main --title vX.Y.Z --notes-file FILE`. This creates the tag and the release.
+4. The tag starts `release.yml`, which builds the binaries and uploads them to the release. Check that it passes.
 
 ## Docs
 

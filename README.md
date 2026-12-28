@@ -1,20 +1,32 @@
 # stillsuit
 
-Runs Claude Code in a container. The agent works with GitHub, GitLab, TFC, AWS and SSH without holding your long-lived credentials. The one exception is a dedicated Claude token.
+**Run Claude Code in a sandbox, with only the access you grant.**
 
-- GitHub: the token stays on the host. A proxy adds it to requests that your config allows, read or write, per repo. Reads are limited by repo too, also for public repos, see [GitHub](#github).
-- GitLab: the agent gets a short-lived token that GitLab limits to the projects you list.
-- TFC: the agent gets short-lived team tokens for the teams you name.
-- AWS: the agent gets short-lived role credentials for the profiles you choose.
-- SSH: the agent logs in to the hosts you list, with the keys of your ssh-agent. The keys never enter the container.
-- MCP servers: the OAuth token stays on the host. A proxy adds it to requests.
-- Session control: add or remove AWS profiles, TFC teams, GitHub rules, SSH hosts and egress targets while a session runs. Open a shell in its container.
-- Your Claude settings, hooks and plugins in `~/.claude` cannot be changed from inside the container. Plugins get an empty writable data dir that ends with the session.
+`stillsuit` replaces the `claude` command. It starts Claude Code in a rootless podman container, in your current project:
+
+```
+stillsuit                               # start in the current dir
+stillsuit add github myorg/lib read     # grant more from another terminal
+stillsuit add aws dev-readonly
+```
+
+| | What the agent gets |
+| --- | --- |
+| Files | the project dir and the dirs you add |
+| Network | blocked, except the hosts you list |
+| GitHub, GitLab | the repos you list, each `read` or `write` |
+| AWS, HCP Terraform (TFC) | short-lived credentials for the profiles and teams you pick |
+| SSH | logins to the hosts you list |
+| MCP | the servers you configure |
+
+stillsuit limits the access itself, it does not only hide the credentials. Your GitHub login may reach every repo you have, the agent reaches only the ones you list.
 
 ## What it protects and what not
 
-- The GitHub token, SSH keys, SSO session, `terraform login` token and `gh` and `glab` logins stay on the host.
-- Anything the container holds can be copied: AWS role credentials, the GitLab session token, the TFC team tokens and the Claude token.
+- The GitHub token, SSH keys, SSO session, MCP OAuth tokens, `terraform login` token and `gh` and `glab` logins stay on the host.
+- Your Claude settings, hooks and plugins in `~/.claude` cannot be changed from inside the container.
+- Anything the container holds can be copied: AWS role credentials, the GitLab session token, the TFC team tokens and the Claude token. The Claude token is the only long-lived one.
+- AWS and TFC access is only as narrow as the profile or team you pick.
 - Network access is blocked by default. The container reaches only the targets on your [egress list](#egress-filter) and the stillsuit services on the host. Anything the container can read can leave to a listed target.
 - The project dir and every `--add-dir PATH:rw` are writable. The agent can plant code that runs on the host later, for example in `.git/config`, `.git/hooks`, `.claude/settings.json`, `.mcp.json` or a `Makefile`. Review the diff before you run git, claude or make on the host.
 - An allowed SSH login can change things on the remote host for good.
@@ -22,25 +34,46 @@ Runs Claude Code in a container. The agent works with GitHub, GitLab, TFC, AWS a
 
 The full threat model is in [docs/spec/overview.md](docs/spec/overview.md#threat-model).
 
+## Why we built it
+
+We wanted to work with the agent live, on the same checkout, without handing it our own logins.
+
+Short-lived credentials with narrow access are the best fit for that, but someone has to prepare them for every session. stillsuit does this from the logins you already have. GitHub has no such token that you can mint from your own login, so there a proxy on the host checks every request instead.
+
+We tried existing sandboxes first. The ones that restrict the agent directly on the host kept breaking common dev tools such as node, Go and mise. In a container, these run as on any Linux machine. We also wanted the tool that guards our credentials to be open source.
+
 ## Install
 
-Needs:
+You always need:
 
 - podman 4.9 or later, rootless. On Linux it needs pasta. Docker is not supported, nor are SELinux hosts.
-- gh, logged in with `gh auth login`
 - the `claude` CLI
-- AWS CLI v2, only for AWS profiles
-- terraform, logged in with `terraform login`, only for TFC. The agent installs its own `terraform`.
-- glab, logged in to your GitLab host, only for GitLab. The token needs the `api` scope and GitLab must be 19.2 or later.
+- gh, logged in with `gh auth login`
 
-[mise](https://mise.jdx.dev) installs Go and builds the binary:
+Only if you use the feature:
+
+- AWS: AWS CLI v2
+- GitLab: glab, logged in to your GitLab host. The token needs the `api` scope and GitLab must be 19.2 or later.
+- TFC: terraform, logged in with `terraform login`. The agent installs its own `terraform`.
+
+With [mise](https://mise.jdx.dev):
+
+```
+mise use -g github:apweisskopf/stillsuit
+```
+
+Or download the binary from the [releases page](https://github.com/apweisskopf/stillsuit/releases) and put it on your `PATH`. There are binaries for Linux on amd64 and macOS on arm64.
+
+### Build from source
+
+In a checkout, mise installs Go and builds the binary:
 
 ```
 mise install            # installs the Go version from mise.toml
 mise run build          # writes bin/stillsuit
 ```
 
-Copy `bin/stillsuit` somewhere on your `PATH`, or run `go install ./cmd/stillsuit`.
+Copy `bin/stillsuit` somewhere on your `PATH`.
 
 ## First run
 
@@ -336,6 +369,7 @@ Details: [docs/spec/egress.md](docs/spec/egress.md).
 - Claude Code never updates itself. Run `stillsuit --rebuild-image`. It also refreshes gh, glab and mise. On Linux, the first start after a rebuild is slow.
 - The `model` from your Claude `settings.json` is kept. Auto memory is off.
 - Every session gets fixed instructions for the agent, as managed Claude Code memory. They describe the sandbox, the `stillsuit add` command for each kind of access and what a denial looks like. Your own `~/.claude/CLAUDE.md` and the project `CLAUDE.md` still load. The instructions are guidance, the container and filters enforce the limits.
+- Plugins get an empty writable data dir that ends with the session.
 - Transcripts of the project are shared with the host, so `--resume` works both ways. The agent can read earlier host sessions of the project.
 - The `env` block in your `settings.json` also applies in the container. It can override variables that stillsuit sets, such as the proxy or auth variables.
 - Helpers in `settings.json` that use host paths fail in the container. This covers `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`.
