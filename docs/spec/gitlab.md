@@ -17,7 +17,7 @@ Scope:
 - one GitLab host per config, HTTPS on port 443, optionally under a context root
 - GitLab with fine-grained personal access tokens, GitLab 19.2 or later, any tier
 
-Not in scope: issues, user lookups by name, git LFS and plain HTTP GitLab. See [Rejected ideas](#rejected-ideas) and [../roadmap.md](../roadmap.md).
+Not in scope: issues, user lookups by name, git LFS and plain HTTP GitLab. See [Rejected ideas](#rejected-ideas).
 
 ## Config
 

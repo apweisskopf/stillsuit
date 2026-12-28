@@ -37,8 +37,6 @@ Rules:
 | e2e-check | `mise run e2e-check` | a running session in this dir |
 | real-github-check | `STILLSUIT_REAL_GITHUB=1 mise run real-github-check` | no running session in this dir, a GitHub login, a Claude token file, a person to run it |
 
-Known gaps in the automated tests are follow-ups in [roadmap.md](roadmap.md).
-
 ### Unit
 
 `go test ./...`. No podman, no network, no real credentials. External commands are replaced by fakes: a fake `podman`, `aws`, `gh` or `glab` on `PATH`, or an unexported hook. Covered areas:

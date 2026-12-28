@@ -319,7 +319,7 @@ Remote names and URLs come from `.git/config`, which the agent can write. Every 
 | A changed remote fails the start also when no rule uses a placeholder. | A placeholder can be added during the session. The fix is one hand delete in `pins.json`. |
 | Placeholders keep the remotes of the start. A remote the agent changes during the session changes nothing until the next start, where the pin check catches it. | Re-reading `.git/config` during the session would let the agent steer what an added placeholder covers. |
 | A fresh setup without rules has no GitHub access, the current repo included. | Simpler rules, no implicit access. Adding `@remotes read` is one line, and the start line shows `no access`. |
-| "origin no, other remotes read" cannot be written. There is no rule that denies, and `@remotes` includes `origin`. | Rare case. `@remote:NAME` stays a roadmap idea and would cover it. |
+| "origin no, other remotes read" cannot be written. There is no rule that denies, and `@remotes` includes `origin`. | Rare case. |
 | Without working file locks, a pin of one dir can get lost when two first starts in different dirs write at the same time. | Rare. The lost dir is pinned at its next start. |
 
 ## Rejected ideas
@@ -332,7 +332,7 @@ Remote names and URLs come from `.git/config`, which the agent can write. Every 
 | `@parent` or any fork lookup through the forge API | The cases are remote names. An API lookup adds calls and trusts forge data. |
 | An unresolved placeholder that matches every repo, or is dropped and shifts the numbers | Fails open, or changes which rule a number names. |
 | Re-reading the remotes at `add` or `remove` | The agent can edit `.git/config` during the session. Only start-time remotes are pinned. |
-| A permission set that matches and grants nothing, as a deny rule | Not needed for the cases of today. `@remote:NAME` is the later answer. |
+| A permission set that matches and grants nothing, as a deny rule | Not needed for the cases of today. |
 | Skipping the pins file for a dir that is not valid UTF-8 | One rule, no exception. The error names the fix. |
 | A `--repin` flag, prompts or merging of changed remotes | Remote changes are rare. Deleting the entry by hand is enough, and the error message names it. |
 | Placeholder sets for dirs added with `--add-dir` | They can hold many repos. Only the current dir counts. |
