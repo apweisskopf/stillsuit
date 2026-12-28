@@ -61,6 +61,7 @@ git / gh
 - The `glab` wrapper in the image sets `GITLAB_TOKEN` from the session token file for `glab` only. It also sets `GITLAB_SUBFOLDER` from `STILLSUIT_GITLAB_ROOT` when that is set. There is no GitLab proxy, see [gitlab.md](spec/gitlab.md#glab).
 - A GraphQL query is tied to a repo by each root field. For node ids the proxy asks GitHub for their repos in one call before it decides, see [github-proxy.md](spec/github-proxy.md).
 - `codeload.github.com:443` and `release-assets.githubusercontent.com:443` get a plain TCP tunnel. There is no TLS termination and no token. Any other `CONNECT` target is refused. The fixed host list lives in `internal/ghproxy/rules`.
+- GitHub answers Actions log and artifact downloads with a redirect to a signed URL on another host. The proxy fetches that URL itself, without the token, and streams the answer in place of the redirect. See [github-proxy.md](spec/github-proxy.md#actions-downloads).
 
 ### A write
 

@@ -122,7 +122,7 @@ The first three segments of every REST path must have no `%`, and the `repos` se
 
 A repo-less read is allowed when at least one rule exists, a placeholder rule included. Writes with no repo are always denied.
 
-A renamed or transferred repo is matched under the name in the request. The proxy does not follow redirects. GitHub answers an old name with a 301 to `/repositories/{id}/...`. That path is denied with `repo-unknown`, so the client fails. Use the new name.
+A renamed or transferred repo is matched under the name in the request. GitHub answers an old name with a 301 to `/repositories/{id}/...`. The proxy does not follow it. That path is denied with `repo-unknown`, so the client fails. Use the new name.
 
 ### Links into other repos
 
@@ -516,7 +516,7 @@ Other denials have their own text and rule name. They get 403 unless noted:
 - The upstream is always the `CONNECT` target. The inner `Host` header must match it. Absolute request URLs are refused.
 - TLS to the upstream is verified. The token is sent only over such a connection. Compression is off.
 - Plain HTTP requests are refused.
-- The proxy never follows redirects.
+- The proxy follows no redirects, with one exception: [Actions downloads](#actions-downloads). That request holds no token and no client header.
 - Client `Authorization`, `Cookie`, `Forwarded` and `Proxy-*` headers are dropped, and so are request trailers.
 - Method override headers are denied.
 - Upgrade requests are denied, so a 101 cannot turn the connection into something the rules do not see.
@@ -538,17 +538,48 @@ Out of scope, so failures are expected:
 - git LFS
 - `raw.githubusercontent.com` for private repos
 - GitHub Enterprise hosts
-- gh downloads from hosts off the [GitHub host list](egress.md#github-hosts), such as Actions artifacts and run logs
+- gh downloads from hosts off the [GitHub host list](egress.md#github-hosts), except [Actions downloads](#actions-downloads)
 
 Each git command shows one `auth-fail` log line. curl sends the first `CONNECT` without credentials, gets 407 and retries. This is normal.
+
+## Actions downloads
+
+GitHub answers a log or artifact download with a 302 to a signed URL on another host. The container cannot reach that host. So the proxy fetches the URL on the host and streams the answer to the client in place of the 302. This makes `gh run view --log`, `gh run view --log-failed` and `gh run download` work.
+
+It applies to `GET` on exactly these paths of `api.github.com`, with digits only as ids. The rules check the request first, so the repo needs `read`:
+
+- `/repos/{owner}/{repo}/actions/runs/{id}/logs`
+- `/repos/{owner}/{repo}/actions/runs/{id}/attempts/{n}/logs`
+- `/repos/{owner}/{repo}/actions/jobs/{id}/logs`
+- `/repos/{owner}/{repo}/actions/artifacts/{id}/zip`
+
+Any answer other than a 302 passes as it is. So does every redirect of any other request.
+
+The request to the target:
+
+- The target must be an `https` URL on port 443, with a host name and no user info. IP addresses and `localhost` are refused.
+- The address check after DNS is the one for tunnels. Through an upstream proxy it is skipped, see the accepted risks in [overview.md](overview.md).
+- It is a new request. It holds no token and no header of the client.
+- TLS is verified like all upstream traffic.
+
+The answer:
+
+- The status passes as it is, for example a 403 for an expired signature.
+- Of the headers only `Content-Type`, `Content-Length`, `Content-Encoding` and `Content-Disposition` pass.
+- The body has no size limit. The download stops when the client disconnects.
+- A missing `Location`, a refused target, a second redirect, a status below 200 or a failed connection gives a 502 with a JSON `message` that starts with `stillsuit: GitHub proxy could not download from`.
+
+The signature in the URL is a credential. The log and the error texts name only the host. One exception: when the download host echoes the request in a malformed answer, the logged cause can hold part of the signed URL or all of it. The client never sees it.
+
+Rejected: tunnels to the storage hosts. Their names vary, so the tunnel list would need a name pattern. Anyone can register an Azure storage account with a name that matches. The proxy cannot see the traffic in a tunnel, so the agent could send data there.
 
 ## Upstream proxy
 
 When the host is behind an upstream proxy, the GitHub proxy sends its outbound traffic through it.
 
-- GitHub traffic and tunnels use `HTTPS_PROXY` and `NO_PROXY`, like curl. `HTTP_PROXY` alone is not used for them.
+- GitHub traffic, tunnels and Actions downloads use `HTTPS_PROXY` and `NO_PROXY`, like curl. `HTTP_PROXY` alone is not used for them.
 - Proxy schemes other than `http` and `https` make the start fail, and so does an unparsable setting. The error text is fixed and never holds the proxy URL.
-- Tunnels through the upstream proxy send their own `CONNECT` with Basic auth taken from the proxy URL.
+- Tunnels and Actions downloads through the upstream proxy send their own `CONNECT` with Basic auth taken from the proxy URL.
 - Upstream TLS trusts the host system store plus the certificates in `proxy_ca_file`. Set the file when the upstream proxy inspects TLS.
 
 ## Timeouts
@@ -571,8 +602,11 @@ ghproxy: allow GET api.github.com /user rule=rest-read
 ghproxy: allow POST api.github.com /repos/o/r/releases rule=rest-write-releases cfg=2
 ghproxy: deny POST api.github.com /repos/o/r/releases rule=rest-write-releases need=write cfg=1
 ghproxy: tunnel codeload.github.com:443
+ghproxy: download results-receiver.actions.githubusercontent.com:443
 ```
 
-Other line kinds: `lookup`, `auth-fail`, `upstream-error`, `tunnel-error` and `tls-error`.
+An Actions download gets a `download` line after its `allow` line, or `download-error` when it fails.
+
+Other line kinds: `lookup`, `auth-fail`, `upstream-error`, `tunnel-error`, `download-error` and `tls-error`.
 
 What is logged at which level is a design note for later, see [../architecture.md](../architecture.md).

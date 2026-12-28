@@ -93,12 +93,7 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 			fmt.Fprintln(w, reason)
 			return
 		}
-		h.Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusForbidden)
-		// The GitHub error format, which gh and other clients parse.
-		enc := json.NewEncoder(w)
-		enc.SetEscapeHTML(false)
-		enc.Encode(map[string]string{"message": reason})
+		writeJSONError(w, http.StatusForbidden, reason)
 	}
 	// denyProject answers a query denied for a project field. gh fails
 	// the whole command on any other 403, but ignores a project error
@@ -176,6 +171,17 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 	}
 	p.log.printf("ghproxy: allow %s %s %s rule=%s%s", clean(r.Method), host, clean(path), d.Rule, decisionFields(d))
 	p.forward[host].ServeHTTP(w, r)
+}
+
+// writeJSONError answers with an error on api.github.com or
+// uploads.github.com.
+func writeJSONError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	// The GitHub error format, which gh and other clients parse.
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.Encode(map[string]string{"message": msg})
 }
 
 // decide runs rules.Decide with rc and gets what it asks for: the repo behind a
@@ -260,7 +266,7 @@ func dropHeader(k string) bool {
 
 func (p *Proxy) newForwarder(host string) *httputil.ReverseProxy {
 	auth := p.authHdr[host]
-	return &httputil.ReverseProxy{
+	rp := &httputil.ReverseProxy{
 		// Rewrite runs after hop-by-hop headers are removed. It also drops
 		// X-Forwarded-* and does not add them back.
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -283,6 +289,9 @@ func (p *Proxy) newForwarder(host string) *httputil.ReverseProxy {
 		FlushInterval: -1,
 		ErrorLog:      log.New(p.log, "ghproxy: ", 0),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if p.failDownload(w, err) {
+				return
+			}
 			// url.Error includes the URL with its query. Log only the cause.
 			var ue *url.Error
 			if errors.As(err, &ue) {
@@ -293,6 +302,10 @@ func (p *Proxy) newForwarder(host string) *httputil.ReverseProxy {
 			http.Error(w, "stillsuit: GitHub proxy could not reach "+host, http.StatusBadGateway)
 		},
 	}
+	if host == hostAPI {
+		rp.ModifyResponse = p.followDownload
+	}
+	return rp
 }
 
 func (p *Proxy) newTransport() *http.Transport {

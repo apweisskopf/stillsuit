@@ -20,7 +20,7 @@ import (
 	"stillsuit/internal/ghproxy/rules"
 )
 
-// policyError marks a tunnel target the proxy refuses.
+// policyError marks a tunnel target or a download host the proxy refuses.
 type policyError struct{ msg string }
 
 func (e *policyError) Error() string { return e.msg }
@@ -64,7 +64,8 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, host, port string
 	pipe(conn, up, p.cfg.tunnelIdle)
 }
 
-// dialTunnel dials addr directly or through the host's HTTPS proxy.
+// dialTunnel dials addr directly or through the host's HTTPS proxy. It is
+// used for tunnels and for Actions downloads.
 func (p *Proxy) dialTunnel(ctx context.Context, addr string) (net.Conn, error) {
 	pu, err := p.proxyFor(&url.URL{Scheme: "https", Host: addr})
 	if err != nil {
@@ -78,10 +79,10 @@ func (p *Proxy) dialTunnel(ctx context.Context, addr string) (net.Conn, error) {
 	return p.dialViaProxy(ctx, pu, addr)
 }
 
-// dialTarget dials a tunnel target directly. It refuses loopback,
-// link-local and unspecified addresses, so the container cannot reach
-// services on host loopback or cloud metadata endpoints through the proxy.
-// The check runs on the address actually dialed, after DNS.
+// dialTarget dials a tunnel target or a download host directly. It refuses
+// loopback, link-local and unspecified addresses, so the container cannot
+// reach services on host loopback or cloud metadata endpoints through the
+// proxy. The check runs on the address actually dialed, after DNS.
 func (p *Proxy) dialTarget(ctx context.Context, addr string) (net.Conn, error) {
 	if a, ok := p.cfg.dialOverride[addr]; ok {
 		return p.dialPlain(ctx, "tcp", a)
@@ -104,7 +105,7 @@ func checkDialAddr(_, address string, _ syscall.RawConn) error {
 	ip = ip.Unmap()
 	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
 		ip.IsMulticast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
-		return &policyError{"tunnels to loopback, link-local and multicast addresses are not allowed"}
+		return &policyError{"connections to loopback, link-local and multicast addresses are not allowed"}
 	}
 	return nil
 }

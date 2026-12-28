@@ -97,3 +97,34 @@ func TestRESTReadBody(t *testing.T) {
 		t.Errorf("reason %q", d.Reason)
 	}
 }
+
+func TestIsActionsDownload(t *testing.T) {
+	for _, c := range []struct {
+		method, path string
+		want         bool
+	}{
+		{"GET", "/repos/o/r/actions/runs/12/logs", true},
+		{"GET", "/repos/o/r/actions/runs/12/attempts/3/logs", true},
+		{"GET", "/repos/o/r/actions/jobs/12/logs", true},
+		{"GET", "/repos/o/r/actions/artifacts/12/zip", true},
+		{"HEAD", "/repos/o/r/actions/runs/12/logs", false},
+		{"DELETE", "/repos/o/r/actions/runs/12/logs", false},
+		{"GET", "/repos/o/r/actions/runs/x/logs", false},
+		{"GET", "/repos/o/r/actions/runs//logs", false},
+		{"GET", "/repos/o/r/actions/runs/12/attempts/x/logs", false},
+		{"GET", "/repos/o/r/actions/runs/12/attempts/logs", false},
+		{"GET", "/repos/o/r/actions/jobs/12/attempts/3/logs", false},
+		{"GET", "/repos/o/r/actions/runs/12", false},
+		{"GET", "/repos/o/r/actions/runs/12/zip", false},
+		{"GET", "/repos/o/r/actions/runs/12/logs/", false},
+		{"GET", "/repos/o/r/actions/runs/12/%6cogs", false},
+		{"GET", "/repos/o/r/actions/artifacts/12/tar", false},
+		{"GET", "/repos/o/r/contents/runs/12/logs", false},
+		{"GET", "/repos/o/r/x/actions/runs/12/logs", false},
+		{"GET", "/repositories/1/actions/runs/12/logs", false},
+	} {
+		if got := IsActionsDownload(c.method, c.path); got != c.want {
+			t.Errorf("%s %s: got %v", c.method, c.path, got)
+		}
+	}
+}

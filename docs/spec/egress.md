@@ -83,7 +83,9 @@ Every other tunnel target is refused with the rule `tunnel-target`, `github.com`
 
 git and gh need no `egress` entry. They go through the GitHub proxy, which runs on the host, as MCP servers go through the MCP proxy. A tool that connects to GitHub directly, such as a mise download, needs entries for the hosts it uses, for example `github.com:443`, `api.github.com:443` and `release-assets.githubusercontent.com:443`. Such a connection has no token, so it reads only public data and writes nothing.
 
-Out of scope, so failures are expected in every session: gh downloads from other hosts, such as Actions artifacts and run logs.
+Actions run logs and artifacts come from other hosts. gh needs no tunnel for them, because the proxy downloads them on the host, see [Actions downloads](github-proxy.md#actions-downloads).
+
+Out of scope, so failures are expected in every session: all other gh downloads from hosts off this list.
 
 ## The filter
 
@@ -209,7 +211,7 @@ On macOS the read is one short run of the session image with the default network
 | The holder runs with `NET_ADMIN`. | It acts only on its own network namespace. |
 | Old filter images stay after a digest bump. stillsuit never removes them. | A bump is rare. `podman rmi` removes an old image. |
 | The deny log also holds allowed connections, about 400 bytes each. It is kept after the session. | g0efilter rotates it at 100 MB with three old files. The log is on the developer's own machine, like the session log. |
-| Traffic of stillsuit on the host is not filtered: GitHub calls, GitLab token calls, TFC token calls, MCP calls and their refresh. The image build is not filtered either. | It runs outside the boundary, to configured services only. The GitHub proxy reaches only the fixed GitHub hosts. |
+| Traffic of stillsuit on the host is not filtered: GitHub calls, GitLab token calls, TFC token calls, MCP calls and their refresh. The image build is not filtered either. | It runs outside the boundary, to configured services only. The GitHub proxy reaches only the fixed GitHub hosts and, for [Actions downloads](github-proxy.md#actions-downloads), the host that GitHub names in the redirect. |
 | If the holder dies, the session keeps running without network. | The filter fails closed. Start a new session. |
 
 ## Rejected ideas
