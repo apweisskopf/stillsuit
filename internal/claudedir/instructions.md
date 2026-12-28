@@ -13,7 +13,8 @@ every change. If it looks wrong, ask the user to run `stillsuit list`.
 Kinds of access, and the command the developer runs on the host:
 
 - GitHub repos, through `gh` and `git` over HTTPS:
-  `stillsuit add github OWNER/REPO read|write`
+  `stillsuit add github OWNER/REPO read|write`. Clone and fetch of public
+  repos work without it. `gh` and push do not.
 - GitLab projects on one host, through `glab` and `git` over HTTPS:
   `stillsuit add gitlab GROUP/PROJECT read|write`. Needs a `gitlab`
   section in the stillsuit config.
@@ -50,6 +51,9 @@ registries also need an egress entry: `stillsuit add egress HOST:PORT`.
   `stillsuit add github` fixes `no github rule matches`, `no github section`
   and `needs permission write`. No command fixes any other text, for
   example `no rule allows` on a PR merge.
+- GitHub: `and GitHub refused it without a token` means that no rule matches
+  and the repo is private, missing or throttled. Check the name, then
+  `stillsuit add github` can fix it.
 - GitHub: a redirect to `/repositories/<id>/...` is denied. The repo was
   renamed, use the new name.
 - GitLab: a 403 means the token has no permission for the call. `read`

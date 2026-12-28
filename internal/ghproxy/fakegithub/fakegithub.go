@@ -5,6 +5,7 @@
 //   - git smart HTTP for a local bare repo through git http-backend.
 //     Fetch always works. Push (receive-pack) works only in write mode.
 //     In read mode it is recorded and refused.
+//     After SetPublic, fetch also works without a token.
 //   - GET /user on api.github.com, with the login fake-user
 //   - POST /graphql on api.github.com: the node lookups of the GitHub
 //     proxy, a small fixed answer for other queries, and a generic
@@ -13,8 +14,8 @@
 //     asset and generate-notes
 //   - the release asset upload on uploads.github.com
 //
-// All endpoints need the fake token, in the form the GitHub proxy sends
-// it. Every request is recorded, so tests can check what arrived. In
+// All other endpoints need the fake token, in the form the GitHub proxy
+// sends it. Every request is recorded, so tests can check what arrived. In
 // read mode every write is refused.
 package fakegithub
 
@@ -110,6 +111,7 @@ type Server struct {
 	receivePack []Request
 	graphql     []string
 	nodes       map[string]Node
+	public      bool
 }
 
 // New starts a fake GitHub in read mode. It refuses every write. It
@@ -228,6 +230,13 @@ func (s *Server) SetNode(id string, n Node) {
 	s.nodes[id] = n
 }
 
+// SetPublic makes the fake repo public, so a fetch needs no token.
+func (s *Server) SetPublic() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.public = true
+}
+
 // ServeHTTP records the request and serves it.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := strings.TrimSuffix(strings.ToLower(r.Host), ":443")
@@ -264,9 +273,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if host == hostGit && rec.Write {
 		s.receivePack = append(s.receivePack, rec)
 	}
+	anonymous := s.public && host == hostGit && !rec.Write && rec.Authorization == ""
 	s.mu.Unlock()
 
-	if r.Header.Get("Authorization") != wantAuth(host) {
+	if rec.Authorization != wantAuth(host) && !anonymous {
 		if host == hostGit {
 			w.Header().Set("WWW-Authenticate", `Basic realm="fakegithub"`)
 			http.Error(w, "fakegithub: bad credentials", http.StatusUnauthorized)
@@ -497,17 +507,21 @@ func (s *Server) GraphQLBodies() []string {
 }
 
 var (
-	allowLine  = regexp.MustCompile(`ghproxy: allow (\S+) (\S+) (\S+) rule=`)
+	allowLine  = regexp.MustCompile(`ghproxy: allow (\S+) (\S+) (\S+) rule=\S+([^\n]*)`)
 	lookupLine = regexp.MustCompile(`ghproxy: lookup [^\n]*`)
 	tunnelLine = regexp.MustCompile(`ghproxy: (tunnel|upstream-error) `)
 )
+
+// noToken ends the proxy log line of a request sent without the token.
+const noToken = " token=none"
 
 // Verify checks the fake server against the proxy log:
 //   - every request the proxy allowed or sent as a node lookup reached the
 //     fake server, and nothing else did. So nothing went to the real
 //     GitHub.
 //   - the proxy opened no tunnel to any other host
-//   - every request carried the fake token, not a header from the client
+//   - every request carried the fake token, not a header from the client.
+//     Only the requests logged with token=none carried no token.
 //   - in read mode, no write reached the fake server. In write mode, the
 //     writes it saw are the ones the proxy allowed, by the check above.
 //
@@ -520,7 +534,11 @@ func (s *Server) Verify(t testing.TB, proxyLog string) {
 
 	want := map[string]int{}
 	for _, m := range allowLine.FindAllStringSubmatch(proxyLog, -1) {
-		want[m[1]+" "+m[2]+" "+m[3]]++
+		key := m[1] + " " + m[2] + " " + m[3]
+		if strings.HasSuffix(m[4], noToken) {
+			key += noToken
+		}
+		want[key]++
 	}
 	// nodes lines: one upstream call serves all the ids of a document,
 	// so a number of calls from 1 to the number of lines is right.
@@ -556,7 +574,11 @@ func (s *Server) Verify(t testing.TB, proxyLog string) {
 		reqs = s.Requests()
 		got = map[string]int{}
 		for _, r := range reqs {
-			got[r.Method+" "+r.Host+" "+r.Path]++
+			key := r.Method + " " + r.Host + " " + r.Path
+			if r.Authorization == "" {
+				key += noToken
+			}
+			got[key]++
 		}
 		if matches(got) || time.Now().After(deadline) {
 			break
@@ -566,7 +588,8 @@ func (s *Server) Verify(t testing.TB, proxyLog string) {
 		t.Errorf("allowed by proxy %v, seen by fake GitHub %v", want, got)
 	}
 	for _, r := range reqs {
-		if r.Authorization != wantAuth(r.Host) {
+		// The counts above cover a missing token.
+		if r.Authorization != "" && r.Authorization != wantAuth(r.Host) {
 			t.Errorf("%s %s %s: Authorization is not the fake token", r.Method, r.Host, r.Path)
 		}
 		if r.Write && !s.write {

@@ -210,7 +210,7 @@ func TestLiveAddReplaces(t *testing.T) {
 
 // A remove applies to the next request on an open connection. It takes
 // every rule with the match, config rules too. Removing the last rule
-// denies all.
+// denies the whole API.
 func TestLiveRemoveOnOpenConnection(t *testing.T) {
 	h := newHarness(t, withRules(rules.Config{HasSection: true, Rules: []rules.Rule{
 		{Match: "o/r", Permission: rules.PermWrite},

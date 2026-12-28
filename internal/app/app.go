@@ -86,7 +86,8 @@ type Options struct {
 	// image build.
 	ProxyCAFile string
 	// GitHubRules are the access rules for the GitHub proxy, from
-	// ghproxy.RulesFromConfig. The zero value denies all GitHub access.
+	// ghproxy.RulesFromConfig. The zero value denies all GitHub access
+	// but clone and fetch of public repos.
 	GitHubRules rules.Config
 	// GitLab is the gitlab section of the config. Nil turns GitLab
 	// support off: no glab call, no GitLab step, no mount.

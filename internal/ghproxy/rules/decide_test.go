@@ -508,6 +508,35 @@ func TestDecisionOrder(t *testing.T) {
 	}
 }
 
+// TestNoToken checks that only a clone or fetch with no matching rule may
+// go out without the token, and that it is no allow.
+func TestNoToken(t *testing.T) {
+	refs, fetch := r("GET", gh, "/o/r.git/info/refs", up), r("POST", gh, "/o/r.git/git-upload-pack", "")
+	noPerm := Config{HasSection: true, Rules: []Rule{{Match: "*/*", Permission: "admin"}}}
+	for _, tt := range []struct {
+		cfg  Config
+		req  Request
+		want bool
+	}{
+		{cfgNone, refs, true},
+		{cfgEmpty, refs, true},
+		{cfgNone, fetch, true},
+		{cfgEmpty, fetch, true},
+		{cfgRead, refs, false},
+		{cfgWrite, fetch, false},
+		{noPerm, refs, false},
+		{cfgEmpty, r("GET", gh, "/o/r.git/info/refs", rp), false},
+		{cfgEmpty, r("POST", gh, "/o/r.git/git-receive-pack", ""), false},
+		{cfgEmpty, r("GET", gh, "/o/r.wiki.git/info/refs", up), false},
+		{cfgEmpty, r("GET", api, "/repos/o/r", ""), false},
+		{cfgEmpty, r("GET", api, "/user", ""), false},
+	} {
+		if d := Decide(tt.req, tt.cfg); d.NoToken != tt.want || (d.NoToken && (d.Allow || d.Reason == "")) {
+			t.Errorf("%s %s %+v: got %+v", tt.req.Method, tt.req.Path, tt.cfg, d)
+		}
+	}
+}
+
 // TestDenyTexts checks the formats listed in the spec, word for word.
 func TestDenyTexts(t *testing.T) {
 	o2 := Config{HasSection: true, Rules: []Rule{

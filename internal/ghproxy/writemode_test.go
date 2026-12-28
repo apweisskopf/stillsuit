@@ -422,11 +422,11 @@ func TestNoSectionAndEmptyList(t *testing.T) {
 		{"no section", rules.Config{},
 			"GET /user, no github section in the config",
 			"GET /o/r.git/info/refs, no github section in the config",
-			"ghproxy: deny GET github.com /o/r.git/info/refs rule=git-upload-pack-refs cfg=none"},
+			"ghproxy: deny GET github.com /o/r.git/info/refs rule=git-receive-pack cfg=none"},
 		{"empty list", rules.Config{HasSection: true},
 			"GET /user, no github rule matches",
 			"GET /o/r.git/info/refs, no github rule matches o/r",
-			"ghproxy: deny GET github.com /o/r.git/info/refs rule=git-upload-pack-refs cfg=none"},
+			"ghproxy: deny GET github.com /o/r.git/info/refs rule=git-receive-pack cfg=none"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -435,7 +435,7 @@ func TestNoSectionAndEmptyList(t *testing.T) {
 			if code != 403 || body != denyJSON("stillsuit: denied by GitHub proxy: "+c.user) {
 				t.Errorf("/user: got %d %q", code, body)
 			}
-			code, body = h.send("GET", "https://github.com/o/r.git/info/refs?service=git-upload-pack", "", "")
+			code, body = h.send("GET", "https://github.com/o/r.git/info/refs?service=git-receive-pack", "", "")
 			if code != 403 || body != "stillsuit: denied by GitHub proxy: "+c.repo+"\n" {
 				t.Errorf("info/refs: got %d %q", code, body)
 			}

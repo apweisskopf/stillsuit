@@ -317,7 +317,7 @@ true
 `
 		out, logData, _ := h.run(t, fake, rules.Config{}, script)
 
-		for _, want := range []string{"denied by GitHub proxy", "no github section in the config", "GET /user, no github section in the config"} {
+		for _, want := range []string{"denied by GitHub proxy", "no github section in the config, and GitHub refused it without a token", "GET /user, no github section in the config"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q", want)
 			}
@@ -350,8 +350,9 @@ true
 		if strings.Contains(out+h.stderr, "SSH relay did not start") {
 			t.Error("relay warning in a working session")
 		}
-		if reqs := fake.Requests(); len(reqs) != 0 {
-			t.Errorf("the fake GitHub got %d requests", len(reqs))
+		// Only git ls-remote reaches GitHub, without the token.
+		if reqs := fake.Requests(); len(reqs) != 1 || reqs[0].Authorization != "" {
+			t.Errorf("the fake GitHub got %+v", reqs)
 		}
 	})
 

@@ -81,7 +81,7 @@ The GitHub proxy serves a fixed list of hosts, in every session:
 
 Every other tunnel target is refused with the rule `tunnel-target`, `github.com` on another port included. The other tunnel rules stay: the address check after DNS, and the upstream proxy path for these hosts. See [github-proxy.md](github-proxy.md#interception-and-tunnels).
 
-git and gh need no `egress` entry. They go through the GitHub proxy, which runs on the host, as MCP servers go through the MCP proxy. A tool that connects to GitHub directly, such as a mise download, needs entries for the hosts it uses, for example `github.com:443`, `api.github.com:443` and `release-assets.githubusercontent.com:443`. Such a connection has no token, so it reads only public data and writes nothing.
+git and gh need no `egress` entry. They go through the GitHub proxy, which runs on the host, as MCP servers go through the MCP proxy. So any public GitHub repo can be cloned with every list, see [github-proxy.md](github-proxy.md#clone-and-fetch-without-a-rule). A tool that connects to GitHub directly, such as a mise download, needs entries for the hosts it uses, for example `github.com:443`, `api.github.com:443` and `release-assets.githubusercontent.com:443`. Such a connection has no token, so it reads only public data and writes nothing.
 
 Actions run logs and artifacts come from other hosts. gh needs no tunnel for them, because the proxy downloads them on the host, see [Actions downloads](github-proxy.md#actions-downloads).
 
