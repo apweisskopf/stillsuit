@@ -1,0 +1,13 @@
+# command: gh discussion view 1, without and with --comments
+
+# gh v2.108.0 pkg/cmd/discussion/client/client.go getRepositoryMeta
+# variables: {"name":"r","owner":"o"}
+query RepositoryMetaForDiscussions($name:String!$owner:String!){repository(owner: $owner, name: $name){id,databaseId,hasDiscussionsEnabled}}
+
+# gh v2.108.0 pkg/cmd/discussion/client/client.go GetByNumber
+# variables: {"name":"r","number":1,"owner":"o"}
+query DiscussionMinimal($name:String!$number:Int!$owner:String!){repository(owner: $owner, name: $name){discussion(number: $number){id,number,title,body,url,closed,stateReason,author{__typename,login,... on User{id,name},... on Bot{id}},category{id,name,slug,emoji,isAnswerable},labels(first: 20){nodes{id,name,color}},isAnswered,answerChosenAt,answerChosenBy{__typename,login,... on User{id,name},... on Bot{id}},reactionGroups{content,users{totalCount}},createdAt,updatedAt,closedAt,locked,comments{totalCount}}}}
+
+# gh v2.108.0 pkg/cmd/discussion/client/client.go GetWithComments
+# variables: {"after":null,"before":null,"first":null,"last":30,"name":"r","number":1,"owner":"o"}
+query DiscussionWithComments($after:String$before:String$first:Int$last:Int!$name:String!$number:Int!$owner:String!){repository(owner: $owner, name: $name){discussion(number: $number){id,number,title,body,url,closed,stateReason,author{__typename,login,... on User{id,name},... on Bot{id}},category{id,name,slug,emoji,isAnswerable},labels(first: 20){nodes{id,name,color}},isAnswered,answerChosenAt,answerChosenBy{__typename,login,... on User{id,name},... on Bot{id}},reactionGroups{content,users{totalCount}},createdAt,updatedAt,closedAt,locked,comments(first: $first, last: $last, after: $after, before: $before){totalCount,pageInfo{endCursor,hasNextPage,startCursor,hasPreviousPage},nodes{id,url,author{__typename,login,... on User{id,name},... on Bot{id}},body,createdAt,isAnswer,upvoteCount,reactionGroups{content,users{totalCount}},replies(last: 4){totalCount,nodes{id,url,author{__typename,login,... on User{id,name},... on Bot{id}},body,createdAt,isAnswer,upvoteCount,reactionGroups{content,users{totalCount}}}}}}}}}

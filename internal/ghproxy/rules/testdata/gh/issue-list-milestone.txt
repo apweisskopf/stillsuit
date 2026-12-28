@@ -1,0 +1,5 @@
+# command: gh issue list --milestone 1
+
+# gh v2.108.0 pkg/cmd/issue/list/list.go milestoneByNumber
+# variables: {"name":"r","number":1,"owner":"o"}
+query RepositoryMilestoneByNumber($name:String!$number:Int!$owner:String!){repository(owner: $owner, name: $name){milestone(number: $number){id,title}}}

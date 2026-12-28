@@ -1,0 +1,11 @@
+# command: gh pr create --head feature --title t --body b --label l
+
+# gh v2.108.0 api/queries_repo.go RepoLabels
+# variables: {"endCursor":null,"name":"r","owner":"o"}
+query RepositoryLabelList($endCursor:String$name:String!$owner:String!){repository(owner: $owner, name: $name){labels(first: 100, orderBy: {field: NAME, direction: ASC}, after: $endCursor){nodes{id,name},pageInfo{hasNextPage,endCursor}}}}
+
+# gh v2.108.0 api/queries_pr.go CreatePullRequest
+# variables: {"input":{"labelIds":["LA_1"],"pullRequestId":"PR_1"}}
+mutation PullRequestCreateMetadata($input: UpdatePullRequestInput!) {
+			updatePullRequest(input: $input) { clientMutationId }
+		}

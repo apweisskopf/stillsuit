@@ -1,0 +1,8 @@
+# command: gh release view v1.0.0
+
+# gh v2.108.0 pkg/cmd/release/shared/fetch.go fetchReleasePath
+GET /repos/o/r/releases/tags/v1.0.0
+
+# gh v2.108.0 pkg/cmd/release/shared/fetch.go fetchDraftRelease
+# variables: {"name":"r","owner":"o","tagName":"v1.0.0"}
+query RepositoryReleaseByTag($name:String!$owner:String!$tagName:String!){repository(owner: $owner, name: $name){release(tagName: $tagName){databaseId,isDraft}}}

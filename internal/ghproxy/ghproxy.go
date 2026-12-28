@@ -7,7 +7,8 @@
 //     is terminated with a leaf from the stillsuit CA. Each request is
 //     checked with rules.Decide against the rules of the session as they
 //     are when the request arrives. Allowed requests get the real token,
-//     denied ones get a 403.
+//     denied ones get a 403. The proxy follows the redirect of an Actions
+//     log or artifact download itself, without the token.
 //   - codeload.github.com:443 and release-assets.githubusercontent.com:443:
 //     a plain TCP tunnel, no TLS termination, no token.
 //   - any other target is refused.
@@ -107,8 +108,10 @@ type Proxy struct {
 	proxyFor func(*url.URL) (*url.URL, error)
 
 	transport *http.Transport
-	forward   map[string]*httputil.ReverseProxy
-	authHdr   map[string]string
+	// download is for the redirect targets of Actions downloads.
+	download *http.Transport
+	forward  map[string]*httputil.ReverseProxy
+	authHdr  map[string]string
 	// nodes caches node lookups for the session. A rule change keeps it,
 	// it holds repo names and not decisions.
 	nodes *nodeCache
@@ -190,6 +193,7 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	p.log = &lineLog{w: cfg.Log, secrets: secrets}
 
 	p.transport = p.newTransport()
+	p.download = p.newDownloadTransport()
 	p.forward = map[string]*httputil.ReverseProxy{
 		hostGit:     p.newForwarder(hostGit),
 		hostAPI:     p.newForwarder(hostAPI),

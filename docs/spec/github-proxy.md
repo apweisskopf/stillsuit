@@ -122,7 +122,7 @@ The first three segments of every REST path must have no `%`, and the `repos` se
 
 A repo-less read is allowed when at least one rule exists, a placeholder rule included. Writes with no repo are always denied.
 
-A renamed or transferred repo is matched under the name in the request. The proxy does not follow redirects. GitHub answers an old name with a 301 to `/repositories/{id}/...`. That path is denied with `repo-unknown`, so the client fails. Use the new name.
+A renamed or transferred repo is matched under the name in the request. GitHub answers an old name with a 301 to `/repositories/{id}/...`. The proxy does not follow it. That path is denied with `repo-unknown`, so the client fails. Use the new name.
 
 ### Links into other repos
 
@@ -312,7 +312,7 @@ Field allowlist:
 - A hand-written table lists the allowed fields at each place in a query that `gh` reads, and the type each field returns. It is tested against queries captured from `gh`.
 - A place is the path of fields from the root. The allowed fields depend on the place, not only on the type. For example, an Issue under `closingIssuesReferences` is not an Issue under `repository.issue`, and can allow fewer fields.
 - A field that is not in the table for its place is denied. So is a place that is not in the table. A new field or place is added by hand.
-- Each field takes only the arguments the table lists for it at its place. A field with no list takes none. Any other argument denies the document, also under an alias or with a variable. The values are not checked, apart from the root rules above. No field below the root may take an argument that picks a repo or a node, for example `name` on `User.repository`. The one exception is `isRequired(pullRequestId)`, see above.
+- Each field takes only the arguments the table lists for it at its place. A field with no list takes none. Any other argument denies the document, also under an alias or with a variable. The values are not checked, apart from the root rules above. No field below the root may take an argument that picks a repo or a node, for example `name` on `User.repository`. The one exception is `isRequired(pullRequestId)`, see above. Some arguments pick something inside the repo and are allowed. For example, `object(expression)` names a git object of the repo, like the REST contents and git reads. `ref(qualifiedName)` names a branch or tag of the repo, and only its `id` may be read. `discussions(categoryId)` only filters the discussions of the repo.
 - Fragments and inline fragments are allowed. Their type condition must be a type the table knows for that place.
 - Only the directives `@include` and `@skip` are allowed, on fields, fragment spreads and inline fragments. They can only leave fields out. A directive on an operation, a fragment definition or a variable definition denies the document.
 - A fragment is checked again at every place it is used. Passing at one place says nothing about another.
@@ -327,6 +327,12 @@ Field allowlist:
   - `forks`
   - `associatedPullRequests` on a commit
   - `projectItems` and `projectCards`. A project belongs to an owner, not a repo, so project titles and field values could come from outside the rules. `gh issue view`, `gh pr view` and `gh pr edit` read projects in a query of their own, and that query is denied, with a body that `gh` ignores, so that `gh` shows the item without projects, see [Deny messages](#deny-messages).
+  - `projects` and `projectsV2` on a repo, for the same reason
+- `viewerDefaultCommitEmail` and `viewerPossibleCommitEmails` are left out too. They hold the email addresses of the developer's account, not data of the repo.
+- A ruleset can belong to the organization of the repo. The table allows what `gh ruleset list` shows: `databaseId`, `name`, `target`, `enforcement`, the name of the owner and the number of rules. The conditions are left out, they can name other repos.
+- Issue templates, pull request templates, contact links, funding links and the code of conduct can come from the `.github` repo of the owner. They are allowed, because GitHub shows them as part of this repo.
+- A branch linked to an issue can be in another repo. Only its name and the `url` of its repo are allowed.
+- `submodule.gitUrl` of a directory listing can name another repo. It is allowed, because it is content of this repo.
 - Linked issues and pull requests can be in other repos. Examples are `parent`, `subIssues`, `blockedBy`, `blocking`, `closingIssuesReferences`, `closedByPullRequestsReferences` and the `source` of a timeline cross-reference. Below them the table allows only:
   - `id`, `number`, `title`, `state`, `url` and `__typename`
   - `repository` with `id`, `name`, `nameWithOwner` and `owner { id login }`
@@ -339,6 +345,16 @@ Field allowlist:
 - So `gh issue view` with its default fields and the `RepositoryInfo` and `RepositoryNetwork` queries of `gh` keep working. Bodies, comments, files and commits of the linked items stay denied.
 
 A query that `gh` sends with a field the table does not have fails with a visible deny. Update the table when a new `gh` version needs a new field.
+
+The table covers the `--json` fields and the other GraphQL reads of `gh` v2.108.0 on one repo. Reads that only serve a denied write are not in the table, for example `issueTypes`. These reads of one repo stay unsupported:
+
+| `gh` read | Why |
+| --- | --- |
+| `projectItems` and `projectCards` in `gh pr` and `gh issue`, `projects` and `projectsV2` in `gh repo view --json` | projects belong to an owner |
+| `viewerDefaultCommitEmail` and `viewerPossibleCommitEmails` in `gh repo view --json` | account data, not repo data |
+| `gh discussion view` with a comment id or comment URL | reads the comment through `node`, which takes only Issue and PullRequest ids |
+| `gh skill install` and `gh skill preview` | git objects, tags and file text through GraphQL are not in the table. `preview` also sends `%2F` |
+| `gh repo read-file` below the top directory, `gh workflow view --yaml`, `gh release verify`, and `gh release view` or `gh ruleset check` with a name that holds a `/` | `gh` sends the `/` as `%2F`, which the [path rules](#path-rules) deny |
 
 ## Write rules
 
@@ -431,14 +447,14 @@ The lookup goes upstream like a forwarded request, through the same transport an
 | `reopenPullRequest` | `pullRequestId` | PullRequest | `gh pr reopen`, `gh issue reopen` on a PR number |
 | `convertPullRequestToDraft` | `pullRequestId` | PullRequest | `gh pr ready --undo` |
 | `markPullRequestReadyForReview` | `pullRequestId` | PullRequest | `gh pr ready` |
-| `createIssue` | `repositoryId` | Repository | `gh issue create` with title and body |
-| `updateIssue` | `id` | Issue | `gh issue edit` with title or body |
+| `createIssue` | `repositoryId` | Repository | `gh issue create` with title, body, labels and milestone |
+| `updateIssue` | `id` | Issue | `gh issue edit` with title, body or milestone |
 | `closeIssue` | `issueId` | Issue | `gh issue close` |
 | `reopenIssue` | `issueId` | Issue | `gh issue reopen` |
 | `addComment` | `subjectId` | Issue or PullRequest | `gh pr comment`, `gh issue comment` |
 | `updateIssueComment` | `id` | IssueComment | `gh pr comment --edit-last`, `gh issue comment --edit-last` |
 
-The list is the minimum for creating and editing PRs, issues and comments. The "Used by" column was checked against the `gh` v2.103.3 source. Flags that add labels, reviewers, assignees or projects (`--label`, `--reviewer`, `--assignee`, `--project`, `--add-label`, `--remove-label`, `--add-reviewer`) use mutations that are not listed. Those calls fail, and for `gh pr create` the PR may already exist when the second call is denied. Everything else stays denied, for example merge, auto merge, reviews, the label, assignee and project mutations, and every `delete*` mutation.
+The list is the minimum for creating and editing PRs, issues and comments. The "Used by" column was checked against the `gh` v2.103.3 source, and `--label` and `--milestone` against v2.108.0. `--label` on `gh pr create` and `gh issue create` works: `gh` reads the labels of the repo and sends their ids in a listed mutation. `--milestone` works the same way, also on `gh pr edit` and `gh issue edit`. Flags that add reviewers, assignees or projects, or that change labels later (`--reviewer`, `--assignee`, `--project`, `--add-label`, `--remove-label`, `--add-reviewer`) use mutations that are not listed. Those calls fail, and for `gh pr create` the PR may already exist when the second call is denied. Everything else stays denied, for example merge, auto merge, reviews, the label, assignee and project mutations, and every `delete*` mutation.
 
 ## Deny messages
 
@@ -516,7 +532,7 @@ Other denials have their own text and rule name. They get 403 unless noted:
 - The upstream is always the `CONNECT` target. The inner `Host` header must match it. Absolute request URLs are refused.
 - TLS to the upstream is verified. The token is sent only over such a connection. Compression is off.
 - Plain HTTP requests are refused.
-- The proxy never follows redirects.
+- The proxy follows no redirects, with one exception: [Actions downloads](#actions-downloads). That request holds no token and no client header.
 - Client `Authorization`, `Cookie`, `Forwarded` and `Proxy-*` headers are dropped, and so are request trailers.
 - Method override headers are denied.
 - Upgrade requests are denied, so a 101 cannot turn the connection into something the rules do not see.
@@ -538,17 +554,48 @@ Out of scope, so failures are expected:
 - git LFS
 - `raw.githubusercontent.com` for private repos
 - GitHub Enterprise hosts
-- gh downloads from hosts off the [GitHub host list](egress.md#github-hosts), such as Actions artifacts and run logs
+- gh downloads from hosts off the [GitHub host list](egress.md#github-hosts), except [Actions downloads](#actions-downloads)
 
 Each git command shows one `auth-fail` log line. curl sends the first `CONNECT` without credentials, gets 407 and retries. This is normal.
+
+## Actions downloads
+
+GitHub answers a log or artifact download with a 302 to a signed URL on another host. The container cannot reach that host. So the proxy fetches the URL on the host and streams the answer to the client in place of the 302. This makes `gh run view --log`, `gh run view --log-failed` and `gh run download` work.
+
+It applies to `GET` on exactly these paths of `api.github.com`, with digits only as ids. The rules check the request first, so the repo needs `read`:
+
+- `/repos/{owner}/{repo}/actions/runs/{id}/logs`
+- `/repos/{owner}/{repo}/actions/runs/{id}/attempts/{n}/logs`
+- `/repos/{owner}/{repo}/actions/jobs/{id}/logs`
+- `/repos/{owner}/{repo}/actions/artifacts/{id}/zip`
+
+Any answer other than a 302 passes as it is. So does every redirect of any other request.
+
+The request to the target:
+
+- The target must be an `https` URL on port 443, with a host name and no user info. IP addresses and `localhost` are refused.
+- The address check after DNS is the one for tunnels. Through an upstream proxy it is skipped, see the accepted risks in [overview.md](overview.md).
+- It is a new request. It holds no token and no header of the client.
+- TLS is verified like all upstream traffic.
+
+The answer:
+
+- The status passes as it is, for example a 403 for an expired signature.
+- Of the headers only `Content-Type`, `Content-Length`, `Content-Encoding` and `Content-Disposition` pass.
+- The body has no size limit. The download stops when the client disconnects.
+- A missing `Location`, a refused target, a second redirect, a status below 200 or a failed connection gives a 502 with a JSON `message` that starts with `stillsuit: GitHub proxy could not download from`.
+
+The signature in the URL is a credential. The log and the error texts name only the host. One exception: when the download host echoes the request in a malformed answer, the logged cause can hold part of the signed URL or all of it. The client never sees it.
+
+Rejected: tunnels to the storage hosts. Their names vary, so the tunnel list would need a name pattern. Anyone can register an Azure storage account with a name that matches. The proxy cannot see the traffic in a tunnel, so the agent could send data there.
 
 ## Upstream proxy
 
 When the host is behind an upstream proxy, the GitHub proxy sends its outbound traffic through it.
 
-- GitHub traffic and tunnels use `HTTPS_PROXY` and `NO_PROXY`, like curl. `HTTP_PROXY` alone is not used for them.
+- GitHub traffic, tunnels and Actions downloads use `HTTPS_PROXY` and `NO_PROXY`, like curl. `HTTP_PROXY` alone is not used for them.
 - Proxy schemes other than `http` and `https` make the start fail, and so does an unparsable setting. The error text is fixed and never holds the proxy URL.
-- Tunnels through the upstream proxy send their own `CONNECT` with Basic auth taken from the proxy URL.
+- Tunnels and Actions downloads through the upstream proxy send their own `CONNECT` with Basic auth taken from the proxy URL.
 - Upstream TLS trusts the host system store plus the certificates in `proxy_ca_file`. Set the file when the upstream proxy inspects TLS.
 
 ## Timeouts
@@ -571,8 +618,11 @@ ghproxy: allow GET api.github.com /user rule=rest-read
 ghproxy: allow POST api.github.com /repos/o/r/releases rule=rest-write-releases cfg=2
 ghproxy: deny POST api.github.com /repos/o/r/releases rule=rest-write-releases need=write cfg=1
 ghproxy: tunnel codeload.github.com:443
+ghproxy: download results-receiver.actions.githubusercontent.com:443
 ```
 
-Other line kinds: `lookup`, `auth-fail`, `upstream-error`, `tunnel-error` and `tls-error`.
+An Actions download gets a `download` line after its `allow` line, or `download-error` when it fails.
+
+Other line kinds: `lookup`, `auth-fail`, `upstream-error`, `tunnel-error`, `download-error` and `tls-error`.
 
 What is logged at which level is a design note for later, see [../architecture.md](../architecture.md).

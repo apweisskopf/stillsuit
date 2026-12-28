@@ -1,0 +1,5 @@
+# command: gh release create v1, with a local tag v1
+
+# gh v2.108.0 pkg/cmd/release/create/http.go remoteTagExists
+# variables: {"name":"r","owner":"o","tagName":"refs/tags/v1"}
+query RepositoryFindRef($name:String!$owner:String!$tagName:String!){repository(owner: $owner, name: $name){ref(qualifiedName: $tagName){id}}}

@@ -1,0 +1,5 @@
+# command: gh pr create, gh issue create, gh pr edit or gh issue edit with --milestone m
+
+# gh v2.108.0 api/queries_repo.go RepoMilestones
+# variables: {"endCursor":null,"name":"r","owner":"o","states":["OPEN"]}
+query RepositoryMilestoneList($endCursor:String$name:String!$owner:String!$states:[MilestoneState!]!){repository(owner: $owner, name: $name){milestones(states: $states, first: 100, after: $endCursor){nodes{id,title},pageInfo{hasNextPage,endCursor}}}}

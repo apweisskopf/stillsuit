@@ -11,7 +11,6 @@ Ideas and follow-ups that are not done. The current behavior is in [spec/overvie
 
 ## GitHub
 
-- Read GitHub Actions logs and download artifacts with `gh`
 - **Public** GitHub repos: clone and fetch without a rule
 - A `delete` permission next to `read` and `write`, for deleting branches and tags
 - `gh repo list OWNER` when a rule covers the whole owner

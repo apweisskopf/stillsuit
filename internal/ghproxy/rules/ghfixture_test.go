@@ -201,7 +201,7 @@ func TestGHFixturesCrossRepo(t *testing.T) {
 	for _, g := range ghFixtures(t) {
 		byName[g.name] = g
 	}
-	const v = "v2.103.3 "
+	const v, v2 = "v2.103.3 ", "v2.108.0 "
 	tests := []struct {
 		name, fixture, old, new string
 		rule, why               string
@@ -251,6 +251,45 @@ func TestGHFixturesCrossRepo(t *testing.T) {
 		{"repositories of headRepositoryOwner", "pr-view-number.txt " + v + "pkg/cmd/pr/shared/finder.go findByNumber",
 			"headRepositoryOwner{id,login,", "headRepositoryOwner{id,login,repositories(first:10){nodes{name}},",
 			"graphql", "field RepositoryOwner.repositories is not allowed"},
+		{"body under templateRepository", "repo-view-json.txt " + v2 + "api/queries_repo.go FetchRepository",
+			"templateRepository{id,", "templateRepository{issues(first:10){nodes{body}},id,",
+			"graphql", "field Repository.issues is not allowed"},
+		{"projects of the owner", "repo-view-json.txt " + v2 + "api/queries_repo.go FetchRepository",
+			"pushedAt", "pushedAt,projectsV2(first:100){nodes{title}}",
+			"graphql", "field Repository.projectsV2 is not allowed"},
+		{"emails of the account", "repo-view-json.txt " + v2 + "api/queries_repo.go FetchRepository",
+			"pushedAt", "pushedAt,viewerPossibleCommitEmails",
+			"graphql", "field Repository.viewerPossibleCommitEmails is not allowed"},
+		{"repositories of an assignable user", "repo-view-json.txt " + v2 + "api/queries_repo.go FetchRepository",
+			"assignableUsers(first:100){nodes{id,", "assignableUsers(first:100){nodes{repositories(first:10){nodes{name}},id,",
+			"graphql", "field User.repositories is not allowed"},
+		{"repositories of a commit author", "pr-view-json.txt " + v2 + "pkg/cmd/pr/shared/finder.go findByNumber",
+			"user{id,login}", "user{id,login,repositories(first:10){nodes{name}}}",
+			"graphql", "field User.repositories is not allowed"},
+		{"associatedPullRequests of mergeCommit", "pr-view-json.txt " + v2 + "pkg/cmd/pr/shared/finder.go findByNumber",
+			"mergeCommit{oid}", "mergeCommit{oid,associatedPullRequests(first:10){nodes{body}}}",
+			"graphql", "field Commit.associatedPullRequests is not allowed"},
+		{"code of a linked branch", "issue-develop-list.txt " + v2 + "api/queries_branch_issue_reference.go ListLinkedBranches",
+			"ref{name,", "ref{name,target{oid},",
+			"graphql", "field Ref.target is not allowed"},
+		{"issues of the repo of a linked branch", "issue-develop-list.txt " + v2 + "api/queries_branch_issue_reference.go ListLinkedBranches",
+			"repository{url}", "repository{url,issues(first:10){nodes{body}}}",
+			"graphql", "field Repository.issues is not allowed"},
+		{"conditions of a ruleset", "ruleset-list.txt " + v2 + "pkg/cmd/ruleset/shared/http.go ListRepoRulesets",
+			"enforcement", "enforcement conditions { repositoryName { include } }",
+			"graphql", "field RepositoryRuleset.conditions is not allowed"},
+		{"repositories of a ruleset owner", "ruleset-list.txt " + v2 + "pkg/cmd/ruleset/shared/http.go ListRepoRulesets",
+			"owner: login", "owner: login repositories(first: 10) { nodes { name } }",
+			"graphql", "field Organization.repositories is not allowed"},
+		{"commit through object", "repo-read-dir.txt " + v2 + "pkg/cmd/repo/read-dir/http.go fetchTree",
+			"... on Tree{", "... on Commit{associatedPullRequests(first:10){nodes{body}}},... on Tree{",
+			"graphql", "fragment on Commit is not allowed at repository.object"},
+		{"target of a ref", "release-create-tag.txt " + v2 + "pkg/cmd/release/create/http.go remoteTagExists",
+			"{id}", "{id,target{oid}}",
+			"graphql", "field Ref.target is not allowed"},
+		{"repositories of a discussion author", "discussion-view.txt " + v2 + "pkg/cmd/discussion/client/client.go GetWithComments",
+			"... on User{id,", "... on User{repositories(first:10){nodes{name}},id,",
+			"graphql", "field User.repositories is not allowed"},
 		{"second repo in the search text", "pr-list-search.txt " + v + "pkg/cmd/pr/list/http.go searchPullRequests",
 			"", "", "search", "search needs exactly one repo: qualifier"},
 	}

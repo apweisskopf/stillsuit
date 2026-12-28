@@ -1,0 +1,5 @@
+# command: gh repo read-dir docs
+
+# gh v2.108.0 pkg/cmd/repo/read-dir/http.go fetchTree
+# variables: {"expression":"HEAD:docs","name":"r","owner":"o"}
+query RepoReadDir($expression:String!$name:String!$owner:String!){repository(owner: $owner, name: $name){object(expression: $expression){__typename,... on Tree{oid,id,entries{name,path,nameRaw,pathRaw,type,mode,oid,size,submodule{gitUrl,branch,subprojectCommitOid}}}}}}

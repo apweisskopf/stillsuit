@@ -1,0 +1,5 @@
+# command: gh browse --commit --repo o/r
+
+# gh v2.108.0 api/queries_repo.go LastCommit
+# variables: {"owner":"o","repo":"r"}
+query LastCommit($owner:String!$repo:String!){repository(owner: $owner, name: $repo){defaultBranchRef{target{... on Commit{oid}}}}}

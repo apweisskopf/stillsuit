@@ -403,6 +403,23 @@ func isReleaseWrite(method string, rest []string) bool {
 	return false
 }
 
+// IsActionsDownload reports whether an allowed request on api.github.com
+// is one of the Actions reads that GitHub answers with a redirect to a
+// signed URL on another host: the logs of a run, of one attempt or of a
+// job, and an artifact zip. path is the escaped path. It must match
+// exactly.
+func IsActionsDownload(method, path string) bool {
+	s := strings.Split(path, "/")
+	if method != "GET" || len(s) < 8 || s[0] != "" || s[1] != "repos" || s[4] != "actions" || !isID(s[6]) {
+		return false
+	}
+	switch s[5] + "/" + strings.Join(s[7:], "/") {
+	case "runs/logs", "jobs/logs", "artifacts/zip":
+		return true
+	}
+	return len(s) == 10 && s[5] == "runs" && s[7] == "attempts" && isID(s[8]) && s[9] == "logs"
+}
+
 // isID reports whether s is a numeric id.
 func isID(s string) bool {
 	if s == "" || len(s) > 20 {
