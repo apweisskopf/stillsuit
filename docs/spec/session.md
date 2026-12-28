@@ -43,7 +43,7 @@ Runs when `claude` exits, on a signal, and after a failed start. In this order:
 
 A failing step undoes only what was set up before it. A failing cleanup step does not stop the others. Its error is printed.
 
-Guarantee: after exit there is no container, also no install step container and no egress filter holder, no `HOME` volume, no listening proxy, agent filter or control channel, no change made during the session, no active GitLab session token unless its revoke failed, no TFC team token unless its delete failed, and no session dir. The mise volume of the project dir and its stamp stay on purpose. This is checked by hand, see [../testing.md](../testing.md).
+Guarantee: after exit there is no container, also no install step container and no egress filter holder, no `HOME` volume, no listening proxy, agent filter or control channel, no change made during the session, no active GitLab session token unless its revoke failed, no TFC team token unless its delete failed, and no session dir. The mise volume of the project dir and its stamp stay on purpose.
 
 One exception on NFS: another stillsuit process can have `.lock` open in the short gap between steps 5.3 and 5.4. This can be a session start or the lock probe of any command, such as `ps` or `add`. Deleting `.lock` then leaves a hidden `.nfs` file, and the dir stays behind. The `.nfs` file goes away when the other process closes the file. A later sweep then removes the dir by the rule for a dir with no lock file.
 
