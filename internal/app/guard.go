@@ -72,6 +72,7 @@ func refusedReason(dir, home, configDir string, mise []string) string {
 		filepath.Join(home, ".aws"),
 		filepath.Join(home, ".terraform.d"),
 		filepath.Join(home, ".config", "gh"),
+		filepath.Join(home, ".config", "glab-cli"),
 		filepath.Join(home, ".claude"),
 		filepath.Join(home, ".gnupg"),
 		filepath.Join(home, ".kube"),
