@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,10 @@ import (
 // Names of the files in the host mise dir, in lookup order. This is the
 // file mise config get -g reads.
 var configNames = []string{"config.toml", "mise.toml", "config.local.toml"}
+
+// selfTool is the tools key of stillsuit itself. It has no use in the
+// containers.
+const selfTool = "github:apweisskopf/stillsuit"
 
 // Names of the generated dirs and files in the session dir.
 const (
@@ -182,15 +187,17 @@ func missing(err error) bool {
 type Global struct {
 	// File is the host file the tools come from.
 	File string
-	// Tools is the [tools] table of the host file. It is empty without
-	// global tools.
+	// Tools is the [tools] table of the host file without stillsuit
+	// itself. It is empty without global tools.
 	Tools map[string]any
 	// Lock holds the bytes of the host lockfile when HasLock is set.
 	Lock    []byte
 	HasLock bool
 }
 
-// Read reads the global tools from the host files f.
+// Read reads the global tools from the host files f. It drops the entry of
+// stillsuit itself, in any case of letters. A table with no other entry
+// counts as empty.
 //
 // No host file, no [tools] table or an empty one give no global tools and
 // no warning. A host file that cannot be read or parsed, or whose tools
@@ -225,6 +232,7 @@ func Read(f Files) (g Global, warning string, err error) {
 	if !ok {
 		return Global{}, fmt.Sprintf("the tools key of the mise global config %s is not a table, no global tools", f.Config), nil
 	}
+	maps.DeleteFunc(tools, func(name string, _ any) bool { return strings.EqualFold(name, selfTool) })
 	if len(tools) == 0 {
 		return Global{}, "", nil
 	}

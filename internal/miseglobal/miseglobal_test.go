@@ -278,6 +278,27 @@ func TestReadNoTools(t *testing.T) {
 	}
 }
 
+func TestReadDropsSelf(t *testing.T) {
+	const fork = "github:someone/stillsuit"
+	for name, entry := range map[string]string{
+		"string":     "\"github:apweisskopf/stillsuit\" = \"latest\"\n",
+		"other case": "\"GitHub:APWeisskopf/Stillsuit\" = \"latest\"\n",
+		"table":      "[tools.\"github:apweisskopf/stillsuit\"]\nversion = \"latest\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The entry goes last, as it can open a table.
+			g, warn, err := Read(findIn(t, "[tools]\nnode = \"22\"\n\""+fork+"\" = \"1\"\n"+entry))
+			if err != nil || warn != "" || !reflect.DeepEqual(g.Tools, map[string]any{"node": "22", fork: "1"}) {
+				t.Errorf("Read = %+v, %q, %v", g, warn, err)
+			}
+			g, warn, err = Read(findIn(t, "[tools]\n"+entry))
+			if err != nil || warn != "" || len(g.Tools) != 0 {
+				t.Errorf("Read with stillsuit only = %+v, %q, %v", g, warn, err)
+			}
+		})
+	}
+}
+
 func TestReadWarnings(t *testing.T) {
 	const secret = "ghp_s3cr3tT0kenValue"
 	cases := []struct {

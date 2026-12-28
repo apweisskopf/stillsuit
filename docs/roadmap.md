@@ -37,7 +37,6 @@ Ideas and follow-ups that are not done. The current behavior is in [spec/overvie
 ## mise
 
 - Install `gh`, `glab`, the AWS CLI and maybe `claude` through mise, so downloads are verified and project version pins work
-- Skip stillsuit itself when installing the global mise tools
 - Drop risky options of global tools, such as `postinstall`
 - Prune mise volumes automatically at start
 

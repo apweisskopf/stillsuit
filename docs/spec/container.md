@@ -229,7 +229,7 @@ The session mounts the volume at `/opt/mise` with podman's overlay option `:O`.
 
 ### Host global tools
 
-stillsuit takes only the `[tools]` table of the host global mise config file. No settings, env, hooks, tasks or any other table of it is passed on. The options of each tool entry pass as written.
+stillsuit takes only the `[tools]` table of the host global mise config file. No settings, env, hooks, tasks or any other table of it is passed on. The entry of stillsuit itself is left out. The options of each tool entry pass as written.
 
 stillsuit reads the host file itself, with a TOML library. It runs no mise on the host, so the host needs no mise for the global tools.
 
@@ -259,13 +259,15 @@ Reading the host file:
 
 - No host file: no global tools. Nothing is printed.
 - A file without a `[tools]` table, or with an empty one: no global tools. Nothing is printed.
+- The entry `github:apweisskopf/stillsuit` is dropped, in any case of letters. stillsuit has no use in the containers, and without a Linux arm64 release the locked install would fail on arm64. The host file and the lockfile copy stay as they are.
+- A table with no other entry counts as empty. The host lockfile is then not read.
 - A file that cannot be read or parsed, or whose `tools` key is not a table: stillsuit prints one warning on stderr and in the log. The start goes on without global tools.
 - The warning names the file and, for a parse error, the line number. stillsuit builds the text from these two only. It never shows the error text of the TOML library, because that can quote the file content.
-- Otherwise the entries of the `[tools]` table are the global tools.
+- Otherwise the remaining entries of the `[tools]` table are the global tools.
 
 The generated files, in the session dir:
 
-- `mise/config.toml` holds one `[tools]` table with every entry of the host table. There is no filter. Values and options keep their values. Comments and formatting of the host file are not kept.
+- `mise/config.toml` holds one `[tools]` table with the global tools. There is no other filter. Values and options keep their values. Comments and formatting of the host file are not kept.
 - Tool names are written as TOML keys, quoted where TOML needs it, for example `"npm:@scope/pkg"`.
 - Tool entries and option keys may come out in another order than in the host file. Lists keep their order, because the first version of a list is the default.
 - `mise-install/` holds the same `config.toml` and a copy of the host lockfile, if there is one. The copy is named `mise.lock`, whatever the host name, and has the same bytes.
@@ -333,6 +335,7 @@ The host mise dir and the symlink target dirs of the host file and the host lock
 - The hint follows every failed install step, also when the lockfile is not the cause.
 - A global tool that does not install in the container, for example a macOS-only tool, fails the install step in every project with exit 123. The `os` option of the entry keeps such a tool to the host.
 - `postinstall` and `install_env` of a global tool reach the install step and run there. They are host-written, and the install step has no session secret.
+- Only the global tools key `github:apweisskopf/stillsuit` is dropped. stillsuit still installs when it comes from the project mise config, a mise alias, another backend or a key with inline options. The `os` option of the entry keeps it to the host.
 - A tool with a `path:` version names a host path that the containers do not have. It fails the install step with exit 123.
 - Only one host file is used. `conf.d/*.toml` is not read, and neither is a lower file such as `config.local.toml` when `config.toml` exists.
 - An empty or relative `MISE_GLOBAL_CONFIG_FILE`, `MISE_CONFIG_DIR` or `XDG_CONFIG_HOME` counts as unset. mise may read another file in that case.
