@@ -326,7 +326,7 @@ func TestPaths(t *testing.T) {
 		{"rest double slash", cfgRead, r("GET", api, "//user", ""), false, "rest", Done},
 		{"rest dot segment", cfgRead, r("GET", api, "/repos/o/r/./x", ""), false, "rest", Done},
 		{"rest space", cfgRead, r("GET", api, "/repos/o/r/a b", ""), false, "rest", Done},
-		{"rest encoded slash", cfgRead, r("GET", api, "/repos/o/r/contents/a%2Fb", ""), false, "rest", Done},
+		{"rest encoded slash", cfgRead, r("GET", api, "/repos/o/r/a%2Fb", ""), false, "rest", Done},
 		{"rest encoded dot", cfgRead, r("GET", api, "/repos/o/r/contents/%2e%2e", ""), false, "rest", Done},
 		{"rest encoded backslash", cfgRead, r("GET", api, "/repos/o/r/a%5cb", ""), false, "rest", Done},
 		{"rest encoded nul", cfgRead, r("GET", api, "/repos/o/r/a%00", ""), false, "rest", Done},
@@ -348,6 +348,53 @@ func TestPaths(t *testing.T) {
 		{"graphql delete", cfgRead, r("DELETE", api, "/graphql", ""), false, "graphql", Done},
 		{"graphql on git host", cfgRead, r("POST", gh, "/graphql", ""), false, "git", Done},
 	})
+}
+
+// TestEncodedSlash covers the routes that take %2F in a name.
+func TestEncodedSlash(t *testing.T) {
+	cfg := Config{HasSection: true, Rules: []Rule{{Match: "o/r", Permission: PermWrite}}}
+	const encoded = "encoded path characters are not allowed"
+	for _, route := range []string{"contents/", "git/ref/", "releases/tags/", "rules/branches/"} {
+		p := "/repos/o/r/" + route
+		for _, path := range []string{p + "a%2Fb", p + "a%2fb%2Fc%20d", p + "a/b%2Fc"} {
+			for _, method := range []string{"GET", "HEAD"} {
+				if d := Decide(r(method, api, path, ""), cfgRead); !d.Allow || d.Rule != "rest-read" || d.Repo != "o/r" {
+					t.Errorf("%s %s: got %+v", method, path, d)
+				}
+			}
+			if d := Decide(r("GET", api, strings.Replace(path, "/o/r/", "/o/x/", 1), ""), cfg); d.Allow || !strings.Contains(d.Reason, "no github rule matches o/x") {
+				t.Errorf("%s in another repo: got %+v", path, d)
+			}
+			for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+				if d := Decide(r(method, api, path, ""), cfg); d.Allow || !strings.HasSuffix(d.Reason, encoded) {
+					t.Errorf("%s %s: got %+v", method, path, d)
+				}
+			}
+		}
+		for name, why := range map[string]string{
+			"a%2F..%2Fb": "unsupported path", "..%2Fa": "unsupported path", "a%2F.": "unsupported path",
+			"a%2F%2Fb": "unsupported path", "%2Fa": "unsupported path", "a/%2Fb": "unsupported path",
+			"a%2F": "unsupported path", "a%2Fb/": "unsupported path",
+			"a%2F%2e%2e%2Fb": encoded, "a%2Fb%5cc": encoded, "a%2Fb%00": encoded,
+			"a%2Fb%252Fc": encoded, "a%2F%252e%252e": encoded, "a%2F%25252e": encoded,
+			"a%2Fb%zz": "bad path encoding", "a%%2F2e": "bad path encoding",
+		} {
+			if d := Decide(r("GET", api, p+name, ""), cfg); d.Allow || !strings.HasSuffix(d.Reason, why) {
+				t.Errorf("GET %s: got %+v, want %q", p+name, d, why)
+			}
+		}
+	}
+	for _, path := range []string{
+		"/repos/o%2Fr/r/contents/a", "/repos/o/r%2Fx/contents/a", "/repos%2Fo/r/contents/a/b", "/repos/o%2Fr/contents/a%2Fb",
+		"/repos/o/r/contents%2Fa", "/repos/o/r/git%2Fref/a", "/repos/o/r/git/ref%2Fa", "/repos/o/r/releases%2Ftags/a",
+		"/repos/o/r/rules%2Fbranches/a", "/repos/o/r/CONTENTS/a%2Fb", "/REPOS/o/r/contents/a%2Fb",
+		"/repos/o/r/commits/a%2Fb", "/repos/o/r/compare/a%2Fb...c", "/repos/o/r/git/refs/a%2Fb", "/repos/o/r/actions/runs/1%2Flogs",
+		"/users/a%2Fb", "/user%2Frepos",
+	} {
+		if d := Decide(r("GET", api, path, ""), cfg); d.Allow || !strings.HasSuffix(d.Reason, encoded) {
+			t.Errorf("GET %s: got %+v", path, d)
+		}
+	}
 }
 
 // TestOwnerDotCannotDodgeRule checks that "secret." cannot get the
