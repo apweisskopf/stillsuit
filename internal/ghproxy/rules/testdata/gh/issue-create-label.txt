@@ -1,0 +1,16 @@
+# command: gh issue create --title t --body b --label l
+
+# gh v2.108.0 api/queries_repo.go RepoLabels
+# variables: {"endCursor":null,"name":"r","owner":"o"}
+query RepositoryLabelList($endCursor:String$name:String!$owner:String!){repository(owner: $owner, name: $name){labels(first: 100, orderBy: {field: NAME, direction: ASC}, after: $endCursor){nodes{id,name},pageInfo{hasNextPage,endCursor}}}}
+
+# gh v2.108.0 api/queries_issue.go IssueCreate
+# variables: {"input":{"body":"b","labelIds":["LA_1"],"repositoryId":"R_1","title":"t"}}
+mutation IssueCreate($input: CreateIssueInput!) {
+		createIssue(input: $input) {
+			issue {
+				id
+				url
+			}
+		}
+	}

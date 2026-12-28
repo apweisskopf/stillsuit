@@ -312,7 +312,7 @@ Field allowlist:
 - A hand-written table lists the allowed fields at each place in a query that `gh` reads, and the type each field returns. It is tested against queries captured from `gh`.
 - A place is the path of fields from the root. The allowed fields depend on the place, not only on the type. For example, an Issue under `closingIssuesReferences` is not an Issue under `repository.issue`, and can allow fewer fields.
 - A field that is not in the table for its place is denied. So is a place that is not in the table. A new field or place is added by hand.
-- Each field takes only the arguments the table lists for it at its place. A field with no list takes none. Any other argument denies the document, also under an alias or with a variable. The values are not checked, apart from the root rules above. No field below the root may take an argument that picks a repo or a node, for example `name` on `User.repository`. The one exception is `isRequired(pullRequestId)`, see above.
+- Each field takes only the arguments the table lists for it at its place. A field with no list takes none. Any other argument denies the document, also under an alias or with a variable. The values are not checked, apart from the root rules above. No field below the root may take an argument that picks a repo or a node, for example `name` on `User.repository`. The one exception is `isRequired(pullRequestId)`, see above. Some arguments pick something inside the repo and are allowed. For example, `object(expression)` names a git object of the repo, like the REST contents and git reads. `ref(qualifiedName)` names a branch or tag of the repo, and only its `id` may be read. `discussions(categoryId)` only filters the discussions of the repo.
 - Fragments and inline fragments are allowed. Their type condition must be a type the table knows for that place.
 - Only the directives `@include` and `@skip` are allowed, on fields, fragment spreads and inline fragments. They can only leave fields out. A directive on an operation, a fragment definition or a variable definition denies the document.
 - A fragment is checked again at every place it is used. Passing at one place says nothing about another.
@@ -327,6 +327,12 @@ Field allowlist:
   - `forks`
   - `associatedPullRequests` on a commit
   - `projectItems` and `projectCards`. A project belongs to an owner, not a repo, so project titles and field values could come from outside the rules. `gh issue view`, `gh pr view` and `gh pr edit` read projects in a query of their own, and that query is denied, with a body that `gh` ignores, so that `gh` shows the item without projects, see [Deny messages](#deny-messages).
+  - `projects` and `projectsV2` on a repo, for the same reason
+- `viewerDefaultCommitEmail` and `viewerPossibleCommitEmails` are left out too. They hold the email addresses of the developer's account, not data of the repo.
+- A ruleset can belong to the organization of the repo. The table allows what `gh ruleset list` shows: `databaseId`, `name`, `target`, `enforcement`, the name of the owner and the number of rules. The conditions are left out, they can name other repos.
+- Issue templates, pull request templates, contact links, funding links and the code of conduct can come from the `.github` repo of the owner. They are allowed, because GitHub shows them as part of this repo.
+- A branch linked to an issue can be in another repo. Only its name and the `url` of its repo are allowed.
+- `submodule.gitUrl` of a directory listing can name another repo. It is allowed, because it is content of this repo.
 - Linked issues and pull requests can be in other repos. Examples are `parent`, `subIssues`, `blockedBy`, `blocking`, `closingIssuesReferences`, `closedByPullRequestsReferences` and the `source` of a timeline cross-reference. Below them the table allows only:
   - `id`, `number`, `title`, `state`, `url` and `__typename`
   - `repository` with `id`, `name`, `nameWithOwner` and `owner { id login }`
@@ -339,6 +345,16 @@ Field allowlist:
 - So `gh issue view` with its default fields and the `RepositoryInfo` and `RepositoryNetwork` queries of `gh` keep working. Bodies, comments, files and commits of the linked items stay denied.
 
 A query that `gh` sends with a field the table does not have fails with a visible deny. Update the table when a new `gh` version needs a new field.
+
+The table covers the `--json` fields and the other GraphQL reads of `gh` v2.108.0 on one repo. Reads that only serve a denied write are not in the table, for example `issueTypes`. These reads of one repo stay unsupported:
+
+| `gh` read | Why |
+| --- | --- |
+| `projectItems` and `projectCards` in `gh pr` and `gh issue`, `projects` and `projectsV2` in `gh repo view --json` | projects belong to an owner |
+| `viewerDefaultCommitEmail` and `viewerPossibleCommitEmails` in `gh repo view --json` | account data, not repo data |
+| `gh discussion view` with a comment id or comment URL | reads the comment through `node`, which takes only Issue and PullRequest ids |
+| `gh skill install` and `gh skill preview` | git objects, tags and file text through GraphQL are not in the table. `preview` also sends `%2F` |
+| `gh repo read-file` below the top directory, `gh workflow view --yaml`, `gh release verify`, and `gh release view` or `gh ruleset check` with a name that holds a `/` | `gh` sends the `/` as `%2F`, which the [path rules](#path-rules) deny |
 
 ## Write rules
 
@@ -431,14 +447,14 @@ The lookup goes upstream like a forwarded request, through the same transport an
 | `reopenPullRequest` | `pullRequestId` | PullRequest | `gh pr reopen`, `gh issue reopen` on a PR number |
 | `convertPullRequestToDraft` | `pullRequestId` | PullRequest | `gh pr ready --undo` |
 | `markPullRequestReadyForReview` | `pullRequestId` | PullRequest | `gh pr ready` |
-| `createIssue` | `repositoryId` | Repository | `gh issue create` with title and body |
-| `updateIssue` | `id` | Issue | `gh issue edit` with title or body |
+| `createIssue` | `repositoryId` | Repository | `gh issue create` with title, body, labels and milestone |
+| `updateIssue` | `id` | Issue | `gh issue edit` with title, body or milestone |
 | `closeIssue` | `issueId` | Issue | `gh issue close` |
 | `reopenIssue` | `issueId` | Issue | `gh issue reopen` |
 | `addComment` | `subjectId` | Issue or PullRequest | `gh pr comment`, `gh issue comment` |
 | `updateIssueComment` | `id` | IssueComment | `gh pr comment --edit-last`, `gh issue comment --edit-last` |
 
-The list is the minimum for creating and editing PRs, issues and comments. The "Used by" column was checked against the `gh` v2.103.3 source. Flags that add labels, reviewers, assignees or projects (`--label`, `--reviewer`, `--assignee`, `--project`, `--add-label`, `--remove-label`, `--add-reviewer`) use mutations that are not listed. Those calls fail, and for `gh pr create` the PR may already exist when the second call is denied. Everything else stays denied, for example merge, auto merge, reviews, the label, assignee and project mutations, and every `delete*` mutation.
+The list is the minimum for creating and editing PRs, issues and comments. The "Used by" column was checked against the `gh` v2.103.3 source, and `--label` and `--milestone` against v2.108.0. `--label` on `gh pr create` and `gh issue create` works: `gh` reads the labels of the repo and sends their ids in a listed mutation. `--milestone` works the same way, also on `gh pr edit` and `gh issue edit`. Flags that add reviewers, assignees or projects, or that change labels later (`--reviewer`, `--assignee`, `--project`, `--add-label`, `--remove-label`, `--add-reviewer`) use mutations that are not listed. Those calls fail, and for `gh pr create` the PR may already exist when the second call is denied. Everything else stays denied, for example merge, auto merge, reviews, the label, assignee and project mutations, and every `delete*` mutation.
 
 ## Deny messages
 

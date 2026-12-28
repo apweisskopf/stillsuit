@@ -1,0 +1,13 @@
+# command: gh discussion list, with --category and with --search
+
+# gh v2.108.0 pkg/cmd/discussion/client/client.go ListCategories
+# variables: {"name":"r","owner":"o"}
+query DiscussionCategoryList($name:String!$owner:String!){repository(owner: $owner, name: $name){hasDiscussionsEnabled,discussionCategories(first: 100){nodes{id,name,slug,emoji,isAnswerable}}}}
+
+# gh v2.108.0 pkg/cmd/discussion/client/client.go List
+# variables: {"after":null,"answered":null,"categoryId":null,"first":30,"name":"r","orderBy":{"direction":"DESC","field":"UPDATED_AT"},"owner":"o","states":["OPEN"]}
+query DiscussionList($after:String$answered:Boolean$categoryId:ID$first:Int!$name:String!$orderBy:DiscussionOrder!$owner:String!$states:[DiscussionState!]){repository(owner: $owner, name: $name){hasDiscussionsEnabled,discussions(first: $first, after: $after, orderBy: $orderBy, categoryId: $categoryId, states: $states, answered: $answered){totalCount,pageInfo{hasNextPage,endCursor},nodes{id,number,title,body,url,closed,stateReason,author{__typename,login,... on User{id,name},... on Bot{id}},category{id,name,slug,emoji,isAnswerable},labels(first: 20){nodes{id,name,color}},isAnswered,answerChosenAt,answerChosenBy{__typename,login,... on User{id,name},... on Bot{id}},reactionGroups{content,users{totalCount}},createdAt,updatedAt,closedAt,locked}}}}
+
+# gh v2.108.0 pkg/cmd/discussion/client/client.go Search
+# variables: {"after":null,"first":30,"query":"repo:o/r is:open sort:updated-desc crash"}
+query DiscussionListSearch($after:String$first:Int!$query:String!){search(query: $query, type: DISCUSSION, first: $first, after: $after){discussionCount,pageInfo{hasNextPage,endCursor},nodes{... on Discussion{id,number,title,body,url,closed,stateReason,author{__typename,login,... on User{id,name},... on Bot{id}},category{id,name,slug,emoji,isAnswerable},labels(first: 20){nodes{id,name,color}},isAnswered,answerChosenAt,answerChosenBy{__typename,login,... on User{id,name},... on Bot{id}},reactionGroups{content,users{totalCount}},createdAt,updatedAt,closedAt,locked}}}}

@@ -74,19 +74,80 @@ var gqlTable = newTable(concat(
 		{"viewer", "User", "", "login", ""},
 		{"repository", "Repository", "", "id databaseId name nameWithOwner url sshUrl owner description isPrivate " +
 			"hasIssuesEnabled hasWikiEnabled viewerPermission defaultBranchRef mergeCommitAllowed rebaseMergeAllowed " +
-			"squashMergeAllowed parent pullRequest pullRequests issue issues issueOrPullRequest",
+			"squashMergeAllowed parent pullRequest pullRequests issue issues issueOrPullRequest " +
+			"archivedAt createdAt pushedAt updatedAt visibility homepageUrl mirrorUrl openGraphImageUrl " +
+			"usesCustomOpenGraphImage securityPolicyUrl isArchived isBlankIssuesEnabled isEmpty isFork " +
+			"isInOrganization isMirror isSecurityPolicyEnabled isTemplate isUserConfigurationRepository " +
+			"hasDiscussionsEnabled hasProjectsEnabled deleteBranchOnMerge diskUsage forkCount stargazerCount watchers " +
+			"viewerCanAdminister viewerDefaultMergeMethod viewerHasStarred viewerSubscription " +
+			"templateRepository codeOfConduct contactLinks fundingLinks licenseInfo primaryLanguage languages " +
+			"repositoryTopics issueTemplates pullRequestTemplates labels milestone milestones assignableUsers " +
+			"mentionableUsers latestRelease release releases rulesets object ref discussion discussions discussionCategories",
 			"pullRequest:number pullRequests:states pullRequests:headRefName pullRequests:baseRefName " +
 				"pullRequests:first pullRequests:after pullRequests:orderBy issue:number issueOrPullRequest:number " +
-				"issues:first issues:after issues:orderBy issues:states issues:filterBy"},
+				"issues:first issues:after issues:orderBy issues:states issues:filterBy " +
+				"languages:first repositoryTopics:first labels:first labels:after labels:query labels:orderBy " +
+				"milestone:number milestones:first milestones:after milestones:states assignableUsers:first mentionableUsers:first " +
+				"release:tagName releases:first releases:after releases:orderBy " +
+				"rulesets:first rulesets:after rulesets:includeParents object:expression ref:qualifiedName discussion:number " +
+				"discussions:first discussions:after discussions:orderBy discussions:categoryId discussions:states " +
+				"discussions:answered discussionCategories:first"},
 		{"repository.owner", "RepositoryOwner", "", "id login", ""},
-		{"repository.defaultBranchRef", "Ref", "", "name", ""},
+		{"repository.defaultBranchRef", "Ref", "", "name target", ""},
+		{"repository.defaultBranchRef.target", "GitObject", "Commit", "oid", ""},
 		{"repository.pullRequests", "PullRequestConnection", "", "totalCount nodes edges pageInfo", ""},
 		{"repository.pullRequests.edges", "PullRequestEdge", "", "node", ""},
 		{"repository.pullRequests.pageInfo", "PageInfo", "", "hasNextPage endCursor", ""},
 		{"repository.issues", "IssueConnection", "", "totalCount nodes pageInfo", ""},
 		{"repository.issues.pageInfo", "PageInfo", "", "hasNextPage endCursor", ""},
+		{"repository.watchers", "UserConnection", "", "totalCount", ""},
+		{"repository.codeOfConduct", "CodeOfConduct", "", "key name url", ""},
+		{"repository.contactLinks", "RepositoryContactLink", "", "about name url", ""},
+		{"repository.fundingLinks", "FundingLink", "", "platform url", ""},
+		{"repository.licenseInfo", "License", "", "key name nickname", ""},
+		{"repository.primaryLanguage", "Language", "", "name", ""},
+		{"repository.languages", "LanguageConnection", "", "edges", ""},
+		{"repository.languages.edges", "LanguageEdge", "", "size node", ""},
+		{"repository.languages.edges.node", "Language", "", "name", ""},
+		{"repository.repositoryTopics", "RepositoryTopicConnection", "", "nodes", ""},
+		{"repository.repositoryTopics.nodes", "RepositoryTopic", "", "topic", ""},
+		{"repository.repositoryTopics.nodes.topic", "Topic", "", "name", ""},
+		{"repository.issueTemplates", "IssueTemplate", "", "name title body about", ""},
+		{"repository.pullRequestTemplates", "PullRequestTemplate", "", "filename body", ""},
+		{"repository.labels", "LabelConnection", "", "totalCount nodes pageInfo", ""},
+		{"repository.labels.nodes", "Label", "", "id name color description createdAt updatedAt isDefault url", ""},
+		{"repository.labels.pageInfo", "PageInfo", "", "hasNextPage endCursor", ""},
+		{"repository.milestone", "Milestone", "", "id title", ""},
+		{"repository.milestones", "MilestoneConnection", "", "nodes pageInfo", ""},
+		{"repository.milestones.nodes", "Milestone", "", "id number title description dueOn", ""},
+		{"repository.milestones.pageInfo", "PageInfo", "", "hasNextPage endCursor", ""},
+		{"repository.assignableUsers", "UserConnection", "", "nodes", ""},
+		{"repository.assignableUsers.nodes", "User", "", "id login name", ""},
+		{"repository.mentionableUsers", "UserConnection", "", "nodes", ""},
+		{"repository.mentionableUsers.nodes", "User", "", "id login name", ""},
+		{"repository.latestRelease", "Release", "", "name tagName url publishedAt", ""},
+		{"repository.release", "Release", "", "databaseId isDraft", ""},
+		{"repository.releases", "ReleaseConnection", "", "nodes pageInfo", ""},
+		{"repository.releases.nodes", "Release", "", "name tagName isDraft immutable isLatest isPrerelease createdAt publishedAt", ""},
+		{"repository.releases.pageInfo", "PageInfo", "", "hasNextPage endCursor", ""},
+		// A ruleset can belong to the organization. Only what applies to this
+		// repo is allowed: name, state, owner name and number of rules. No
+		// conditions, they can name other repos.
+		{"repository.rulesets", "RepositoryRulesetConnection", "", "totalCount nodes pageInfo", ""},
+		{"repository.rulesets.nodes", "RepositoryRuleset", "", "databaseId name target enforcement source rules", ""},
+		{"repository.rulesets.nodes.source", "RuleSource", "Repository Organization", "nameWithOwner login", ""},
+		{"repository.rulesets.nodes.rules", "RepositoryRuleConnection", "", "totalCount", ""},
+		{"repository.rulesets.pageInfo", "PageInfo", "", "hasNextPage endCursor", ""},
+		{"repository.object", "GitObject", "Tree", "id oid entries", ""},
+		{"repository.object.entries", "TreeEntry", "", "name path nameRaw pathRaw type mode oid size submodule", ""},
+		{"repository.object.entries.submodule", "Submodule", "", "gitUrl branch subprojectCommitOid", ""},
+		{"repository.ref", "Ref", "", "id", ""},
+		{"repository.discussionCategories", "DiscussionCategoryConnection", "", "nodes", ""},
+		{"repository.discussionCategories.nodes", "DiscussionCategory", "", "id name slug emoji isAnswerable", ""},
+		{"repository.discussions", "DiscussionConnection", "", "totalCount nodes pageInfo", ""},
+		{"repository.discussions.pageInfo", "PageInfo", "", "hasNextPage endCursor", ""},
 		// The search text names the repo, see searchArgs.
-		{"search", "SearchResultItemConnection", "", "issueCount nodes edges pageInfo", ""},
+		{"search", "SearchResultItemConnection", "", "issueCount discussionCount nodes edges pageInfo", ""},
 		{"search.edges", "SearchResultItemEdge", "", "node", ""},
 		{"search.pageInfo", "PageInfo", "", "hasNextPage endCursor", ""},
 		{"__type", "__Type", "", "name enumValues fields", "enumValues:includeDeprecated fields:includeDeprecated"},
@@ -101,12 +162,15 @@ var gqlTable = newTable(concat(
 	at("repository.issue", "Issue", "", itemRows),
 	at("repository.issues.nodes", "Issue", "", itemRows),
 	at("repository.issueOrPullRequest", "IssueOrPullRequest", "Issue PullRequest", itemRows),
-	at("search.nodes", "SearchResultItem", "Issue PullRequest", itemRows),
+	at("repository.discussion", "Discussion", "", itemRows),
+	at("repository.discussions.nodes", "Discussion", "", itemRows),
+	at("search.nodes", "SearchResultItem", "Issue PullRequest Discussion", itemRows),
 	at("search.edges.node", "SearchResultItem", "Issue PullRequest", itemRows),
 	at("node", "Node", "Issue PullRequest", itemRows),
 	at("nodes", "Node", "Issue PullRequest", itemRows),
 	// The parent of a fork is another repo.
 	at("repository.parent", "Repository", "", relatedRepoRows),
+	at("repository.templateRepository", "Repository", "", relatedRepoRows),
 
 	[]placeRow{
 		// Mutation payloads. A mutation reads back no more than a query.
@@ -137,9 +201,9 @@ var gqlTable = newTable(concat(
 	},
 ))
 
-// itemRows are the places below an issue or pull request of the repo a
-// root names. Paths are relative to the item, the first row is the item
-// itself. Issue and pull request fields share one row, a field the type
+// itemRows are the places below an issue, pull request or discussion of
+// the repo a root names. Paths are relative to the item, the first row is
+// the item itself. The fields of all three share one row, a field the type
 // does not have fails at GitHub. Links to other issues, pull requests and
 // repos go to linkedRows and relatedRepoRows.
 var itemRows = concat(
@@ -148,13 +212,15 @@ var itemRows = concat(
 			"milestone comments reactionGroups stateReason issueType parent subIssues subIssuesSummary " +
 			"blockedBy blocking closedByPullRequestsReferences isDraft maintainerCanModify mergeable mergeStateStatus " +
 			"additions deletions commits baseRefName baseRef headRefName headRepository headRepositoryOwner " +
-			"isCrossRepository reviewRequests reviews latestReviews reviewDecision autoMergeRequest closingIssuesReferences",
-			"assignees:first assignedActors:first labels:first comments:first comments:last comments:after " +
+			"isCrossRepository reviewRequests reviews latestReviews reviewDecision autoMergeRequest closingIssuesReferences " +
+			"closed closedAt isPinned linkedBranches baseRefOid headRefOid changedFiles files fullDatabaseId " +
+			"mergeCommit potentialMergeCommit mergedAt mergedBy category isAnswered answerChosenAt answerChosenBy locked",
+			"assignees:first assignedActors:first labels:first comments:first comments:last comments:after comments:before " +
 				"subIssues:first blockedBy:first blocking:first " +
-				"closedByPullRequestsReferences:first closedByPullRequestsReferences:after commits:last " +
+				"closedByPullRequestsReferences:first closedByPullRequestsReferences:after commits:first commits:last " +
 				"reviewRequests:first reviews:first reviews:after latestReviews:first " +
-				"closingIssuesReferences:first closingIssuesReferences:after"},
-		{".author", "Actor", "User", "login id name", ""},
+				"closingIssuesReferences:first closingIssuesReferences:after linkedBranches:first files:first"},
+		{".author", "Actor", "User Bot", "login id name", ""},
 		{".assignees", "UserConnection", "", "nodes totalCount", ""},
 		{".assignees.nodes", "User", "", "id login name databaseId", ""},
 		{".assignedActors", "AssigneeConnection", "", "nodes totalCount", ""},
@@ -164,11 +230,16 @@ var itemRows = concat(
 		{".milestone", "Milestone", "", "number title description dueOn", ""},
 		{".comments", "IssueCommentConnection", "", "nodes totalCount pageInfo", ""},
 		{".comments.nodes", "IssueComment", "", "id author authorAssociation body createdAt includesCreatedEdit " +
-			"isMinimized minimizedReason reactionGroups url viewerDidAuthor", ""},
-		{".comments.nodes.author", "Actor", "User", "login id name", ""},
+			"isMinimized minimizedReason reactionGroups url viewerDidAuthor isAnswer upvoteCount replies", "replies:last"},
+		{".comments.nodes.replies", "DiscussionCommentConnection", "", "totalCount nodes", ""},
+		{".comments.nodes.replies.nodes", "DiscussionComment", "", "id url author body createdAt isAnswer upvoteCount reactionGroups", ""},
+		{".comments.nodes.replies.nodes.author", "Actor", "User Bot", "login id name", ""},
+		{".comments.nodes.replies.nodes.reactionGroups", "ReactionGroup", "", "content users", ""},
+		{".comments.nodes.replies.nodes.reactionGroups.users", "ReactorConnection", "", "totalCount", ""},
+		{".comments.nodes.author", "Actor", "User Bot", "login id name", ""},
 		{".comments.nodes.reactionGroups", "ReactionGroup", "", "content users", ""},
 		{".comments.nodes.reactionGroups.users", "ReactorConnection", "", "totalCount", ""},
-		{".comments.pageInfo", "PageInfo", "", "hasNextPage endCursor", ""},
+		{".comments.pageInfo", "PageInfo", "", "hasNextPage endCursor hasPreviousPage startCursor", ""},
 		{".reactionGroups", "ReactionGroup", "", "content users", ""},
 		{".reactionGroups.users", "ReactorConnection", "", "totalCount", ""},
 		{".issueType", "IssueType", "", "id name description color", ""},
@@ -178,11 +249,28 @@ var itemRows = concat(
 		{".blocking", "IssueConnection", "", "nodes totalCount pageInfo", ""},
 		{".closedByPullRequestsReferences", "PullRequestConnection", "", "nodes totalCount pageInfo", ""},
 		{".closingIssuesReferences", "IssueConnection", "", "nodes totalCount pageInfo", ""},
+		{".category", "DiscussionCategory", "", "id name slug emoji isAnswerable", ""},
+		{".answerChosenBy", "Actor", "User Bot", "login id name", ""},
+		// The branch can be in another repo, so only its name and the URL of
+		// its repo may be read.
+		{".linkedBranches", "LinkedBranchConnection", "", "nodes", ""},
+		{".linkedBranches.nodes", "LinkedBranch", "", "ref", ""},
+		{".linkedBranches.nodes.ref", "Ref", "", "name repository", ""},
+		{".linkedBranches.nodes.ref.repository", "Repository", "", "url", ""},
+		{".files", "PullRequestChangedFileConnection", "", "nodes", ""},
+		{".files.nodes", "PullRequestChangedFile", "", "path additions deletions changeType", ""},
+		{".mergeCommit", "Commit", "", "oid", ""},
+		{".potentialMergeCommit", "Commit", "", "oid", ""},
+		{".mergedBy", "Actor", "User", "login id name", ""},
 		{".commits", "PullRequestCommitConnection", "", "totalCount nodes", ""},
 		{".commits.nodes", "PullRequestCommit", "", "commit", ""},
 		// associatedPullRequests is left out. It lists pull requests of
 		// other repos.
-		{".commits.nodes.commit", "Commit", "", "oid statusCheckRollup", ""},
+		{".commits.nodes.commit", "Commit", "", "oid statusCheckRollup authors messageHeadline " +
+			"messageBody committedDate authoredDate", "authors:first"},
+		{".commits.nodes.commit.authors", "GitActorConnection", "", "nodes", ""},
+		{".commits.nodes.commit.authors.nodes", "GitActor", "", "name email user", ""},
+		{".commits.nodes.commit.authors.nodes.user", "User", "", "id login", ""},
 		{".commits.nodes.commit.statusCheckRollup", "StatusCheckRollup", "", "contexts", "contexts:first contexts:after"},
 		{".commits.nodes.commit.statusCheckRollup.contexts", "StatusCheckRollupContextConnection", "", "nodes pageInfo " +
 			"checkRunCount checkRunCountsByState statusContextCount statusContextCountsByState", ""},
@@ -196,7 +284,7 @@ var itemRows = concat(
 		{".commits.nodes.commit.statusCheckRollup.contexts.checkRunCountsByState", "CheckRunStateCount", "", "state count", ""},
 		{".commits.nodes.commit.statusCheckRollup.contexts.statusContextCountsByState", "StatusContextStateCount", "", "state count", ""},
 		{".baseRef", "Ref", "", "branchProtectionRule", ""},
-		{".baseRef.branchProtectionRule", "BranchProtectionRule", "", "requiresStrictStatusChecks", ""},
+		{".baseRef.branchProtectionRule", "BranchProtectionRule", "", "requiresStrictStatusChecks requiredApprovingReviewCount", ""},
 		{".headRepositoryOwner", "RepositoryOwner", "User", "id login name", ""},
 		{".reviewRequests", "ReviewRequestConnection", "", "nodes", ""},
 		{".reviewRequests.nodes", "ReviewRequest", "", "requestedReviewer", ""},

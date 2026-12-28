@@ -1,0 +1,18 @@
+# command: gh issue develop 1 --list
+
+# gh v2.108.0 pkg/cmd/issue/shared/lookup.go FindIssueOrPR
+# variables: {"number":1,"owner":"o","repo":"r"}
+query IssueByNumber($owner: String!, $repo: String!, $number: Int!) {
+		repository(owner: $owner, name: $repo) {
+			hasIssuesEnabled
+			issue: issueOrPullRequest(number: $number) {
+				__typename
+				...on Issue{id,number}
+				...on PullRequest{id,number}
+			}
+		}
+	}
+
+# gh v2.108.0 api/queries_branch_issue_reference.go ListLinkedBranches
+# variables: {"name":"r","number":1,"owner":"o"}
+query ListLinkedBranches($name:String!$number:Int!$owner:String!){repository(owner: $owner, name: $name){issue(number: $number){linkedBranches(first: 30){nodes{ref{name,repository{url}}}}}}}
