@@ -236,7 +236,7 @@ func TestGitHubRemove(t *testing.T) {
 	if code := h.run("", "remove", "github", "myorg/app", "myorg/*"); code != 0 {
 		t.Fatalf("code %d, %s", code, h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "Removed github myorg/app write source=added\nNo github rule is left, all GitHub access is denied\n") {
+	if !strings.Contains(h.errb.String(), "Removed github myorg/app write source=added\nNo github rule is left. Only public repos can still be cloned and fetched\n") {
 		t.Errorf("stderr %q", h.errb.String())
 	}
 	if code := h.run("", "remove", "github", "bad"); code != 2 {
@@ -305,7 +305,7 @@ func TestGitHubListAndPS(t *testing.T) {
 func TestGitHubDoneRemoveLast(t *testing.T) {
 	var b strings.Builder
 	githubCmd{}.Done(&b, control.OpRemove, json.RawMessage(`{"removed":[],"left":0}`))
-	if want := "No github rule is left, all GitHub access is denied\n"; b.String() != want {
+	if want := "No github rule is left. Only public repos can still be cloned and fetched\n"; b.String() != want {
 		t.Errorf("last rule: %q", b.String())
 	}
 	b.Reset()

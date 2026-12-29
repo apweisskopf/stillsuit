@@ -8,7 +8,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 
 | Component | What it does | Runs on |
 | --- | --- | --- |
-| GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to allowed ones. See [github-proxy.md](spec/github-proxy.md). | host |
+| GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to the ones a rule allows. Sends a clone or fetch without a rule on without the token. See [github-proxy.md](spec/github-proxy.md). | host |
 | GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules, placeholder rules for the current repo included, into project ids, mints the session token, swaps it for a new one when the rules change during the session, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git and `glab` in the container, and sets `STILLSUIT_GITLAB_HOST`. With a context root it also sets `STILLSUIT_GITLAB_ROOT`. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
 | SSH agent filter | Serves a filtered ssh-agent to the container over TCP. Checks binds and sign requests against the `user@host` allowlist and passes allowed ones to the host agent. See [ssh.md](spec/ssh.md). | host |
 | CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
@@ -31,7 +31,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 
 ### A git or gh request
 
-The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules start as the `github` section of the config and change with `stillsuit add github` and `remove github`. Placeholder rules name the current repo. Their sets are fixed at start. Each request is checked against the rules as they are when it arrives. With no rule, every GitHub request is denied.
+The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules start as the `github` section of the config and change with `stillsuit add github` and `remove github`. Placeholder rules name the current repo. Their sets are fixed at start. Each request is checked against the rules as they are when it arrives. A clone or fetch of a repo with no rule goes out without the token, so it works for public repos. Every other request with no rule is denied.
 
 ```
 container                      GitHub proxy (host)                 GitHub
@@ -53,6 +53,9 @@ git / gh
                                  allow: drop client auth,
                                         add the real token ------>  real TLS,
                                                                     verified
+                                 clone or fetch, no rule:
+                                        drop client auth,
+                                        add no token ------------>  public repo?
  <---------------------------  stream the response <-------------
 ```
 

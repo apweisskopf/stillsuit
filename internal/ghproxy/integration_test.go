@@ -172,6 +172,25 @@ func TestIntegrationGitClone(t *testing.T) {
 	}
 }
 
+// Without a rule a public repo can be cloned, a private one cannot. git
+// shows the deny text.
+func TestIntegrationGitCloneNoRule(t *testing.T) {
+	for _, public := range []bool{true, false} {
+		gh := fakegithub.New(t)
+		if public {
+			gh.SetPublic()
+		}
+		r := startFakeWith(t, gh, rules.Config{})
+		out, err := run(t, cleanEnv(t), t.TempDir(), "git", r.gitArgs("clone", "-q", fakegithub.RepoURL, "repo")...)
+		if public && err != nil {
+			t.Errorf("public: %v\n%s", err, out)
+		}
+		if !public && (err == nil || !strings.Contains(out, "no github section in the config, and GitHub refused it without a token")) {
+			t.Errorf("private: %v\n%s", err, out)
+		}
+	}
+}
+
 func TestIntegrationGitPushDenied(t *testing.T) {
 	r := startFake(t)
 	env := cleanEnv(t, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")

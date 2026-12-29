@@ -1,6 +1,6 @@
 # Current repo
 
-The repos behind the remotes of the current dir are ordinary rule targets. A rule names them with a placeholder, `@origin` or `@remotes`, see [Placeholders](#placeholders). The first matching rule decides, for the current repo like for any other repo. There is no implicit access. No rules means no access, the current repo included.
+The repos behind the remotes of the current dir are ordinary rule targets. A rule names them with a placeholder, `@origin` or `@remotes`, see [Placeholders](#placeholders). The first matching rule decides, for the current repo like for any other repo. There is no implicit access. Without a rule the current repo is like any other repo.
 
 By default `stillsuit init` adds `{ "match": "@origin", "permissions": "read" }` to the `github` list to read the repo it starts in, see [cli.md](cli.md#init). On GitHub, a rule that matches a repo also opens the few reads that are not tied to a repo, such as `GET /user`, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
 
@@ -144,7 +144,7 @@ Other rules:
 
 There is no step after the rules. A repo of the current dir gets what the first matching rule gives it, like any other repo.
 
-- GitHub: the proxy checks the session rules in order. These are the config rules plus the rules added to a running session. A repo that no rule matches is denied, see [github-proxy.md](github-proxy.md#access-rules).
+- GitHub: the proxy checks the session rules in order. These are the config rules plus the rules added to a running session. A repo that no rule matches is denied, except clone and fetch of a public repo, see [github-proxy.md](github-proxy.md#clone-and-fetch-without-a-rule).
 - GitLab: a project that no rule matches is left out of the token, see [gitlab.md](gitlab.md#mint).
 - In a running session, `add` and `remove` change the access to the current repo like to any other repo. A remove can widen access.
 
@@ -268,6 +268,7 @@ stillsuit: github no access for me/app (remote origin), no github section
 ```
 
 - The level is the permission of the first matching config rule, or `no access`.
+- `no access` means that no rule gives access. A public repo can still be cloned and fetched without the token. The line does not say whether the repo is public.
 - The rule is named by number and match, as in deny messages. It may be a plain rule.
 - `no github section` when the section is missing. `no github rule matches` for an empty list or no match.
 
@@ -318,7 +319,7 @@ Remote names and URLs come from `.git/config`, which the agent can write. Every 
 | `@remotes write` gives write to every repo behind a remote, also upstream. The agent can then push to and write on upstream as far as the token allows. | It is written by the developer. The guards of `write` still apply, see [github-proxy.md](github-proxy.md#write-rules) and [gitlab.md](gitlab.md#accepted-risks). |
 | A changed remote fails the start also when no rule uses a placeholder. | A placeholder can be added during the session. The fix is one hand delete in `pins.json`. |
 | Placeholders keep the remotes of the start. A remote the agent changes during the session changes nothing until the next start, where the pin check catches it. | Re-reading `.git/config` during the session would let the agent steer what an added placeholder covers. |
-| A fresh setup without rules has no GitHub access, the current repo included. | Simpler rules, no implicit access. `stillsuit init` offers the `@origin` rule, and the start line shows `no access`. |
+| A fresh setup without rules has no GitHub access with the token, the current repo included. | Simpler rules, no implicit access. `stillsuit init` offers the `@origin` rule, and the start line shows `no access`. |
 | "origin no, other remotes read" cannot be written. There is no rule that denies, and `@remotes` includes `origin`. | Rare case. |
 | Without working file locks, a pin of one dir can get lost when two first starts in different dirs write at the same time. | Rare. The lost dir is pinned at its next start. |
 

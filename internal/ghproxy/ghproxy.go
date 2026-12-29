@@ -7,7 +7,8 @@
 //     is terminated with a leaf from the stillsuit CA. Each request is
 //     checked with rules.Decide against the rules of the session as they
 //     are when the request arrives. Allowed requests get the real token,
-//     denied ones get a 403. The proxy follows the redirect of an Actions
+//     denied ones get a 403. A clone or fetch of a repo with no rule goes
+//     out without the token. The proxy follows the redirect of an Actions
 //     log or artifact download itself, without the token.
 //   - codeload.github.com:443 and release-assets.githubusercontent.com:443:
 //     a plain TCP tunnel, no TLS termination, no token.
@@ -70,7 +71,8 @@ type Config struct {
 	Log io.Writer
 	// Rules are the access rules from the github section of the config
 	// and the placeholder sets of the current repo. The zero value has no
-	// section, so all GitHub access is denied. RulesFromConfig builds the
+	// section, so only public repos can be cloned and fetched, without the
+	// token. All other GitHub access is denied. RulesFromConfig builds the
 	// rules. The caller adds the sets. They are the rules at start. The
 	// control kind of Proxy.Kind changes the rules during the session.
 	// The sets stay.
@@ -195,9 +197,9 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	p.transport = p.newTransport()
 	p.download = p.newDownloadTransport()
 	p.forward = map[string]*httputil.ReverseProxy{
-		hostGit:     p.newForwarder(hostGit),
-		hostAPI:     p.newForwarder(hostAPI),
-		hostUploads: p.newForwarder(hostUploads),
+		hostGit:     p.newForwarder(hostGit, p.authHdr[hostGit]),
+		hostAPI:     p.newForwarder(hostAPI, p.authHdr[hostAPI]),
+		hostUploads: p.newForwarder(hostUploads, p.authHdr[hostUploads]),
 	}
 	p.nodes = newNodeCache()
 	p.rules = newLiveRules(cfg.Rules)

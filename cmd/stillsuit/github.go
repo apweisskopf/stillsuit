@@ -119,7 +119,7 @@ func (githubCmd) Done(w io.Writer, op string, result json.RawMessage) error {
 			fmt.Fprintf(w, "Removed github %s %s source=%s\n", old.Match, old.Permissions, old.Source)
 		}
 		if r.Left == 0 {
-			fmt.Fprintln(w, "No github rule is left, all GitHub access is denied")
+			fmt.Fprintln(w, "No github rule is left. Only public repos can still be cloned and fetched")
 		}
 	}
 	return nil

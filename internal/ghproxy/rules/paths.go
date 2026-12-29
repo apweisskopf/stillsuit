@@ -118,7 +118,7 @@ func classifyGit(req Request) (target, *Decision) {
 		// The query must be exactly one of these, byte for byte.
 		switch req.Query {
 		case "service=git-upload-pack":
-			return target{rule: "git-upload-pack-refs", need: PermRead, repo: repo, what: w}, nil
+			return target{rule: "git-upload-pack-refs", need: PermRead, repo: repo, what: w, fetch: true}, nil
 		case "service=git-receive-pack":
 			return target{rule: "git-receive-pack", need: PermWrite, repo: repo, what: w}, nil
 		}
@@ -131,7 +131,7 @@ func classifyGit(req Request) (target, *Decision) {
 		if req.Query != "" {
 			return fail(denyNoRule("git-upload-pack", w, "query parameters are not allowed"))
 		}
-		return target{rule: "git-upload-pack", need: PermRead, repo: repo, what: w}, nil
+		return target{rule: "git-upload-pack", need: PermRead, repo: repo, what: w, fetch: true}, nil
 	case len(segs) == 3 && segs[2] == "git-receive-pack":
 		if req.Method != "POST" {
 			return fail(denyNoRule("git-receive-pack", w, ""))

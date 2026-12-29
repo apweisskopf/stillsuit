@@ -145,6 +145,13 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 	// One state of the rules for the whole request. A change during the
 	// request does not touch it.
 	d, pushPrefix := p.decide(r, &req, p.rules.load().cfg)
+	if d.NoToken {
+		p.log.printf("ghproxy: allow %s %s %s rule=%s%s", clean(r.Method), host, clean(path), d.Rule, decisionFields(d))
+		p.noTokenForwarder(host, func(status int) {
+			deny(d.Rule, decisionFields(d)+" status="+strconv.Itoa(status), d.Reason+", and GitHub refused it without a token")
+		}).ServeHTTP(w, r)
+		return
+	}
 	if !d.Allow {
 		reason := d.Reason
 		if reason == "" {
@@ -210,10 +217,11 @@ func (p *Proxy) decide(r *http.Request, req *rules.Request, rc rules.Config) (ru
 	}
 }
 
-// decisionFields are the cfg= and need= fields of a log line. cfg is
+// decisionFields are the cfg=, need= and token= fields of a log line. cfg is
 // set for a request tied to a repo: the rule number or "none". A GraphQL
 // query gets one value per root,
 // joined by commas. need is set for a deny on a missing permission.
+// token=none marks a request sent without the token.
 func decisionFields(d rules.Decision) string {
 	var s string
 	if !d.Allow && d.Need != "" {
@@ -232,6 +240,9 @@ func decisionFields(d rules.Decision) string {
 		default:
 			s += " cfg=none"
 		}
+	}
+	if d.NoToken {
+		s += " token=none"
 	}
 	return s
 }
@@ -264,8 +275,39 @@ func dropHeader(k string) bool {
 	return k == "authorization" || k == "cookie" || k == "forwarded" || strings.HasPrefix(k, "proxy-")
 }
 
-func (p *Proxy) newForwarder(host string) *httputil.ReverseProxy {
-	auth := p.authHdr[host]
+// refusedError is an answer of GitHub to a request without the token that
+// the client gets as a deny.
+type refusedError struct{ status int }
+
+func (e *refusedError) Error() string { return "GitHub answered " + strconv.Itoa(e.status) }
+
+// noTokenForwarder forwards one request without the token. refused
+// answers the client when GitHub refuses the request. Nothing of GitHub's
+// answer passes then.
+func (p *Proxy) noTokenForwarder(host string, refused func(status int)) *httputil.ReverseProxy {
+	rp := p.newForwarder(host, "")
+	rp.ModifyResponse = func(res *http.Response) error {
+		switch res.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:
+			return &refusedError{res.StatusCode}
+		}
+		return nil
+	}
+	failed := rp.ErrorHandler
+	rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		var re *refusedError
+		if errors.As(err, &re) {
+			refused(re.status)
+			return
+		}
+		failed(w, r, err)
+	}
+	return rp
+}
+
+// newForwarder forwards requests to host with auth as the Authorization
+// header. An empty auth sends none.
+func (p *Proxy) newForwarder(host, auth string) *httputil.ReverseProxy {
 	rp := &httputil.ReverseProxy{
 		// Rewrite runs after hop-by-hop headers are removed. It also drops
 		// X-Forwarded-* and does not add them back.

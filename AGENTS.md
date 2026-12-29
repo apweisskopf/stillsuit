@@ -13,8 +13,8 @@ Describe the project, not a personal setup. No host names, IP addresses, user na
 - Tests never contact real GitHub and never use a real token.
 - mise is the single place for tools and tasks.
 - An agent that develops stillsuit inside a stillsuit session runs in a Linux container. It cannot run all integration tests, and no macOS tests.
-- If a change needs a macOS run and the macOS CI job on merge to `main` is not enough, ask the maintainer for a final macOS run. The same goes for Linux tests that cannot run in the container.
-- If a feature needs direct access to a full Linux system, the agent asks for an ephemeral Linux VM.
+- If a feature or a test needs a full Linux system, the agent asks for an ephemeral Linux VM at the start of the task. It runs the tests there itself, before it calls the work done.
+- If a change needs a macOS run and the macOS CI job on merge to `main` is not enough, ask the maintainer for a final macOS run.
 
 ## Versions and releases
 

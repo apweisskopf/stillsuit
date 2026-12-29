@@ -132,7 +132,7 @@ Left out on purpose: rules for other remotes or repos, package registries, AWS, 
 | `ssh_hosts` | none | List of `user@host` or `user@host:port` entries used when no `--ssh-host` flag is given. Flags replace the list. See [SSH hosts](#ssh-hosts) and [ssh.md](ssh.md). |
 | `tfc_teams` | none | List of `ORG/TEAM` values used when no `--tfc-team` flag is given. Flags replace the list. See [tfc.md](tfc.md#cli). |
 | `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS or a GitLab host with a private CA. A leading `~/` is expanded to the home dir. The GitHub proxy, the GitLab calls on the host, the image and the image build all trust it, see [image.md](image.md). |
-| `github` | none | Ordered list of GitHub access rules. Without it, all GitHub access is denied, the current repo included. See below. |
+| `github` | none | Ordered list of GitHub access rules. Without it, only public repos can be cloned and fetched, without the token. See below. |
 | `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
 | `mcp_servers` | none | List of remote MCP servers with an OAuth login, each with `name` and `url`. There is no flag. See [mcp.md](mcp.md#config). |
 | `egress` | none, the list is required | List of `host` or `host:port` entries the session reaches. `["*"]` opens everything. There is no flag. See [egress.md](egress.md#the-list). |
@@ -167,8 +167,8 @@ The file is read strictly. These are errors, and the message names the file:
 
 - Each rule has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`).
 - `match` can also be a placeholder for the repos of the current dir: `@origin` or `@remotes`, see [current-repo.md](current-repo.md#placeholders). A placeholder is the whole `match` and lowercase. Any other `match` that starts with `@` is an error.
-- The first matching rule wins, for the current repo like for any other repo. A repo that matches no rule is denied, reads included.
-- A missing section or an empty list is valid. It means no rules, so every repo is denied, the current repo included. Nothing is added to a written list. The message says `no github section` for a missing section and `no github rule matches` for an empty list.
+- The first matching rule wins, for the current repo like for any other repo. A repo that matches no rule is denied, reads included. Only clone and fetch of public repos work without a rule, see [github-proxy.md](github-proxy.md#clone-and-fetch-without-a-rule).
+- A missing section or an empty list is valid. It means no rules, for the current repo too. Nothing is added to a written list. The message says `no github section` for a missing section and `no github rule matches` for an empty list.
 - `@remotes read` gives read access to the repos of the current dir.
 - There is no old-format fallback.
 

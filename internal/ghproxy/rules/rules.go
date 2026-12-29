@@ -11,7 +11,9 @@
 // Decide says so in Decision.Pending. The caller gets the missing piece,
 // puts it into the Request and calls Decide again.
 //
-// Everything not listed is denied.
+// Everything not listed is denied. A git clone or fetch of a repo with no
+// rule is denied with Decision.NoToken set, the caller may send it without
+// the token.
 package rules
 
 import (
@@ -136,6 +138,11 @@ type Decision struct {
 	// GraphQL query tied to repos, in document order. Cfg is that of the
 	// first.
 	Cfgs []int
+	// NoToken is true for a clone or fetch of a repo that no rule matches.
+	// The request may go to GitHub without the token, so GitHub decides
+	// what is public. Allow stays false, so a caller that only looks at
+	// Allow denies. Reason is the deny text without the refusal of GitHub.
+	NoToken bool
 	// Need is the missing permission when that caused the deny.
 	Need Permission
 	// Pending is Done for a final decision.
@@ -165,6 +172,8 @@ type target struct {
 	node string
 	// push is set for POST git-receive-pack.
 	push bool
+	// fetch is set for the two requests of a git clone or fetch.
+	fetch bool
 }
 
 // Decide applies the rules in the order of the spec:
@@ -266,7 +275,7 @@ func decideTarget(req Request, cfg Config, t target) Decision {
 			text = t.what + ", no github section in the config"
 		}
 		d := denyText(t.rule, text)
-		d.Repo = t.repo
+		d.Repo, d.NoToken = t.repo, t.fetch
 		return d
 	}
 	mark := func(d Decision) Decision {

@@ -411,7 +411,7 @@ Accepted risk: a remove from two profiles to one creates a default. The agent th
 
 `add github MATCH PERMISSIONS` adds one rule. `remove github MATCH...` removes rules. `list github` shows the rules in order.
 
-The rules are the only access, the current repo included. A rule names the current repo with a placeholder, see [current-repo.md](current-repo.md#placeholders).
+The rules are the only access with the token, the current repo included. Public repos can be cloned and fetched without a rule, see [github-proxy.md](github-proxy.md#clone-and-fetch-without-a-rule). A rule names the current repo with a placeholder, see [current-repo.md](current-repo.md#placeholders).
 
 ### add github
 
@@ -427,12 +427,13 @@ The rules are the only access, the current repo included. A rule names the curre
 - Removes the rules whose match equals MATCH, compared without case.
 - MATCH is checked first, with the rules of `add github`. So `@Origin` is an error with exit code 2. A placeholder rule is removed by its match like any rule.
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
-- Rules from the config can be removed too. Removing the last rule leaves an empty list. That denies all GitHub access, the current repo included. The command prints `No github rule is left, all GitHub access is denied`.
+- Rules from the config can be removed too. Removing the last rule leaves an empty list. Then only clone and fetch of public repos work. The command prints `No github rule is left. Only public repos can still be cloned and fetched`.
 - A remove can widen access. The first matching rule wins, so a repo falls through to the next rule that matches. With the rules `myorg/secret read` and `myorg/* write`, removing `myorg/secret` gives `myorg/secret` write access. With `@origin read` in front of `@remotes write`, removing `@origin` gives the origin repo write access.
 
 What remove does not take back, an accepted risk:
 
 - Clones, fetches and pushes that already happened, and anything the agent read.
+- Clone and fetch of a public repo. They go on without the token.
 - A request that the proxy already allowed runs to its end, also a long push.
 
 ### list github

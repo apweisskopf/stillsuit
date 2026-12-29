@@ -6,8 +6,8 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 
 ## Goals
 
-- GitHub: access per repo, set in the config. `read` or `write` for each matching repo, nothing for the rest.
-- Current repo: rules name the repos behind the remotes of the current dir with the placeholders `@origin` and `@remotes`. The first matching rule decides, as for any repo. There is no implicit access. No rules means no access, the current repo included, see [current-repo.md](current-repo.md).
+- GitHub: access per repo, set in the config. `read` or `write` for each matching repo. For the rest, only clone and fetch of public repos, without the token.
+- Current repo: rules name the repos behind the remotes of the current dir with the placeholders `@origin` and `@remotes`. The first matching rule decides, as for any repo. There is no implicit access. Without a rule the current repo is like any other repo, see [current-repo.md](current-repo.md).
 - GitLab: git over HTTPS and `glab` for one self-hosted host, `read` or `write` per project. `write` adds push and merge request creation, edits and comments. GitLab enforces it through a fine-grained token minted per session, see [gitlab.md](gitlab.md).
 - AWS: role credentials for chosen profiles
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
@@ -39,7 +39,7 @@ The agent is untrusted. A prompt injection can make it act against the developer
 
 What stillsuit protects:
 
-- The GitHub token never enters the container. The proxy on the host adds it to allowed requests.
+- The GitHub token never enters the container. The proxy on the host adds it to requests that a rule allows.
 - The developer's GitLab host token stays on the host. Only a short-lived session token, scoped by GitLab to the configured projects, enters the container.
 - The CA private key, the SSO session and the `gh` and `glab` login data stay on the host.
 - SSH private keys stay in the host ssh-agent. The agent filter signs only logins for allowed `user@host` pairs.
@@ -60,7 +60,7 @@ Rule: nothing long-lived goes into the container, except the Claude token. Short
 
 | Requirement | GitHub | GitLab | AWS | SSH | Claude |
 | --- | --- | --- | --- | --- | --- |
-| Narrow | yes, git, REST and GraphQL reach only the repos in the session rules. User profiles stay readable. | yes, git only, the projects of the session rules, as of the last mint | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
+| Narrow | yes, with the token git, REST and GraphQL reach only the repos in the session rules. Public repos can be cloned without it. User profiles stay readable. | yes, git only, the projects of the session rules, as of the last mint | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
 | Short-lived | yes, no credential in the container | revoked at exit, at most 48 hours after a crash or a failed revoke | until the credentials expire (1 to 12 hours) | yes, no key in the container. Changes made on the remote host can last. | no, the token lives 1 year |
 | Not extractable | yes | no, readable and copyable | no, readable and copyable | yes | no, readable and copyable |
 | Universal | yes | needs GitLab 19.2 or later | yes | yes, needs only the host agent and `known_hosts` | yes |
@@ -81,6 +81,7 @@ These are project decisions. Do not raise them again without new facts.
 | Host loopback and instance metadata. A listed loopback port opens whatever listens there. The list `["*"]` opens every service on the host loopback and the metadata service, see [egress.md](egress.md#accepted-risks). | Only listed loopback ports and the stillsuit services are reachable, see [egress.md](egress.md). On Linux stillsuit maps the host loopback on purpose, see [container.md](container.md). With old pasta the container gets IPv4 only, so the host `::1` stays out of reach. The proxy tunnel itself refuses loopback targets. Binding the proxy to a non-loopback address is ruled out. |
 | GitHub `write` is only as safe as the server. The proxy narrows what the host token can do. It cannot inspect a push, so a force push or a workflow file in a push passes. Branch protection on the server is the real guard for the default branch. | Pushes cannot be checked for content or for non-fast-forward. Use branch protection and give `write` only to repos where that is acceptable. |
 | GitHub links into other repos. An allowed repo shows the titles and states of linked issues and pull requests in other repos, for example a parent, a sub-issue, a blocker or a cross-reference. It also shows the names and basic fields of other repos it links to: a fork's parent and source, and the head repo of a pull request, in GraphQL and in REST repo objects. Commits of other repos in the same fork network can be read by a known SHA, through git and REST. | `gh` shows linked issues and needs their titles. Bodies, comments and code of other repos stay denied. GitHub keeps one object store per fork network, so the proxy cannot tell which repo a commit came from. The SHA must be known: the fork list and cross-repo compare are denied, see [github-proxy.md](github-proxy.md#links-into-other-repos). |
+| Any public GitHub repo can be cloned and fetched without a rule, also with a closed `egress` list. Such a repo can carry harmful instructions for the agent. | Submodules and git dependencies need it. The token and private repos stay out of reach, because the request goes out without the token, see [github-proxy.md](github-proxy.md#clone-and-fetch-without-a-rule). |
 | A repo rename can make a cached node-id lookup stale for the rest of the session. | The cache holds Repository and PullRequest ids only. A new session starts clean. |
 | GraphQL `repository(owner, name)` follows renames. An old name that a rule matches can return the renamed repo, even when no rule matches its new name. | The proxy sees only the name in the request and does not filter responses. The old name must still match a rule. |
 | A session can learn whether an Issue or PullRequest node id exists. The deny texts for a node differ: an id that does not exist, an id in a repo with no rule, and an id in an allowed repo. The session never learns the repo. | The id must be known. The text names the id and never the repo, see [github-proxy.md](github-proxy.md#deny-messages). |
@@ -138,6 +139,10 @@ These were evaluated and dropped. Do not propose them again without new facts.
 | Fine-grained personal access tokens | Manual browser creation, org admins can block them, and they cannot contribute to public repos you are not a member of. |
 | GitHub App installation tokens | An org owner or the maintainers must install the App. Actions show up as the App, not as you. |
 | Scoping the GitHub token per session instead of filtering reads in the proxy | There is no API to create fine-grained tokens, only a pre-filled web form. Upstream tracks this in [cli/cli#2531](https://github.com/cli/cli/issues/2531), still open and blocked on GitHub. Driving that form needs the web session cookie and sudo mode, is a terms-of-service gray zone and cannot follow rule changes during a session. App tokens are rejected above. A scoped token still reads every public repo. The proxy stays the boundary. |
+| A visibility check through the API before a clone without a rule | GitHub already decides when the request has no token. A check adds calls, a cache and a gap between check and use. |
+| Sending the token for public repos that no rule matches | A wrong guess about what is public would open a private repo. Without the token no mistake can. |
+| A config switch for clone and fetch without a rule | The token is not involved. One behavior is simpler to explain and test. |
+| `gh` reads of public repos without a rule | GitHub limits API requests without a token to a small number per hour, and GraphQL needs a token. |
 | Allowing GraphQL queries by operation name or hash | `gh` builds its field lists at run time, so names and hashes change with flags and versions. |
 | Filtering GraphQL or REST responses | A filter must find every piece of data from other repos in every response shape. It fails open. |
 | Adding or forcing a `repo:` qualifier in search text | OR, parentheses and several `repo:` qualifiers widen the search again. The proxy checks the text as sent instead. |

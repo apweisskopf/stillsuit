@@ -19,7 +19,7 @@ stillsuit add aws dev-readonly
 | SSH | logins to the hosts you list |
 | MCP | the servers you configure |
 
-stillsuit limits the access itself, it does not only hide the credentials. Your GitHub login may reach every repo you have, the agent reaches only the ones you list.
+stillsuit limits the access itself, it does not only hide the credentials. Your GitHub login may reach every repo you have, the agent reaches only the ones you list. The one exception: it can clone and fetch any public repo, without your login.
 
 ## What it protects and what not
 
@@ -101,7 +101,7 @@ The current repo is the repo of whatever dir you start stillsuit in. init never 
 ```
 
 - `egress` lists what the container reaches. It is required. Without an entry stillsuit stops at the start and names the config file. The first entry is all Claude Code needs to run. The three GitHub hosts are for tools that mise downloads from GitHub. Every other host needs an entry, such as package registries and the download hosts of your mise tools, see [Egress filter](#egress-filter). Behind an upstream proxy, list the proxy, for example `localhost:3128`.
-- `github` gives access to the repo in the current dir. Without a rule the agent gets no GitHub access. `write` also lets it push. Other remotes, like the upstream of a fork, get no access until you add a rule such as `@remotes read`, see [Config file](#config-file). With `write` and a direct clone, `origin` is the shared repo and the agent can push to it. Branch protection on the server guards that.
+- `github` gives access to the repo in the current dir. `write` also lets it push. Without a rule the agent can only clone and fetch public repos. Other remotes, like the upstream of a fork, get no other access until you add a rule such as `@remotes read`, see [Config file](#config-file). With `write` and a direct clone, `origin` is the shared repo and the agent can push to it. Branch protection on the server guards that.
 
 Then run `stillsuit` in a project dir. On the first run it does three things:
 
@@ -224,7 +224,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 | Key | Meaning |
 | --- | --- |
-| `github` | Ordered rules. The first match wins. No match means no GitHub access, the repo in the current dir included. See [Current repo](#current-repo). |
+| `github` | Ordered rules. The first match wins. No match means only clone and fetch, and only if the repo is public. That holds for the repo in the current dir too. See [Current repo](#current-repo). |
 | `gitlab` | One self-hosted host and ordered rules for projects. `rules` is optional. No key means GitLab is off. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
 | `tfc_teams` | TFC teams as `ORG/TEAM`, used when no `--tfc-team` flag is given. Flags replace this list. |
@@ -237,7 +237,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 The rules are built for git and `gh`. Writes are allowed only the way `gh` makes them. The same write as a raw REST call with `gh api` is denied.
 
-Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included. That holds for the repo in the current dir too, see [Current repo](#current-repo).
+Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included, except clone and fetch of public repos. That holds for the repo in the current dir too, see [Current repo](#current-repo).
 
 - `read`: clone, fetch, REST reads and GraphQL queries.
 - `write`: also push, releases, and create, edit, close, reopen and comment on PRs and issues through `gh`.
@@ -247,7 +247,7 @@ These stay denied, also with `write`: merge, any delete, changes to repo setting
 What to watch out for:
 
 - A force push or a changed workflow file in a push passes. Branch protection on the server is the real guard.
-- Public repos need a rule too.
+- Public repos can be cloned and fetched without a rule, so submodules and git dependencies work. Such a request goes out without your token. `gh` and push need a rule for public repos too.
 - Search works only within one repo with a rule, for example `gh search issues --repo owner/repo`.
 - `gh repo list`, `gh org list` and notifications are denied.
 - `gh` reads on one repo work, for example `gh release list`, `gh label list`, `gh ruleset list`, `gh discussion list` and the `--json` fields. These do not:
@@ -259,7 +259,7 @@ What to watch out for:
 - Actions run logs and artifacts work with `read`, for example `gh run view --log` and `gh run download`. Other `gh` downloads from hosts off the [GitHub host list](docs/spec/egress.md#github-hosts) fail.
 - GraphQL queries are checked against a list of the fields `gh` reads. A new `gh` version can need a field the list does not have yet. The command then fails with `denied by GitHub proxy`.
 - git, tools that call git, and `gh` use the proxy. A plain `curl https://api.github.com` does not and fails with an auth error.
-- Any process in the container can use the proxy. The rules are the only limit.
+- Any process in the container can use the proxy. The rules are the only limit for your token.
 - SSH remotes for github.com are rewritten to HTTPS, so they work through the proxy.
 - A renamed repo must be used under its new name.
 - A denied request shows `stillsuit: denied by GitHub proxy: ...` and the reason. It names the config rule when one matched.
@@ -268,7 +268,7 @@ Details: [docs/spec/github-proxy.md](docs/spec/github-proxy.md).
 
 ## Current repo
 
-A rule names the repos of the current dir with a placeholder as its `match`. There is no access without a rule, the current repo included. The config to start with is in [First run](#first-run).
+A rule names the repos of the current dir with a placeholder as its `match`. Without a rule it is like any other repo: clone and fetch work if it is public, nothing else does. The config to start with is in [First run](#first-run).
 
 - `@origin` stands for the repos behind the `origin` remote, `@remotes` for the repos behind every remote. Both work in `github` and `gitlab` rules, for example `@origin read` under `gitlab.rules`.
 - Add `@remotes read` to also read the other remotes, like upstream.

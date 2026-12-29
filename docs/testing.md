@@ -74,7 +74,7 @@ All packages share one test image, see `image.TestImage`:
 - Do not run the first run after `mise run test-clean` from two worktrees at the same time. Both create the test CAs at once and can fail, and both can build the same tag, which leaves a `<none>` image behind.
 - With a warm layer cache nothing is built.
 
-No test sends a request or a token to the real GitHub. The GitHub side is a fake (`internal/ghproxy/fakegithub`): a TLS server on the host that serves a local bare repo and the API routes the tests need, and records every request. At the end of a test it checks that the proxy log and the fake agree on the allowed requests, that every request carried the fake token, and that no write got through a read config.
+No test sends a request or a token to the real GitHub. The GitHub side is a fake (`internal/ghproxy/fakegithub`): a TLS server on the host that serves a local bare repo and the API routes the tests need, and records every request. At the end of a test it checks that the proxy log and the fake agree on the allowed requests, that every request carried the fake token except clones and fetches logged with `token=none`, and that no write got through a read config.
 
 Run the integration tests on the host. The `internal/ghproxy` integration tests refuse to run inside a stillsuit session: with `STILLSUIT_GITHUB_PROXY` set, the package fails before any test runs and says to run them on the host.
 
@@ -126,7 +126,7 @@ Inputs:
 - `REAL_GH_PR`, optional. Default: the newest PR in any state. If there is none, the `gh pr view` case is skipped.
 - `STILLSUIT_BIN`, optional. Default: `stillsuit` on `PATH`. The mise task sets it to `bin/stillsuit`.
 
-The script runs from the host, not inside a session. It writes a temporary config with one rule for `REAL_GH_REPO` and no other rule, and starts a session for each mode with `stillsuit --config <temp file>`. It runs `stillsuit` under `script`, so claude gets a terminal, waits for the container, runs the cases of that mode in it through `scripts/in-session.sh`, and then ends the session with a hangup. The checkout gets no access beyond that rule. The start checks the pin of the project dir like any start. Reads need a rule too, so the read cases run with the `read` rule and again with the `write` rule.
+The script runs from the host, not inside a session. It writes a temporary config with one rule for `REAL_GH_REPO` and no other rule, and starts a session for each mode with `stillsuit --config <temp file>`. It runs `stillsuit` under `script`, so claude gets a terminal, waits for the container, runs the cases of that mode in it through `scripts/in-session.sh`, and then ends the session with a hangup. The checkout gets no access beyond that rule. The start checks the pin of the project dir like any start. The read cases run with the `read` rule and again with the `write` rule.
 
 The read cases must succeed. The write cases, and reads that reach past the repo, must be allowed or denied as the rules say. No write case changes anything on GitHub, even if the proxy lets it through. The cases are in the script.
 
@@ -273,3 +273,4 @@ Run `scripts/real-github-check.sh` from the host on macOS and on Linux, see the 
 - Check that `gh api graphql --input` sets a `Content-Type`. If it does not, the proxy returns 403 because it requires `application/json`. That is a FAIL of the rule. Record the header gh sent and fix the rules.
 - Capture the real queries of `gh pr view` and `gh pr list`, and of `gh issue view` and `gh repo view` if the agent needs them, for example from the session log or a local logging proxy. Add them to the rules tests (`TestCheck`). The current `gh pr view` test query is not captured from a real run, so it may differ from what gh sends.
 - Check the query string and path form that real git clients send through the proxy (`git clone`). The rule denies any extra query key.
+- Clone a public repo and a private repo, both without a rule. Pass: the public one works, the private one fails with `and GitHub refused it without a token`.
