@@ -30,6 +30,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,6 +68,9 @@ type Config struct {
 	// Token is the GitHub token. Kept in memory only. Empty means requests
 	// are forwarded without a token.
 	Token string
+	// ReadToken reads the token again during the session, see TokenFromGH.
+	// Nil keeps Token for the whole session.
+	ReadToken ReadToken
 	// Log gets one line per request. Never the token.
 	Log io.Writer
 	// Rules are the access rules from the github section of the config
@@ -113,7 +117,8 @@ type Proxy struct {
 	// download is for the redirect targets of Actions downloads.
 	download *http.Transport
 	forward  map[string]*httputil.ReverseProxy
-	authHdr  map[string]string
+	// github is transport with the token added.
+	github *authTransport
 	// nodes caches node lookups for the session. A rule change keeps it,
 	// it holds repo names and not decisions.
 	nodes *nodeCache
@@ -180,26 +185,16 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		}
 	}
 
-	p.authHdr = map[string]string{}
-	var secrets []string
-	if cfg.Token != "" {
-		// git smart HTTP on github.com wants Basic auth. The REST and
-		// GraphQL API and the upload host take "token <token>", like gh
-		// sends it.
-		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + cfg.Token))
-		p.authHdr[hostGit] = "Basic " + basic
-		p.authHdr[hostAPI] = "token " + cfg.Token
-		p.authHdr[hostUploads] = "token " + cfg.Token
-		secrets = []string{cfg.Token, basic}
-	}
-	p.log = &lineLog{w: cfg.Log, secrets: secrets}
+	p.log = &lineLog{w: cfg.Log}
+	p.log.addToken(cfg.Token)
 
 	p.transport = p.newTransport()
+	p.github = &authTransport{base: p.transport, token: &hostToken{read: cfg.ReadToken, log: p.log, tok: cfg.Token}}
 	p.download = p.newDownloadTransport()
 	p.forward = map[string]*httputil.ReverseProxy{
-		hostGit:     p.newForwarder(hostGit, p.authHdr[hostGit]),
-		hostAPI:     p.newForwarder(hostAPI, p.authHdr[hostAPI]),
-		hostUploads: p.newForwarder(hostUploads, p.authHdr[hostUploads]),
+		hostGit:     p.newForwarder(hostGit, p.github),
+		hostAPI:     p.newForwarder(hostAPI, p.github),
+		hostUploads: p.newForwarder(hostUploads, p.github),
 	}
 	p.nodes = newNodeCache()
 	p.rules = newLiveRules(cfg.Rules)
@@ -382,7 +377,20 @@ type lineLog struct {
 	secrets []string
 }
 
+// addToken adds a token and its Basic form to the secrets. Earlier tokens
+// stay. An empty or known one is ignored.
+func (l *lineLog) addToken(tok string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if tok == "" || slices.Contains(l.secrets, tok) {
+		return
+	}
+	l.secrets = append(l.secrets, tok, basicToken(tok))
+}
+
 func (l *lineLog) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	s := string(b)
 	for _, sec := range l.secrets {
 		s = strings.ReplaceAll(s, sec, "[redacted]")
@@ -390,8 +398,6 @@ func (l *lineLog) Write(b []byte) (int, error) {
 	if !strings.HasSuffix(s, "\n") {
 		s += "\n"
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	_, err := io.WriteString(l.w, s)
 	return len(b), err
 }

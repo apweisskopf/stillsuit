@@ -166,7 +166,8 @@ func (p *Proxy) serveGitHub(w http.ResponseWriter, r *http.Request, host string)
 	}
 	if body != nil {
 		// Forward exactly the bytes the rules saw.
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		r.Body, _ = r.GetBody()
 		r.ContentLength = int64(len(body))
 		r.TransferEncoding = nil
 		r.Header.Del("Transfer-Encoding")
@@ -285,7 +286,7 @@ func (e *refusedError) Error() string { return "GitHub answered " + strconv.Itoa
 // answers the client when GitHub refuses the request. Nothing of GitHub's
 // answer passes then.
 func (p *Proxy) noTokenForwarder(host string, refused func(status int)) *httputil.ReverseProxy {
-	rp := p.newForwarder(host, "")
+	rp := p.newForwarder(host, p.transport)
 	rp.ModifyResponse = func(res *http.Response) error {
 		switch res.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:
@@ -305,9 +306,9 @@ func (p *Proxy) noTokenForwarder(host string, refused func(status int)) *httputi
 	return rp
 }
 
-// newForwarder forwards requests to host with auth as the Authorization
-// header. An empty auth sends none.
-func (p *Proxy) newForwarder(host, auth string) *httputil.ReverseProxy {
+// newForwarder forwards requests to host through rt. p.github adds the
+// token, p.transport sends none.
+func (p *Proxy) newForwarder(host string, rt http.RoundTripper) *httputil.ReverseProxy {
 	rp := &httputil.ReverseProxy{
 		// Rewrite runs after hop-by-hop headers are removed. It also drops
 		// X-Forwarded-* and does not add them back.
@@ -322,11 +323,8 @@ func (p *Proxy) newForwarder(host, auth string) *httputil.ReverseProxy {
 					delete(pr.Out.Header, k)
 				}
 			}
-			if auth != "" {
-				pr.Out.Header.Set("Authorization", auth)
-			}
 		},
-		Transport: p.transport,
+		Transport: rt,
 		// Flush at once, so git progress and streams are not held back.
 		FlushInterval: -1,
 		ErrorLog:      log.New(p.log, "ghproxy: ", 0),

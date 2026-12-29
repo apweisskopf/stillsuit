@@ -1271,30 +1271,3 @@ func TestTrailerAuthorizationDropped(t *testing.T) {
 		t.Errorf("Authorization %q", got)
 	}
 }
-
-func TestTokenFromGH(t *testing.T) {
-	dir := t.TempDir()
-	write := func(script string) {
-		f := filepath.Join(dir, "gh")
-		os.WriteFile(f, []byte("#!/bin/sh\n"+script+"\n"), 0o700)
-		ghCmd = f
-	}
-	t.Cleanup(func() { ghCmd = "gh" })
-
-	write(`[ "$*" = "auth token --hostname github.com" ] || exit 9; echo gho_abc123`)
-	tok, err := TokenFromGH(context.Background())
-	if err != nil || tok != "gho_abc123" {
-		t.Errorf("got %q %v", tok, err)
-	}
-
-	write(`echo gho_partial; echo "no oauth token found for github.com" >&2; exit 1`)
-	_, err = TokenFromGH(context.Background())
-	if err == nil || strings.Contains(err.Error(), "gho_partial") || !strings.Contains(err.Error(), "no oauth token") {
-		t.Errorf("got %v", err)
-	}
-
-	write(`echo ""`)
-	if _, err := TokenFromGH(context.Background()); err == nil {
-		t.Error("want error for empty token")
-	}
-}

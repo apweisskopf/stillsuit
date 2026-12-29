@@ -124,10 +124,7 @@ func (p *Proxy) askGraphQL(ctx context.Context, query string, vars map[string]an
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "stillsuit")
-	if a := p.authHdr[hostAPI]; a != "" {
-		req.Header.Set("Authorization", a)
-	}
-	resp, err := p.transport.RoundTrip(req)
+	resp, err := p.github.RoundTrip(req)
 	if err != nil {
 		return nil, "upstream error: " + err.Error()
 	}

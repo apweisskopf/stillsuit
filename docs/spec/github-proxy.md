@@ -24,8 +24,15 @@ The agent uses normal `git` and `gh`. Their GitHub traffic goes through the prox
 
 ## Token
 
-- Read once at start with `gh auth token --hostname github.com`. This also happens when the session has no GitHub access at all, and a missing `gh` login is still fatal. This keeps the start the same for every config.
-- Kept in memory only. Never written, never logged. The log writer also scrubs the token and its Basic form from every line.
+- Read at start with `gh auth token --hostname github.com`. This also happens when the session has no GitHub access at all, and a missing `gh` login is still fatal. This keeps the start the same for every config.
+- Read again during the session, because `gh` logins can hold tokens that expire after hours. `gh` renews such a token itself when it is asked for one in its last 10 minutes. The old token stops working then.
+  - The first request of a session reads it again, and so does a request that comes 5 minutes or more after the last read. There is one read at a time, and requests wait for it.
+  - A 401 from GitHub reads it again too, at most once per 5 seconds. With a new token, the proxy repeats the request once. A request with a streamed body, such as a git pack, cannot be repeated. The client gets the 401, and the next request uses the new token.
+  - When a read fails, the old token stays and the log gets a `token-error` line.
+  - A clone or fetch without a rule never reads it, also not after a 401.
+  - A read goes on when its request is cancelled. Killing `gh` while it renews a token can lose the login.
+- The account is the one that is active in `gh` at start. A later `gh auth switch` does not change a running session. `gh` before 2.40 cannot be asked for one account, so there the session follows the active one. With `GH_TOKEN` or `GITHUB_TOKEN` set on the host, the token comes from that variable.
+- Kept in memory only. Never written, never logged. The proxy also scrubs every token of the session and its Basic form from its own log lines.
 - A token with a space or a character outside printable ASCII is refused.
 - Header on requests that a rule allows:
 
@@ -75,7 +82,7 @@ Public repos can be cloned and fetched without a rule. This is for submodules an
 - When no rule matches the repo, the proxy sends the request to GitHub without the token. GitHub decides what is public. The proxy does no lookup and keeps no state for it.
 - It covers exactly the two requests with the permission `read` on `github.com` in the [Rules](#rules) table: `info/refs?service=git-upload-pack` and `git-upload-pack`. All request checks apply first.
 - Everything else still needs a rule: push, `gh`, REST, search, GraphQL and LFS.
-- When a rule matches, the token is used, also for a public repo. Nothing is tried again with or without the token.
+- When a rule matches, the token is used, also for a public repo. A request is never switched between with and without the token.
 - When GitHub answers 401, 403, 404 or 429, the client gets a deny, see [Deny messages](#deny-messages). The status, headers and body of GitHub do not pass. The repo can be private or missing, or GitHub throttles requests without a token.
 - Any other answer passes as for a repo with a rule.
 
@@ -652,6 +659,6 @@ ghproxy: download results-receiver.actions.githubusercontent.com:443
 
 An Actions download gets a `download` line after its `allow` line, or `download-error` when it fails.
 
-Other line kinds: `lookup`, `auth-fail`, `upstream-error`, `tunnel-error`, `download-error` and `tls-error`.
+Other line kinds: `lookup`, `auth-fail`, `upstream-error`, `tunnel-error`, `download-error`, `tls-error` and `token-error`.
 
 What is logged at which level is a design note for later, see [../architecture.md](../architecture.md).
