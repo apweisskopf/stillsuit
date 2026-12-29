@@ -402,7 +402,9 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 			}
 			return r.installCode, r.installErr
 		},
-		ghToken: func(context.Context) (string, error) { return fakeGitHubToken, r.step("ghtoken") },
+		ghToken: func(context.Context) (string, ghproxy.ReadToken, error) {
+			return fakeGitHubToken, nil, r.step("ghtoken")
+		},
 		gitlabStart: func(_ context.Context, c gitlab.Config) (gitlabToken, error) {
 			r.gitlabConfig = c
 			// gitlab.Start adds the session token to the log. The host

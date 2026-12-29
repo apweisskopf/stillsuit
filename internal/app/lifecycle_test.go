@@ -148,9 +148,9 @@ func TestSignalExitCodeBeforeContainer(t *testing.T) {
 			r := &recorder{}
 			r.home = t.TempDir()
 			st := r.steps(t, newCA(t))
-			st.ghToken = func(context.Context) (string, error) {
+			st.ghToken = func(context.Context) (string, ghproxy.ReadToken, error) {
 				cancel(tc.cause)
-				return "", context.Cause(ctx)
+				return "", nil, context.Cause(ctx)
 			}
 			code, err := run(ctx, startCtx, st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir()})
 			if code != tc.want || !errors.Is(err, errInterrupted) {

@@ -64,7 +64,7 @@ func TestFetchToken(t *testing.T) {
 			for _, r := range reqs {
 				var want []string
 				if c.why == "" {
-					want = []string{h.p.authHdr[hostGit]}
+					want = []string{"Basic " + basicToken(testToken)}
 				}
 				if got := r.Header.Values("Authorization"); fmt.Sprint(got) != fmt.Sprint(want) {
 					t.Errorf("%s: Authorization = %q, want %q", r.URI, got, want)
@@ -107,8 +107,19 @@ func TestFetchRefused(t *testing.T) {
 	for _, c := range noRuleConfigs {
 		for _, status := range []int{401, 403, 404, 429} {
 			t.Run(fmt.Sprint(c.name, " ", status), func(t *testing.T) {
-				h := newHarness(t, withRules(c.rc))
+				g := &ghLogin{tok: "gho_second"}
+				h := newHarness(t, func(cfg *Config) {
+					cfg.Rules = c.rc
+					cfg.ReadToken = g.read
+				})
 				n := h.answer(status)
+				answer := h.up.hook
+				h.up.hook = func(w http.ResponseWriter, r *http.Request) bool {
+					if got := r.Header.Get("Authorization"); got != "" {
+						t.Errorf("%s: Authorization = %q", r.RequestURI, got)
+					}
+					return answer(w, r)
+				}
 				for _, r := range []struct{ method, path string }{{"GET", refsPath}, {"POST", fetchPath}} {
 					resp, body := h.fetch(r.method, r.path, "")
 					path, _, _ := strings.Cut(r.path, "?")
@@ -123,8 +134,8 @@ func TestFetchRefused(t *testing.T) {
 						t.Errorf("headers of GitHub passed: %v", resp.Header)
 					}
 				}
-				if *n != 2 {
-					t.Errorf("upstream saw %d requests, want 2", *n)
+				if *n != 2 || g.count() != 0 {
+					t.Errorf("upstream saw %d requests, want 2, after %d token reads, want 0", *n, g.count())
 				}
 				h.wantLog("ghproxy: allow GET github.com /o/r.git/info/refs rule=git-upload-pack-refs cfg=none token=none",
 					fmt.Sprintf("ghproxy: deny GET github.com /o/r.git/info/refs rule=git-upload-pack-refs cfg=none token=none status=%d", status))
@@ -192,7 +203,7 @@ func TestLiveFetchToken(t *testing.T) {
 	}
 	fetch("")
 	h.add("o/r", "read", false)
-	fetch(h.p.authHdr[hostGit])
+	fetch("Basic " + basicToken(testToken))
 	if _, err := h.remove("o/r"); err != nil {
 		t.Fatal(err)
 	}

@@ -986,7 +986,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		}
 		return runContainerReal(ctx, spec)
 	}
-	st.ghToken = func(context.Context) (string, error) { return fakegithub.Token, nil }
+	st.ghToken = func(context.Context) (string, ghproxy.ReadToken, error) { return fakegithub.Token, nil, nil }
 	startProxyReal := st.startProxy
 	st.startProxy = func(ctx context.Context, c ghproxy.Config) (proxy, error) {
 		ghproxy.UseTestUpstream(&c, fake.Addr, fake.Roots)

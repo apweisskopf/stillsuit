@@ -199,7 +199,9 @@ type steps struct {
 	pruneMise func(ctx context.Context, s *misevol.Store, o misevol.PruneOptions) error
 	// runInstall runs the mise install step, see container.RunInstall.
 	runInstall func(ctx context.Context, spec container.InstallSpec) (int, error)
-	ghToken    func(ctx context.Context) (string, error)
+	// ghToken returns the GitHub token and how to read it again, see
+	// ghproxy.TokenFromGH.
+	ghToken func(ctx context.Context) (string, ghproxy.ReadToken, error)
 	// gitlabStart returns the GitLab state of the session, see gitlab.Open.
 	// A nil token comes with an error only.
 	gitlabStart func(ctx context.Context, c gitlab.Config) (gitlabToken, error)
@@ -622,7 +624,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		}
 	}
 
-	ghTok, err := st.ghToken(startCtx)
+	ghTok, readGHTok, err := st.ghToken(startCtx)
 	if err != nil {
 		return fail(fmt.Errorf("github token: %w", err))
 	}
@@ -818,6 +820,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	px, err := st.startProxy(context.Background(), ghproxy.Config{
 		CA:          authority,
 		Token:       ghTok,
+		ReadToken:   readGHTok,
 		Log:         s.Log,
 		Rules:       proxyRules,
 		ExtraCAFile: o.ProxyCAFile,
