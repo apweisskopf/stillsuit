@@ -7,6 +7,8 @@
 | GitLab host token | never | the `glab` login on the host, in host memory during the session |
 | GitLab session token | yes, at most 48 hours | the session dir, read-only mount. Its id is kept in the state dir |
 | AWS role credentials | yes, short-lived | the session dir, read-only mount |
+| TFC personal token | never | the `terraform login` file on the host, and host memory during the session |
+| TFC team token | yes, 12 hours | the session dir, read-only mount |
 | Claude Code token | yes, 1 year | `~/.config/stillsuit/claude-token` on the host |
 | SSH private keys | never | the host ssh-agent, behind the SSH agent filter |
 | MCP OAuth tokens and client secret | never | `~/.local/state/stillsuit/mcp/<name>.json` on the host, and host memory during the session |
@@ -15,7 +17,7 @@
 
 GitHub has no way to narrow your own token. Nothing GitHub enforces meets all the requirements in [overview.md](overview.md). The only universal option is a proxy on the host that holds the token and enforces an allowlist. See [github-proxy.md](github-proxy.md).
 
-The host token is the same for every repo. The `github` section of the config decides which repos the proxy lets it reach, and whether with `read` or `write`. The current repo is no exception, a rule names it with a placeholder. `stillsuit add github` and `remove github` change the rules of a running session, see [control.md](control.md#github). See [github-proxy.md](github-proxy.md#access-rules), [current-repo.md](current-repo.md) and [cli.md](cli.md). The proxy only narrows what the token can do. It cannot grant more. With no rule, the token is read at start but never sent. A clone or fetch of a public repo goes out without it.
+The host token is the same for every repo. The rules of the config decide what the proxy lets it reach, see [github-proxy.md](github-proxy.md#access-rules). The proxy only narrows what the token can do. It cannot grant more.
 
 The container side:
 

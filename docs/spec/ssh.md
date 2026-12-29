@@ -6,7 +6,7 @@ stillsuit serves a filtering agent to the container. The filter runs inside `sti
 
 - The host agent is the one in `SSH_AUTH_SOCK` on the host. It can be a local agent or an agent forwarded from another machine.
 - No key is created, copied or added.
-- Every session starts the filter, the relay, the env vars and the mounts, also without any SSH host. The allowlist is then empty, and the filter denies every request, also the list of keys. ssh in the container refuses unknown hosts by default. The filter is the real limit. A login with a password and `-o` options that override the host key check stays possible. See [control.md](control.md#setup-at-start).
+- Every session starts the filter, the relay, the env vars and the mounts, also without any SSH host. The allowlist is then empty, and the filter denies every request, also the list of keys. ssh in the container refuses unknown hosts by default. The filter is the real limit. A login with a password and `-o` options that override the host key check stays possible. All of this is set up in every session because the env of a running container cannot change. Without it, `add ssh` could only work in sessions that started with SSH hosts.
 
 ## Allowlist
 
@@ -180,7 +180,7 @@ Mounts, both read-only:
 Nothing is mounted at `~/.ssh`, and the host `~/.ssh` is never mounted. ssh finds `~/.ssh` through the passwd entry, which podman writes and which can differ from `HOME`.
 
 - ssh in the container connects only to hosts in `known_hosts`. Any other host fails at once with a host key error. There is no prompt.
-- The agent can override this with `-o` options. That gains nothing. The filter checks the host key on its own, see [Binds](#binds).
+- The agent can override this with `-o` options. That gains no key login. The filter checks the host key on its own, see [Binds](#binds).
 - ssh in the container refuses a revoked key or certificate with a host key error, before it asks the agent.
 - ssh in the container checks a host certificate on its own too. Its checks can differ from the filter's, for example in an older OpenSSH. A certificate that ssh accepts and the filter denies ends in a failed login, with the reason in the session log.
 - ssh connects directly. stillsuit sets no `ProxyCommand`. Behind an upstream proxy that blocks direct connections, ssh fails.
@@ -416,8 +416,9 @@ Other line kinds: `auth-fail`, `agent-error` and `agent-bind-fail`.
 - The keys and CA keys of a new entry come from the files read for it at the add. Other entries keep their keys.
 - `@revoked` keys of every file read at an add apply to every allowed host from then on. A remove never drops a revoked key.
 - The filter checks every bind and sign request against the allowlist as it is when the request arrives. A bind accepted before a remove counts only for hosts that are still allowed. The CA host rule uses the current list too.
-- The session `ssh/known_hosts` is rewritten in place for each change. The mounted dir shows the change at once.
-- A remove does not close an open ssh connection. ssh connection sharing can open new sessions over it without a new signature. Changes on the remote host stay. These are accepted risks, see [control.md](control.md#remove-ssh).
+- The session `ssh/known_hosts` is rewritten in place for each change. The mounted dir shows the change at once. A connection during the rewrite can fail with a host key error. A retry works. This is accepted.
+- A remove does not close an open ssh connection. ssh connection sharing (`ControlMaster`) can open new sessions over it without a new signature. Changes on the remote host stay, for example a new key in `authorized_keys`. These are accepted risks.
+- With no SSH host at start, a relay that did not start only gave a warning, see [container.md](container.md#command). A later `add ssh` then changes the allowlist, but the relay is not started again, so every login with a key fails. Nothing more is exposed. stillsuit on the host cannot see the failure, so `add ssh` does not warn. Start a new session to use SSH.
 - Nothing is written back to the config file.
 
 ## Out of scope

@@ -1,8 +1,8 @@
 # Current repo
 
-The repos behind the remotes of the current dir are ordinary rule targets. A rule names them with a placeholder, `@origin` or `@remotes`, see [Placeholders](#placeholders). The first matching rule decides, for the current repo like for any other repo. There is no implicit access. Without a rule the current repo is like any other repo.
+The repos behind the remotes of the current dir are ordinary rule targets. A rule names them with a placeholder, `@origin` or `@remotes`, see [Placeholders](#placeholders). There is no implicit access: the current repo follows the [GitHub rules](github-proxy.md#access-rules) and the [GitLab rules](gitlab.md#rules) like any other repo.
 
-By default `stillsuit init` adds `{ "match": "@origin", "permissions": "read" }` to the `github` list to read the repo it starts in, see [cli.md](cli.md#init). On GitHub, a rule that matches a repo also opens the few reads that are not tied to a repo, such as `GET /user`, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
+By default `stillsuit init` adds `{ "match": "@origin", "permissions": "read" }` to the `github` list to read the repo it starts in, see [cli.md](cli.md#init).
 
 The project dir is mounted, so the agent can edit `.git/config` and point a remote at another repo. A pins file on the host guards against this, see [Pins](#pins).
 
@@ -123,7 +123,7 @@ The check uses the remote URLs as git in the container sees them, not as the hos
 
 - without the global and the system config, through `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`. The container has neither, see [container.md](container.md#git). So `insteadOf` rules of the repo config apply, rules of the host global and system config do not.
 - with the `insteadOf` rewrites of the container through `GIT_CONFIG_*`: `git@github.com:` and `ssh://git@github.com/` always, and `git@<host>:` and `ssh://git@<host>/` with a `gitlab` section, see [gitlab.md](gitlab.md#in-the-container). stillsuit builds them with the same code as the container env.
-- with `safe.directory=*`. The host global config can trust a repo of another owner, and without that config git would refuse the repo. The first calls already accepted it.
+- with `safe.directory=*`. The host global config can trust a repo of another owner, and without that config git would refuse the repo. This is safe: the first calls with the full host config already accepted the repo, and `get-url` starts no hook, filter or `core.fsmonitor`.
 
 So git itself picks the rewrite, as in the container. git applies the longest matching `insteadOf` prefix once and does not chain rules. A repo rule that turns `gh:` into `git@github.com:` leaves `gh:me/app` as an SSH URL in the container, and it warns. A host rule that turns `gh:` into an HTTPS URL does not help in the container either.
 
@@ -139,14 +139,6 @@ Other rules:
 - The check runs at every start that read the remotes, whatever the rules.
 - The placeholder sets and the pins still use the URLs as the host git resolves them, see [Remotes](#remotes).
 - When a second `get-url` call fails, the check is skipped with one warning line that holds the git error: `stillsuit: warning: current repo: <git error>, SSH remote check skipped`. The placeholder sets and the pins do not change, and the start goes on.
-
-## Order versus rules
-
-There is no step after the rules. A repo of the current dir gets what the first matching rule gives it, like any other repo.
-
-- GitHub: the proxy checks the session rules in order. These are the config rules plus the rules added to a running session. A repo that no rule matches is denied, except clone and fetch of a public repo, see [github-proxy.md](github-proxy.md#clone-and-fetch-without-a-rule).
-- GitLab: a project that no rule matches is left out of the token, see [gitlab.md](gitlab.md#mint).
-- In a running session, `add` and `remove` change the access to the current repo like to any other repo. A remove can widen access.
 
 ## Pins
 
@@ -209,7 +201,7 @@ At every later start, stillsuit checks each remote URL on GitHub or, with a `git
 - Remotes on other hosts and removed remotes never fail. Without a `gitlab` section, every GitLab host counts as another host. The entry still holds those URLs.
 - The check never changes the entry. There are no prompts and no merging.
 
-A failed check ends the start with exit code 1, before any side effect. The one exception is the second of two first starts, see [Concurrent starts](#concurrent-starts). All failing remotes are listed in one message:
+A failed check ends the start with exit code 1, before any side effect other than the session log. The one exception is the second of two first starts, see [Concurrent starts](#concurrent-starts). All failing remotes are listed in one message:
 
 ```
 stillsuit: the remotes of /work/app changed since they were pinned
@@ -243,7 +235,7 @@ Deleting the whole file is not the same. It trusts the current remotes of every 
 
 - A write takes an exclusive lock on `~/.config/stillsuit/pins.lock`, reads the file again, adds the entry, writes a temp file in the same dir and renames it. A reader never sees half a file.
 - The write waits for the lock up to 10 seconds. After that the start fails with exit code 1, and the message names the lock file.
-- Two first starts in the same dir: the second one finds the entry of the first under the lock. It does not write and compares with that entry instead, in step 5 of [session.md](session.md#start). A mismatch fails the start with exit code 1 and the message of [Later starts](#later-starts). At that point the lock file may already exist. It is the only side effect.
+- Two first starts in the same dir: the second one finds the entry of the first under the lock. It does not write and compares with that entry instead, in step 5 of [session.md](session.md#start). A mismatch fails the start with exit code 1 and the message of [Later starts](#later-starts). At that point the lock file may already exist. It is the only side effect besides the session log.
 - The lock call fails with `ENOLCK`, `EOPNOTSUPP`, `ENOTSUP` or `ENOSYS` when the file system has no working locks, for example on some NFS homes. The write then runs without the lock. Two first starts in different dirs at the same time can then lose one entry. That dir is pinned again at its next start.
 - Any other error of the lock call fails the start with exit code 1.
 - The lock file has mode 0600. A looser mode is set to 0600. A lock file that is a symlink fails the start with exit code 1.

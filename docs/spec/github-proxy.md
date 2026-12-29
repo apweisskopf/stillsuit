@@ -86,15 +86,6 @@ Public repos can be cloned and fetched without a rule. This is for submodules an
 - When GitHub answers 401, 403, 404 or 429, the client gets a deny, see [Deny messages](#deny-messages). The status, headers and body of GitHub do not pass. The repo can be private or missing, or GitHub throttles requests without a token.
 - Any other answer passes as for a repo with a rule.
 
-### Placeholder rules
-
-A placeholder rule names the GitHub repos behind the remotes of the current dir, see [current-repo.md](current-repo.md#placeholders). The sets are fixed at start.
-
-- `@origin` covers the repos behind the remote `origin`, `@remotes` the repos behind every remote.
-- It is an ordinary rule. It has a number, and the first matching rule decides. A wildcard rule in front of it wins for the current repo.
-- In deny messages it shows its match, for example `rule 2 (@remotes) grants read`. In log lines it shows as `cfg=<n>` like any rule.
-- `@remotes write` gives write to upstream too. For a fork, write `@origin write` then `@remotes read`.
-
 ### Changes during a session
 
 `stillsuit add github`, `remove github` and `list github` change and show the rules of a running session, see [control.md](control.md#github).
@@ -107,7 +98,7 @@ A placeholder rule names the GitHub repos behind the remotes of the current dir,
 - Rule numbers in deny messages and in `cfg=<n>` log lines refer to the list at the time of the request. The log shows the whole list after each change.
 - The node lookup cache stays. It holds repo names, not decisions.
 - Nothing is written back to the config file.
-- A remove does not take back what already happened: clones, fetches, pushes and anything the agent read. This is an accepted risk, see [control.md](control.md#remove-github).
+- What a remove does not take back is in [control.md](control.md#remove-github).
 
 ### How a request is tied to a repo
 
@@ -467,7 +458,7 @@ The lookup goes upstream like a forwarded request, through the same transport an
 | Mutation | Id field in `input` | Node type | Used by |
 | --- | --- | --- | --- |
 | `createPullRequest` | `repositoryId` | Repository | `gh pr create` (title, body, base, head, draft, maintainer can modify) |
-| `updatePullRequest` | `pullRequestId` | PullRequest | `gh pr edit` with title, body, base or milestone, `gh pr create` to set labels, milestone, projects or assignees, `gh issue edit` on a PR number |
+| `updatePullRequest` | `pullRequestId` | PullRequest | `gh pr edit` with title, body, base or milestone, `gh pr create` to set labels and milestone, `gh issue edit` on a PR number |
 | `closePullRequest` | `pullRequestId` | PullRequest | `gh pr close`, `gh issue close` on a PR number |
 | `reopenPullRequest` | `pullRequestId` | PullRequest | `gh pr reopen`, `gh issue reopen` on a PR number |
 | `convertPullRequestToDraft` | `pullRequestId` | PullRequest | `gh pr ready --undo` |
@@ -483,7 +474,7 @@ The list is the minimum for creating and editing PRs, issues and comments. The "
 
 ## Deny messages
 
-A denied request gets status 403. The reason says which rule or missing permission caused the denial.
+A denied request gets status 403. The reason says why the request is denied.
 
 - Git protocol requests on `github.com` get the reason and a newline as `text/plain; charset=utf-8`. git prints a 403 body only when it is text/plain.
 - Everything else in an intercepted connection gets a JSON body in the GitHub error format, `{"message": "<reason>"}`, with `Content-Type: application/json; charset=utf-8`. `gh api` and other clients parse the body, so they show the reason.
@@ -517,8 +508,8 @@ stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request 
 ```
 
 - Rules are counted from 1 in the order of the session list. It starts as the config list and changes with `stillsuit add github` and `remove github`. The text shows the number and the `match` value. A placeholder rule shows its placeholder: `POST /repos/me/app/releases needs permission write, rule 2 (@remotes) grants read`.
-- The last form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
-- The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule matched with too little. `no github rule matches` and `no github section` mean that no rule covers the repo. No deny message names a remote.
+- The `no rule allows PUT ...` form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
+- `no github rule matches`, `no github section` and the `needs permission` form with a rule number are for requests that a table lists. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule matched with too little. `no github rule matches` and `no github section` mean that no rule covers the repo. No deny message names a remote.
 - `and GitHub refused it without a token` follows only on a clone or fetch. The text does not tell whether the repo is private, missing or throttled.
 - A GraphQL query names the repo of the root that failed.
 - A repo found by the node lookup, for a mutation or a node id of a query, is not named. The text names the node id instead: `POST /graphql, no github rule matches the repo of node <id>`. Otherwise any node id would tell the client the name of a private repo the token can see. The repo is in the `lookup` line of the session log, which the container cannot read.

@@ -20,7 +20,7 @@ stillsuit does not install `terraform`. The agent installs it, for example with 
 | Lifetime | Fixed 12 hours | Matches the longest AWS session. One rule to explain. | A session longer than 12 hours loses access | No refresh, no setting. Renew with `stillsuit remove tfc`, then `stillsuit add tfc`. |
 | Personal token | Read at start and at each `add tfc`, kept in host memory | Deletes at exit work without a file read. An add picks up a new `terraform login`. | A token revoked on the host during the session makes the deletes fail | No 401 retry, no env var, no credentials helper |
 | Who mints on add | The session, not the command | One code path for start, add, remove and exit | The env of the command plays no part, unlike `add aws` | No token passed over the socket |
-| HTTP client | The GitLab client options, moved to a shared package | One place for redirects, size cap, upstream proxy and CA | A small refactor of `internal/gitlab` | No second client |
+| HTTP client | The GitLab client options, in a shared package | One place for redirects, size cap, upstream proxy and CA | None | No second client |
 | Crash cleanup | None | A record store would delete leftovers hours earlier | A crashed session leaves tokens valid for up to 12 hours | No token record in the state dir. The 12 hour expiry is the safety net. |
 | Failed delete | One line, no retry | A retry would shorten the life of a rare leftover | The token stays valid until it expires | No record kept for a later retry |
 | Values per command | `add tfc` and `remove tfc` take one team | No partial failure to undo | Two teams need two commands | No undo of the first mint when the second fails |
@@ -49,18 +49,17 @@ The value:
 
 A bad flag value is an error with exit code 2. A bad or duplicated `tfc_teams` entry is a config error with exit code 1, like `aws_profiles`. A duplicate flag counts once, compared exactly.
 
-`tfc` is a new kind for `add`, `remove` and `list`. The full kind order, in the kind menus and `list`, is `aws`, `tfc`, `github`, `gitlab`, `ssh`, `dir`. `ps` has no TFC column.
+`tfc` is a new kind for `add`, `remove` and `list`. `ps` has no TFC column.
 
-`add tfc` and `remove tfc` need their value. Without one it is an error with exit code 2, also in a terminal. The kind menus of `add` and `remove` leave `tfc` out.
+`add tfc` and `remove tfc` need their value. Without one it is an error with exit code 2, also in a terminal. The kind menu of `add` leaves `tfc` out.
 
 Entries in the other docs:
 
 - [cli.md](cli.md): the synopsis, the flag row, the `tfc_teams` key and its config errors, and `~/.terraform.d` in the refused dirs.
 - [cli.md](cli.md#exit-codes): exit 1 gets "TFC login or team token mint". Exit 2 needs nothing new, a bad `--tfc-team` value is a bad argument.
-- [control.md](control.md): the values of `tfc`, the kind list, `--tfc-team` in the startup flags that are unknown after a command word, and the kind order above.
+- [control.md](control.md): the values of `tfc`, the kind list and order, and `--tfc-team` in the startup flags that are unknown after a command word.
 - [container.md](container.md#mounts): a row for `/etc/stillsuit/tfc`, read-only, in every session.
 - [container.md](container.md#command): a new step 2 of the start script, `~/.terraform.d` and the link. On failure a warning.
-- [image.md](image.md#the-ssh-relay): the start script creates `~/.terraform.d` and the link right after it sets the mode of `HOME`.
 - [session.md](session.md#start): step 8 creates `tfc/`, then for each team reads the personal token, runs the account check, mints after the GitLab mint and writes the files.
 - [session.md](session.md#stop): step 4 deletes the team tokens, next to the GitLab revoke.
 - [session.md](session.md#logs): the log holds "the TFC team names, token ids, descriptions and expiry times". The list of what it never holds gets "a TFC token".
@@ -105,8 +104,6 @@ All calls go to `https://app.terraform.io/api/v2` with the personal token. They 
 - Calls honor `HTTPS_PROXY` and `NO_PROXY` of the host.
 - `Content-Type: application/vnd.api+json` for the mint.
 - Errors show the method, the path, the status and the first TFC error `detail` or `title`, cut at 200 bytes. Never a token.
-
-The client is unexported in `internal/gitlab`. A small refactor moves the transport, the redirect rule, the per-call timeout and the size cap into a shared package that both use. `internal/gitlab` keeps its paths, its 401 reread of `glab` and its error text.
 
 ## Mint
 

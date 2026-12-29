@@ -113,7 +113,7 @@ The browser may run on another machine than stillsuit, for example when the deve
 | 2 | bad arguments, an unknown flag or kind, unknown server name, missing kind or name without a terminal |
 | 130 | Ctrl-C, SIGTERM or SIGHUP before the token file is written |
 
-Errors start with `stillsuit:` and go to stderr. They never hold a token, a code or the client secret.
+Errors start with `stillsuit:` and go to stderr. They never hold a token, a code or the client secret. They never quote a raw answer of the token or registration endpoint.
 
 ## Token file
 
@@ -163,7 +163,7 @@ For each server, at the end of step 8 of [session.md](session.md#start), after t
   A refresh that failed for another reason than a rejected grant, such as a network error, names the reason instead.
 - A missing or failed login never ends the start.
 - With at least one offered server, stillsuit starts the MCP proxy at the front of step 12, before it prepares the Claude dir. The Claude dir needs its port and key. It prints one line with the offered names.
-- A proxy that cannot listen ends the start with exit 1, like the GitHub proxy in step 13.
+- A proxy that cannot listen ends the start with exit 1.
 - Stop step 3 stops the MCP proxy with the GitHub proxy and the SSH agent filter.
 
 Servers are fixed at start. There is no `mcp` kind for `add`, `remove` or `list`, because claude reads its MCP config only at start. A server that was skipped needs a login and a new session.
@@ -180,6 +180,7 @@ The token file is the single source of the tokens. Several sessions and a login 
 - The new `expires_at` is the time of the refresh plus `expires_in` of the answer. stillsuit reads JSON token answers only, as RFC 6749 section 5.1 says. A form-encoded answer with `expires_in` fails a refresh with reason `bad-answer` and fails the code exchange of a login with exit 1.
 - The lock makes rotation safe: only one process at a time uses a refresh token, and the next one reads the result.
 - Inside one session only one refresh runs at a time. Other requests wait for it.
+- Each new token goes to the log scrubber before it is used.
 - The lock wait is at most 60 seconds. After that the request fails.
 - A login takes the same lock only for its write.
 - The lock file is created with mode 0600. A lock file with a looser mode is set to 0600. A lock file that is a symlink fails the request.
@@ -258,7 +259,7 @@ Response to the container:
 
 - Requests to the server, discovery, registration and refresh use `HTTPS_PROXY` and `NO_PROXY` of the host, like the GitHub proxy, see [github-proxy.md](github-proxy.md#upstream-proxy). The same scheme rules apply.
 - TLS to the server and the authorization server is verified against the host system store plus `proxy_ca_file`.
-- The access token goes only to the origin of the configured `url`, over verified TLS.
+- The access token goes only to the origin of the configured `url`, over verified TLS. The refresh token and the client secret go only to the `token_endpoint`.
 
 ### Proxy failures
 

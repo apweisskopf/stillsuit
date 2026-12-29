@@ -43,11 +43,11 @@ Accepted risks:
 
 ## Command
 
-The container runs the start script `/usr/local/bin/stillsuit-ssh-start` in front of `claude` in every session, see [image.md](image.md#the-ssh-relay). In this order it:
+The container runs the start script `/usr/local/bin/stillsuit-ssh-start` in front of `claude` in every session. In this order it:
 
 1. sets `HOME` to mode 0700, see [Home dir](#home-dir)
 2. creates `~/.terraform.d` and the link `credentials.tfrc.json -> /etc/stillsuit/tfc/default.tfrc.json`, see [tfc.md](tfc.md#in-the-container). On failure it prints a warning and goes on
-3. starts the SSH relay, see [control.md](control.md#setup-at-start)
+3. starts the SSH relay and waits up to 5 seconds for its socket, see [image.md](image.md#the-ssh-relay)
 4. runs `mise install` when the project dir has a mise config or there are global tools, see [mise install](#mise-install)
 5. runs `claude` and the args in its place. `claude` gets the claude args, see [cli.md](cli.md)
 
@@ -411,7 +411,6 @@ Rules:
 - A `ro` added dir that contains the project dir does not replace it. The project dir gets its own `rw` mount on top. The same holds for any added dir inside another one with another mode, see [cli.md](cli.md#added-dirs).
 - A `ro` added dir gets a plain podman `ro` bind. podman binds recursively, but the read-only flag does not reach mounts below the dir. These would stay writable, so stillsuit refuses such a dir, see [Host mounts below a ro dir](#host-mounts-below-a-ro-dir).
 - The agent cannot remount a `ro` dir writable. The container runs with `--cap-drop=ALL` and `--security-opt=no-new-privileges`. In a user namespace that the agent creates, the kernel locks the read-only flag of the mounts it inherits.
-- This needs tests on macOS with podman machine and on Linux.
 - An added dir under `HOME` sits on top of the `HOME` volume like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
 - Symlinks of the top-level entries are resolved on the host. A symlink inside `skills/` and similar dirs that points outside `~/.claude` is dead in the container.
 - Mount targets inside the session `claude/` dir are created on the host by stillsuit, as the developer. If podman created them, they would belong to the subuid of container root and the session dir could not be deleted on Linux.
@@ -553,7 +552,7 @@ After the container starts, the session runs the helper once, see [session.md](s
 - The container keeps `--cap-drop=ALL` and `--security-opt=no-new-privileges`. The helper is not a process of the container. Only the session starts it, never a process in the container.
 - The path in the container is the resolved host path, as at start. Missing dirs on the way are created in the container, with mode 0755.
 - The path in the container is walked without following symlinks, also not `/proc` magic links. A symlink on the way fails the add with exit code 1. The agent controls the file system of the container and could otherwise point the mount, or a detach, at another place.
-- The mount is recursive, with the mode of the dir, like the `-v` mount of an added dir at start. For a `ro` dir the helper makes the clone read-only, recursively, before it attaches it. So no process sees the dir writable, not even for a moment. Files written in a `rw` dir belong to the developer on the host.
+- The mount is recursive, with the mode of the dir, like the `-v` mount of an added dir at start. For a `ro` dir the helper makes the clone read-only, recursively, before it attaches it. If that fails, the dir is not attached. So no process sees the dir writable, not even for a moment. Files written in a `rw` dir belong to the developer on the host.
 - Processes that already run see the new dir at once, also claude.
 - The session keeps the mount id of every dir mount it made or recorded at start. A detach finds the mount by that id and checks the id on the fd of the walk. It never detaches a mount by path alone. The ids are the unique mount ids of the kernel, which it never gives out twice until a reboot.
 - A mount point is never deleted, also not an empty one that stillsuit created. In the container it can be a real host dir under another mount. Empty mount points stay behind. This is harmless.
@@ -568,7 +567,7 @@ Accepted risks:
 
 - A process that holds a file open in a removed dir keeps that handle. It can still read and write the file. The same holds for a working dir.
 - Swap before mount: the dir is checked on the host before the clone. A process on the host can swap it for a symlink to a refused dir in between, as at start, see [overview.md](overview.md#accepted-risks).
-- A helper that runs out of time is killed, see [control.md](control.md#control-channel). It can have attached dirs just before. The session counts the add as failed and does not know the mounts. Such a dir stays visible in the container until the container ends, and `remove dir` cannot detach it.
+- A helper that runs out of time can leave dirs attached that the session does not know, see [control.md](control.md#control-channel) and [overview.md](overview.md#accepted-risks).
 - Two start dirs with the same last name, for example `/w/a/src` and `/w/b/src`, can have their parents swapped by the agent with two renames before the record step. Their mount ids are then recorded the wrong way round, and a later remove detaches the other granted dir. This only takes access away, never adds any.
 - On macOS any process of the developer on the host can replace the helper copy in the machine, through `podman machine ssh`. The session checks the hash before each run, but not against a change in between. Such a process can do more harm directly, as with the control channel.
 
@@ -673,6 +672,7 @@ The text says:
 - use `gh` and `glab`, never raw API calls or other clients
 - other local repos are not mounted, so ask for them instead of cloning
 - what each denial looks like
+- for a one-off as root, the user can run `stillsuit exec --root` on the host
 - on a denial, stop and give the user the exact `stillsuit add ...` command, or say that none allows it
 - ask for an ephemeral Linux VM when the task needs a full Linux system
 - `/etc/stillsuit/info/list.txt` shows what the session has now
@@ -746,7 +746,7 @@ SSH to the allowed hosts goes out directly, like all other traffic. Each SSH hos
 `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` of the host are respected.
 
 - The container gets `HTTP_PROXY` and `HTTPS_PROXY` (both cases) for all non-GitHub traffic.
-- A loopback host in a proxy URL (`localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`) is rewritten to `host.containers.internal`. Whether the container can reach such a proxy is untested, see [../testing.md](../testing.md).
+- A loopback host in a proxy URL (`localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`) is rewritten to `host.containers.internal`.
 - `NO_PROXY` and `no_proxy` get the same value. It comes from `NO_PROXY`, else `no_proxy`. The entries `github.com`, `api.github.com`, `uploads.github.com`, `.github.com` and `*.github.com` are removed, so git always uses the GitHub proxy. `host.containers.internal` is added. It covers the MCP proxy, so claude reaches it directly.
 - Nothing is set when the host has no proxy variable. A host `NO_PROXY` alone is not passed.
 - If the upstream proxy inspects TLS, set `proxy_ca_file`, see [image.md](image.md).
@@ -768,7 +768,7 @@ SSH to the allowed hosts goes out directly, like all other traffic. Each SSH hos
 
 ### Linux
 
-Default pasta does not reach a `127.0.0.1` listener on the host. `host.containers.internal` resolves to `169.254.1.2` and the connection is refused. So on Linux stillsuit always adds:
+Default pasta does not reach a `127.0.0.1` listener on the host. `host.containers.internal` resolves to `169.254.1.2` and the connection is refused. So on Linux stillsuit always adds these args, to the egress filter holder or, with open egress, to the containers:
 
 ```
 --network pasta:--map-host-loopback,169.254.1.2

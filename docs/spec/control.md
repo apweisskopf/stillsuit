@@ -50,15 +50,19 @@ The values per kind:
 
 ```
 stillsuit add aws [PROFILE...]
+stillsuit add tfc ORG/TEAM
 stillsuit add github [--last] [MATCH PERMISSIONS]
 stillsuit add gitlab [--last] [MATCH PERMISSIONS]
 stillsuit add ssh [USER@HOST[:PORT]...]
 stillsuit add dir [PATH[:ro|:rw]...]
+stillsuit add egress [ENTRY...]
 stillsuit remove aws [PROFILE...]
+stillsuit remove tfc ORG/TEAM
 stillsuit remove github [MATCH...]
 stillsuit remove gitlab [MATCH...]
 stillsuit remove ssh [USER@HOST[:PORT]...]
 stillsuit remove dir [PATH...]
+stillsuit remove egress [ENTRY...]
 ```
 
 Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` and `init`.
@@ -140,6 +144,7 @@ A missing value is asked for in a terminal:
 | `add gitlab` | the match, then a menu of the permission sets |
 | `add ssh` | one entry as a line |
 | `add dir` | one path as a line. It takes the mode suffix, as in `PATH:rw` |
+| `add egress` | one entry as a line |
 | `remove` | a menu of everything the session has, with the kind in front of each item |
 | `remove aws` | a menu of the session profiles |
 | `remove tfc` | nothing. The value is required, see [tfc](#tfc) |
@@ -147,8 +152,9 @@ A missing value is asked for in a terminal:
 | `remove gitlab` | a menu of the session rules |
 | `remove ssh` | a menu of the session entries |
 | `remove dir` | a menu of the added dirs, each with its mode |
+| `remove egress` | a menu of the entries |
 
-The kind menus of `add` and `remove` show `aws`, `github`, `gitlab`, `ssh` and `dir`. They leave `tfc` out, because it has no prompt. One more exception is below. The `remove` menu shows the kind in front of each item:
+The kind menu of `add` shows `aws`, `github`, `gitlab`, `ssh`, `dir` and `egress`. It leaves `tfc` out, because it has no prompt. One more exception is below. The `remove` menu shows the kind in front of each item and lists no TFC teams:
 
 ```
 aws     dev
@@ -293,7 +299,7 @@ Lifetime:
 
 - The socket starts to listen after the GitHub proxy and the SSH agent filter, before the container starts, see [session.md](session.md#start). Changes made before the container runs apply to it from the start. `add dir`, `remove dir` and `exec` fail until the container runs, see [Directories](#directories) and [exec](#exec). `add dir` and `remove dir` also fail while the session records the mount namespace of the container, and say that the session is starting, see [container.md](container.md#record-at-start).
 - Before that, the session record exists but the socket does not listen yet. The session is starting. A command for it exits 1 and says that the session is starting.
-- The stop step always creates an empty file `stopping` in the session dir. Then it closes the listener if there is one, before it removes the container, see [session.md](session.md#stop). A change that is still running when the stop starts is finished or undone before the listener closes. A GitLab change does not wait for its HTTP calls. They are cancelled. An add is then undone and a remove fails closed, see [gitlab.md](gitlab.md#changes-during-a-session). The session dir and the socket file are deleted with it.
+- The stop step always creates an empty file `stopping` in the session dir. Then it closes the listener if there is one, before it removes the container, see [session.md](session.md#stop). A change that is still running when the stop starts is finished or undone before the listener closes. The HTTP calls of a running GitLab change are cancelled, see [gitlab.md](gitlab.md#other-rules). The session dir and the socket file are deleted with it.
 - So a session with a record and no listener is starting without `stopping` and ending with it. A command for an ending session exits 1 and says that the session is ending. This also holds when a request fails because the listener closed.
 - If stillsuit is gone, for example after `kill -9`, the socket file stays but nothing listens. The command then checks the lock. When the lock is free, it says that the session is not running and exits 1. The next session start sweeps the dir.
 - When the socket path is longer than the unix socket limit of the host (103 bytes on macOS, 107 on Linux), the session starts without a control channel. It prints a warning. A command for that session says that it has no control channel and exits 1. The command sees this from the length of the path.
@@ -405,29 +411,27 @@ Accepted risk: a remove from two profiles to one creates a default. The agent th
 - A session with [open egress](egress.md#what-it-does) fails `add egress` and `remove egress` with exit code 1. A failed apply exits with code 1 and keeps the list.
 - `remove egress` without a value shows a menu of the entries, like `remove ssh`.
 - `list egress` shows one line per entry with `config` or `added`, then `deny log:` and the deny log dir. An empty list shows `none, all network access is blocked` in place of the entries. A session with open egress shows only `egress is open`.
-- `egress` is in the kind menus of `add` and `remove` in every session, after `dir`. `ps` has no column for it.
+- `egress` is in the kind menu of `add` in every session, after `dir`. `ps` has no column for it.
 
 ## GitHub
 
 `add github MATCH PERMISSIONS` adds one rule. `remove github MATCH...` removes rules. `list github` shows the rules in order.
 
-The rules are the only access with the token, the current repo included. Public repos can be cloned and fetched without a rule, see [github-proxy.md](github-proxy.md#clone-and-fetch-without-a-rule). A rule names the current repo with a placeholder, see [current-repo.md](current-repo.md#placeholders).
+What a change does is in [github-proxy.md](github-proxy.md#changes-during-a-session).
 
 ### add github
 
 - MATCH and PERMISSIONS follow the rules of the `github` section, see [cli.md](cli.md#the-github-section). A bad rule is an error with exit code 2.
-- MATCH can be a placeholder, `@origin` or `@remotes`. It uses the sets of the start, see [current-repo.md](current-repo.md#placeholders). The session never reads `.git/config` again. A placeholder whose set is empty is an error with exit code 1 and nothing changes. The message is `@origin matches no repo in this session`. A plain rule is not checked.
+- MATCH can be a placeholder, `@origin` or `@remotes`. It uses the sets of the start, see [current-repo.md](current-repo.md#placeholders). A placeholder whose set is empty is an error with exit code 1 and nothing changes. The message is `@origin matches no repo in this session`. A plain rule is not checked.
 - The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. A rule added during a session is meant to apply now. At the end it would often sit behind a wider rule and never match.
 - A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
-- The first rule added to a session without a `github` section starts the list. From then on, denials say `no github rule matches` and no longer `no github section`.
-- The first rule also opens the few repo-less reads, such as `GET /user`, that are allowed whenever any rule exists, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
 
 ### remove github
 
 - Removes the rules whose match equals MATCH, compared without case.
 - MATCH is checked first, with the rules of `add github`. So `@Origin` is an error with exit code 2. A placeholder rule is removed by its match like any rule.
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
-- Rules from the config can be removed too. Removing the last rule leaves an empty list. Then only clone and fetch of public repos work. The command prints `No github rule is left. Only public repos can still be cloned and fetched`.
+- Rules from the config can be removed too. Removing the last rule leaves an empty list. The command prints `No github rule is left. Only public repos can still be cloned and fetched`.
 - A remove can widen access. The first matching rule wins, so a repo falls through to the next rule that matches. With the rules `myorg/secret read` and `myorg/* write`, removing `myorg/secret` gives `myorg/secret` write access. With `@origin read` in front of `@remotes write`, removing `@origin` gives the origin repo write access.
 
 What remove does not take back, an accepted risk:
@@ -449,41 +453,15 @@ github
 - A placeholder rule shows like any rule. It shows no set. The session log has the sets, see [current-repo.md](current-repo.md#placeholders).
 - Without a section and no added rule it shows `no github section`, like the deny message and the start line.
 
-### How the proxy sees it
-
-The proxy checks every request against the rules as they are when the request arrives. This holds for new requests on a connection that is already open. A change never closes a connection. The cache of node lookups is kept, it holds repo names and not decisions, see [github-proxy.md](github-proxy.md#graphql-mutations).
-
 ## SSH
 
-`add ssh ENTRY...` allows more `user@host` pairs. `remove ssh ENTRY...` takes them away. `list ssh` shows them.
-
-### Setup at start
-
-Every session starts the SSH agent filter, the relay, the env vars and the mounts, also with no SSH host at start, see [ssh.md](ssh.md). The allowlist is then empty.
-
-Why prepare always:
-
-- The env of a running container cannot change. A mount can be added, see [Directories](#directories). Without them, `add ssh` could only work in sessions that started with SSH hosts.
-- With an empty allowlist the filter denies every request, also the list of public keys. The container learns no key.
-- ssh in the container refuses unknown hosts by default, because the `ssh/` dir has an empty `known_hosts`. This is not the limit. The agent can override it with `-o` options and log in with a password. The filter is the real limit: no login with a key of the host agent.
-
-What it costs:
-
-- One more listener on the host loopback in every session, behind its own password.
-- The relay starts in every session.
-
-Relay failure:
-
-- stillsuit tells the start script whether the session has SSH hosts at start, with its first argument `required` or `optional`, see [image.md](image.md#the-ssh-relay).
-- With SSH hosts at start, a relay that does not start ends the session with exit code 122 before claude runs, see [cli.md](cli.md#exit-codes).
-- With an empty allowlist at start, a relay that does not start is not fatal. The start script prints a warning in the terminal and claude runs.
-- A later `add ssh` in such a session still changes the allowlist. The relay is not started again, so ssh in the container has no agent and every login with a key fails. Nothing more is exposed. stillsuit on the host cannot see the failure, so `add ssh` does not warn. Start a new session to use SSH.
+`add ssh ENTRY...` allows more `user@host` pairs. `remove ssh ENTRY...` takes them away. `list ssh` shows them. What a change does is in [ssh.md](ssh.md#changes-during-a-session).
 
 ### add ssh
 
 - Entries follow the rules of `--ssh-host`, see [cli.md](cli.md#ssh-hosts). A bad entry is an error with exit code 2.
-- The session runs the same checks as at start for the new entries, see [ssh.md](ssh.md#known-hosts-files): `ssh -G`, the known_hosts paths, the files and a usable key. A failed check is an error with exit code 1. The message is the same as at start.
-- The host agent is the one in `SSH_AUTH_SOCK` of the session process at start. The env of the command plays no part, unlike for `add aws`. If it was unset at start, or the agent does not answer, the add fails with exit code 1.
+- A new entry that fails a check is an error with exit code 1. The message is the same as at start.
+- When the [host agent](ssh.md#host-agent) of the session cannot be used, the add fails with exit code 1.
 - All entries of one command pass the checks, or nothing changes.
 - An entry that the session already has counts once. The command says it is already allowed.
 
@@ -492,37 +470,15 @@ Relay failure:
 - Removes the entries. Two entries are equal by the duplicate rule in [cli.md](cli.md#ssh-hosts).
 - An entry that the session does not have is an error with exit code 2. Nothing changes.
 - Entries from the config or from `--ssh-host` can be removed too.
-
-What remove does not take back, an accepted risk:
-
-- An ssh connection that is already open stays open. Removing an entry does not close it.
-- ssh connection sharing (`ControlMaster`) can open new sessions over such a connection without a new signature.
-- Changes made on the remote host stay, for example a new key in `authorized_keys`.
+- An open ssh connection stays open. What else a remove does not take back is in [ssh.md](ssh.md#changes-during-a-session).
 
 ### list ssh
 
 One line per entry, as written, with `config` or `added` and the number of host keys and CA keys found.
 
-### How the filter and the container see it
-
-- The filter checks every bind and every sign request against the allowlist and keys as they are when the request arrives. A bind accepted before a remove counts only for hosts that are still allowed.
-- The host keys and CA keys of a new entry come from its own files, read at the add. The keys of other entries do not change. They stay as read at start or at their add.
-- `@revoked` keys only grow. The revoked keys of every file read for an add apply to every allowed host from then on. A remove never drops a revoked key.
-- The session `ssh/known_hosts` is rewritten in place for every change. ssh in the container reads it on each connection. A connection during the rewrite can fail with a host key error. A retry works. This is accepted.
-
 ## GitLab
 
-`add gitlab MATCH PERMISSIONS` adds one rule. `remove gitlab MATCH...` removes rules. `list gitlab` shows the rules.
-
-GitLab enforces the rules through the scope of the session token, see [gitlab.md](gitlab.md). A token cannot change its scope. So every change mints a new token for the new rules and revokes the old one, see [gitlab.md](gitlab.md#changes-during-a-session).
-
-The rules are the only access, the current repo included, as for GitHub.
-
-### GitLab setup at start
-
-Every session with a `gitlab` section sets up GitLab in the container, also when nothing was minted at start: the `gitlab/` mount, `STILLSUIT_GITLAB_HOST`, `STILLSUIT_GITLAB_ROOT` with a context root, and the git config. The token file exists only while the session has a token. See [gitlab.md](gitlab.md#in-the-container).
-
-Why prepare always: the env of a running container cannot change. Without it, `add gitlab` could only work in sessions that minted a token at start.
+`add gitlab MATCH PERMISSIONS` adds one rule. `remove gitlab MATCH...` removes rules. `list gitlab` shows the rules. What a change does is in [gitlab.md](gitlab.md#changes-during-a-session).
 
 A session without a `gitlab` section has no host and no host token. `add gitlab` and `remove gitlab` then fail with exit code 1 and say that the session has no `gitlab` section. Add one to the config and start a new session.
 
@@ -532,7 +488,6 @@ A session without a `gitlab` section has no host and no host token. `add gitlab`
 - MATCH can be a placeholder, as for [add github](#add-github). It uses the sets of the start.
 - The new rule goes to the front of the list, so it wins over every older rule. `--last` puts it at the end. This is the same as for GitHub, see [add github](#add-github).
 - A rule with the same match, compared without case, is removed first. So `add` also changes the permission of an existing rule.
-- The session lists the projects again, matches them against the new rules, and mints a new token, see [gitlab.md](gitlab.md#changes-during-a-session).
 - A new rule that matches no project is an error with exit code 1. Nothing changes. The message names the match. This holds for a placeholder with an empty set too.
 - The command prints the number of projects per permission set of the new token.
 
@@ -542,30 +497,14 @@ A session without a `gitlab` section has no host and no host token. `add gitlab`
 - A MATCH that no rule has is an error with exit code 2. Nothing changes.
 - MATCH is checked first, as for [remove github](#remove-github). A placeholder rule is removed by its match like any rule.
 - Rules from the config can be removed too.
-- The session does not list the projects again. It uses the project list of the start or of the last kept add. A remove only takes rules away, so a new list could only add projects that no rule asked for at that time.
-- The session first deletes the token file and revokes the old token. Then it mints a new token for the rules that are left, see [gitlab.md](gitlab.md#on-remove). The agent has no GitLab token for a moment.
-- When no project is left for any rule, nothing is minted. The old token is revoked and the token file is deleted. The command prints `No gitlab project is left, the session has no GitLab token`.
+- When no project is left for any rule, the command prints `No gitlab project is left, the session has no GitLab token`, see [gitlab.md](gitlab.md#no-project-left).
 - A remove can widen access. The first matching rule wins, so a project falls through to the next rule that matches. With the rules `team/secret read` and `team/** write`, removing `team/secret` gives `team/secret` write access.
 
 ### Failures of a change
 
-`add gitlab` undoes a failed change:
-
-- The project list, the mint or the new token file fails, or the change runs out of its time budget: the change is undone. The rules and the old token stay as they were. The command exits 1 with the GitLab status and message, as at start, see [gitlab.md](gitlab.md#failures).
-- The revoke of the old token fails: the change stays. The command prints a warning with the name and id of the old token and exits 0. The old token stays valid until a later change or the stop step revokes it, see [gitlab.md](gitlab.md#on-add).
-
-`remove gitlab` fails closed:
-
-- The delete of the token file, the revoke of the old token, the mint or the new token file fails, or the change runs out of its time budget: the remove stays. stillsuit still revokes the old token and revokes a new token that was minted or may have been minted. It deletes the token file. When the delete was the failing step, it tries again, and empties the file when that fails too. The command exits 1 with the error of the session. The session ends it with "The session has no GitLab token until the next change", or with "The token file still holds the old token" when the file can be neither deleted nor emptied, see [gitlab.md](gitlab.md#on-remove).
-- When the revoke of the old token fails, nothing is minted. The command names the old token and its id. The old token stays valid at GitLab until a revoke succeeds. Every later GitLab change and the stop step retry it first.
-- The session has no GitLab token until the next change. The agent may lose access. When the revoke of the old token succeeds, it never gets wider access than the rules ask for. When the revoke fails, the token file is still deleted or emptied, but a copy the agent made stays usable, see [gitlab.md](gitlab.md#accepted-risks).
-
-For both, the host token is the one read at start. The env of the command plays no part, like for `add ssh`. A 401 gets one new read of the host token from `glab` and one retry, as at exit, see [gitlab.md](gitlab.md#host-token).
-
-What a change does not take back, an accepted risk:
-
-- The agent can have copied the old token. It stays valid until it is revoked, see above.
-- Clones, fetches, pushes and merge request changes that already happened, and anything the agent read.
+- An `add gitlab` that is undone exits 1 with the error, see [gitlab.md](gitlab.md#on-add) and [gitlab.md](gitlab.md#failures).
+- When only the revoke of the old token fails, `add gitlab` prints a warning with the name and id of the old token and exits 0.
+- A failed `remove gitlab` is not undone. It exits 1 with the error of the session, see [gitlab.md](gitlab.md#on-remove).
 
 ### list gitlab
 
