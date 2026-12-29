@@ -1,6 +1,6 @@
 # Session
 
-A session is one container run. Its scope comes from the config and the flags at start. While it runs, the developer can change its AWS profiles, GitHub rules, GitLab rules, SSH hosts, added dirs and egress list from the host, see [control.md](control.md). Changes end with the session. When `claude` exits, everything stillsuit set up is removed.
+A session is one container run. Its scope comes from the config and the flags at start. While it runs, the developer can change its AWS profiles, TFC teams, GitHub rules, GitLab rules, SSH hosts, added dirs and egress list from the host, see [control.md](control.md). Changes end with the session. When `claude` exits, everything stillsuit set up is removed.
 
 ## Start
 
@@ -61,7 +61,7 @@ One exception on NFS: another stillsuit process can have `.lock` open in the sho
 
 - `~/.local/state/stillsuit/sessions/<random>`, mode 0700. The `<random>` part is the session id. It names the container label and the GitLab token. The state dir is mode 0700 too. The `claude/` dir inside is mode 0711, see [container.md](container.md#nfs).
 - It is under the home dir, not the system temp dir, because podman machine on macOS does not share the temp dir.
-- It holds the generated files: the `aws/` dir, the `egress/` dir with the policy file (not with open egress), the GitLab `gitlab/` dir, the `ssh/` dir, the `mise/` and `mise-install/` dirs (only with global tools, see [container.md](container.md#host-global-tools)), `claude.json`, the managed settings, the `claude/` base dir and the empty `claude-memory/` dir.
+- It holds the generated files that [container.md](container.md#mounts) mounts, the `mise-install/` dir (only with global tools) and the `egress/` dir with the policy file (not with open egress).
 - It also holds `session.json` and the control socket `control.sock`, see [control.md](control.md). Neither is mounted. The session dir itself is never mounted, only the entries listed in [container.md](container.md#mounts).
 - Deleted at exit.
 - A lock (`flock` on `.lock` in the dir) is held for the whole session. A dead process frees it, which marks the session as dead.

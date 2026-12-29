@@ -279,7 +279,7 @@ A failure in any step keeps the change and leaves the session without a token:
 - The command exits 1. git and `glab` then have no token, as in a session that minted nothing at start. A later change can mint again.
 - The error ends with "The session has no GitLab token until the next change". When the file can be neither deleted nor emptied, it ends with "The token file still holds the old token" instead.
 
-So the agent may have no GitLab access for a moment, during a remove or after a failed one. When the revoke of the old token succeeds, it never has wider access than the rules ask for. When the revoke fails, the token file is still deleted, so git and `glab` lose the token. A copy the agent made stays usable, see [Accepted risks](#accepted-risks).
+So the agent may have no GitLab access for a moment, during a remove or after a failed one. When the revoke of the old token succeeds, it never has wider access than the rules ask for. When the revoke fails, a copy the agent made stays usable, see [Accepted risks](#accepted-risks).
 
 ### No project left
 
@@ -417,7 +417,7 @@ Basic auth works with user `oauth2` and the token. Not verified: whether the tok
 | an add fails to list, mint or write, or runs out of time | the add is undone, the old token stays, exit 1 for the command, see [On add](#on-add) |
 | the write of the new token file fails during an add, and so does the write back of the old token | the file is deleted, the add is undone, exit 1. The session has no token in the container until the next change |
 | the revoke of the old token after an add fails | one warning line, the add stays, the record stays for the next change or the stop step |
-| a remove fails to delete the file, revoke the old token, mint or write, or runs out of time | the remove stays, the token file is deleted, a new token is revoked, exit 1. A failed revoke keeps the record of the old token for the next change or the stop step. The session has no token in the container until the next change, see [On remove](#on-remove) |
+| a remove fails to delete the file, revoke the old token, mint or write, or runs out of time | the remove stays, the token file is deleted or emptied, a new token is revoked, exit 1. A failed revoke keeps the record of the old token for the next change or the stop step. The session has no token in the container until the next change, see [On remove](#on-remove) |
 | cleanup at start fails | one warning line per record, the start goes on |
 
 Errors and log lines never hold a token. They may hold the token name, the token id and the GitLab message. The log writer scrubs every session token minted in the session and every host token read from `glab`, at start, during a change and at exit, from every line, as it does for the GitHub token.
@@ -445,7 +445,7 @@ The session log gets:
 | `read_user` lets the agent read the developer's own profile through `GET /user`. | `glab` needs it for `@me`, `repo clone` and more. It covers the developer only, not other users. |
 | Projects created during the session are not covered until the next start or the next `add gitlab`. | Rules become project ids at start and at each add. A remove reuses the last list. Reusing the list never adds a project. |
 | One inactive `stillsuit-<session id>` token per session, and one more per change, stays in the developer's token list. | GitLab cannot delete tokens, only revoke them. The UI hides inactive tokens by default. |
-| After a change, the old token stays valid at GitLab when its revoke fails, until a later revoke succeeds. After a remove, the token file is still deleted, so git and `glab` lose the token. A copy the agent made stays usable. A `remove gitlab` does not take back access the agent already used. | An add warns, a remove fails with exit 1 and leaves the session without a token. Every later change and the stop step retry the revoke first. The token still expires after at most 48 hours. Remove narrows what comes next, as for GitHub. |
+| After a change, the old token stays valid at GitLab when its revoke fails, until a later revoke succeeds. After a remove, a copy the agent made stays usable. A `remove gitlab` does not take back access the agent already used. | An add warns, a remove fails with exit 1 and leaves the session without a token. Every later change and the stop step retry the revoke first. The token still expires after at most 48 hours. Remove narrows what comes next, as for GitHub. |
 | A failed `remove gitlab` leaves the session without a GitLab token until the next change. A successful one leaves it without a token for a moment. | A remove fails closed. The agent may lose access for a while. When the revoke of the old token succeeds, it never gets wider access than the rules ask for. |
 | `http.<url>.*` settings in git use the most specific URL, unlike credential helpers. A repo config such as `http.<base>/group/.followRedirects=true` overrides the stillsuit entry. | Only the agent can write repo config, and it can read the token anyway. |
 

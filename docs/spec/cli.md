@@ -226,7 +226,6 @@ An empty list, or no key, means no SSH access. The meaning of an entry is in [ss
 
 - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (and the lowercase names) are respected, see [container.md](container.md) and [github-proxy.md](github-proxy.md).
 - `SSH_AUTH_SOCK` names the host ssh-agent. The session reads it once at start. The preflight checks it only when SSH hosts are set. A later `add ssh` uses the value from the start, see [ssh.md](ssh.md#host-agent).
-- No other variable changes stillsuit.
 
 ## Exit codes
 
@@ -288,7 +287,7 @@ The host global mise config feeds the global tools of every project, see [contai
 
 ## Preflight
 
-Before any side effect or slow step, stillsuit checks the host. It prints one line per problem and exits 1. The pin check runs first. A pin error ends the start alone, before the other checks:
+Before any slow step, stillsuit checks the host. It prints one line per problem and exits 1. The pin check runs first. A pin error ends the start alone, before the other checks:
 
 - podman is missing or not usable (for example the podman machine is stopped). On Linux the same `podman info` call reads the podman storage dirs, and the preflight checks the project dir and the added dirs against them. A hit exits 2, see [Refused dirs](#refused-dirs)
 - a `ro` added dir has a mount below it: a host mount on Linux, a share of the podman machine on macOS. On macOS the shares are read only when there is a `ro` added dir, and a failed read is a problem too. See [container.md](container.md#host-mounts-below-a-ro-dir)

@@ -467,7 +467,7 @@ The lookup goes upstream like a forwarded request, through the same transport an
 | Mutation | Id field in `input` | Node type | Used by |
 | --- | --- | --- | --- |
 | `createPullRequest` | `repositoryId` | Repository | `gh pr create` (title, body, base, head, draft, maintainer can modify) |
-| `updatePullRequest` | `pullRequestId` | PullRequest | `gh pr edit` with title, body, base or milestone, `gh pr create` to set labels, milestone, projects or assignees, `gh issue edit` on a PR number |
+| `updatePullRequest` | `pullRequestId` | PullRequest | `gh pr edit` with title, body, base or milestone, `gh pr create` to set labels and milestone, `gh issue edit` on a PR number |
 | `closePullRequest` | `pullRequestId` | PullRequest | `gh pr close`, `gh issue close` on a PR number |
 | `reopenPullRequest` | `pullRequestId` | PullRequest | `gh pr reopen`, `gh issue reopen` on a PR number |
 | `convertPullRequestToDraft` | `pullRequestId` | PullRequest | `gh pr ready --undo` |
@@ -483,7 +483,7 @@ The list is the minimum for creating and editing PRs, issues and comments. The "
 
 ## Deny messages
 
-A denied request gets status 403. The reason says which rule or missing permission caused the denial.
+A denied request gets status 403. The reason says why the request is denied.
 
 - Git protocol requests on `github.com` get the reason and a newline as `text/plain; charset=utf-8`. git prints a 403 body only when it is text/plain.
 - Everything else in an intercepted connection gets a JSON body in the GitHub error format, `{"message": "<reason>"}`, with `Content-Type: application/json; charset=utf-8`. `gh api` and other clients parse the body, so they show the reason.
@@ -517,8 +517,8 @@ stillsuit: denied by GitHub proxy: GET /orgs/o/repos, could not tie the request 
 ```
 
 - Rules are counted from 1 in the order of the session list. It starts as the config list and changes with `stillsuit add github` and `remove github`. The text shows the number and the `match` value. A placeholder rule shows its placeholder: `POST /repos/me/app/releases needs permission write, rule 2 (@remotes) grants read`.
-- The last form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
-- The other forms are for requests that a table lists and that are tied to a repo. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule matched with too little. `no github rule matches` and `no github section` mean that no rule covers the repo. No deny message names a remote.
+- The `no rule allows PUT ...` form is for a request that no table lists, such as a pull request write. Its rule name is `rest-write` for REST writes. It names no config rule.
+- `no github rule matches`, `no github section` and the `needs permission` form with a rule number are for requests that a table lists. `no github rule matches` and `no github section` come first. `needs permission` comes when a rule matched with too little. `no github rule matches` and `no github section` mean that no rule covers the repo. No deny message names a remote.
 - `and GitHub refused it without a token` follows only on a clone or fetch. The text does not tell whether the repo is private, missing or throttled.
 - A GraphQL query names the repo of the root that failed.
 - A repo found by the node lookup, for a mutation or a node id of a query, is not named. The text names the node id instead: `POST /graphql, no github rule matches the repo of node <id>`. Otherwise any node id would tell the client the name of a private repo the token can see. The repo is in the `lookup` line of the session log, which the container cannot read.

@@ -163,7 +163,7 @@ For each server, at the end of step 8 of [session.md](session.md#start), after t
   A refresh that failed for another reason than a rejected grant, such as a network error, names the reason instead.
 - A missing or failed login never ends the start.
 - With at least one offered server, stillsuit starts the MCP proxy at the front of step 12, before it prepares the Claude dir. The Claude dir needs its port and key. It prints one line with the offered names.
-- A proxy that cannot listen ends the start with exit 1, like the GitHub proxy in step 13.
+- A proxy that cannot listen ends the start with exit 1.
 - Stop step 3 stops the MCP proxy with the GitHub proxy and the SSH agent filter.
 
 Servers are fixed at start. There is no `mcp` kind for `add`, `remove` or `list`, because claude reads its MCP config only at start. A server that was skipped needs a login and a new session.

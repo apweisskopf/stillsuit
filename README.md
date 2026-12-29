@@ -235,7 +235,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 ## GitHub
 
-The rules are built for git and `gh`. Writes are allowed only the way `gh` makes them. The same write as a raw REST call with `gh api` is denied.
+The rules are built for git and `gh`. Writes are allowed only the way `gh` makes them.
 
 Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included, except clone and fetch of public repos. That holds for the repo in the current dir too, see [Current repo](#current-repo).
 
@@ -260,9 +260,9 @@ What to watch out for:
 - GraphQL queries are checked against a list of the fields `gh` reads. A new `gh` version can need a field the list does not have yet. The command then fails with `denied by GitHub proxy`.
 - git, tools that call git, and `gh` use the proxy. A plain `curl https://api.github.com` does not and fails with an auth error.
 - Any process in the container can use the proxy. The rules are the only limit for your token.
-- SSH remotes for github.com are rewritten to HTTPS, so they work through the proxy.
+- The usual SSH remotes for github.com are rewritten to HTTPS, so they work through the proxy.
 - A renamed repo must be used under its new name.
-- A denied request shows `stillsuit: denied by GitHub proxy: ...` and the reason. It names the config rule when one matched.
+- A denied request shows `stillsuit: denied by GitHub proxy: ...` and the reason.
 
 Details: [docs/spec/github-proxy.md](docs/spec/github-proxy.md).
 
@@ -289,8 +289,8 @@ Set the `gitlab` section and log in with `glab auth login --hostname gitlab.exam
 - `write`: also push, and create, edit and comment on merge requests. Issues are not covered.
 - At start, stillsuit mints a token for the matching projects. Only projects you are a member of are covered. Membership through a group counts. It revokes the token at exit.
 - The agent can read and copy the token. It lives 24 to 48 hours. A longer session loses GitLab access. Quit and run `stillsuit -- --resume`.
-- One inactive `stillsuit-<id>` token per session stays in your token list.
-- Projects created during the session are not covered until the next start.
+- One inactive `stillsuit-<id>` token per session, and one per change, stays in your token list.
+- Projects created during the session are not covered until the next start or the next `stillsuit add gitlab`.
 - A push is not checked. Protected branches and tags are the guard.
 
 ## TFC
@@ -405,7 +405,7 @@ set -g set-clipboard on
 
 ## Upstream proxy
 
-`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container as they are. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.
+`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected. They are passed into the container. If a proxy URL holds a user name and password, the agent can read them. Keep proxy credentials out of the proxy URL.
 
 The proxy needs an [egress](#egress-filter) entry with its port, such as `localhost:3128`.
 

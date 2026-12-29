@@ -411,7 +411,6 @@ Rules:
 - A `ro` added dir that contains the project dir does not replace it. The project dir gets its own `rw` mount on top. The same holds for any added dir inside another one with another mode, see [cli.md](cli.md#added-dirs).
 - A `ro` added dir gets a plain podman `ro` bind. podman binds recursively, but the read-only flag does not reach mounts below the dir. These would stay writable, so stillsuit refuses such a dir, see [Host mounts below a ro dir](#host-mounts-below-a-ro-dir).
 - The agent cannot remount a `ro` dir writable. The container runs with `--cap-drop=ALL` and `--security-opt=no-new-privileges`. In a user namespace that the agent creates, the kernel locks the read-only flag of the mounts it inherits.
-- This needs tests on macOS with podman machine and on Linux.
 - An added dir under `HOME` sits on top of the `HOME` volume like the project dir. Implicit parent dirs that podman creates for it are root-owned, see [Home dir](#home-dir).
 - Symlinks of the top-level entries are resolved on the host. A symlink inside `skills/` and similar dirs that points outside `~/.claude` is dead in the container.
 - Mount targets inside the session `claude/` dir are created on the host by stillsuit, as the developer. If podman created them, they would belong to the subuid of container root and the session dir could not be deleted on Linux.
@@ -673,6 +672,7 @@ The text says:
 - use `gh` and `glab`, never raw API calls or other clients
 - other local repos are not mounted, so ask for them instead of cloning
 - what each denial looks like
+- for a one-off as root, the user can run `stillsuit exec --root` on the host
 - on a denial, stop and give the user the exact `stillsuit add ...` command, or say that none allows it
 - ask for an ephemeral Linux VM when the task needs a full Linux system
 - `/etc/stillsuit/info/list.txt` shows what the session has now
@@ -746,7 +746,7 @@ SSH to the allowed hosts goes out directly, like all other traffic. Each SSH hos
 `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` of the host are respected.
 
 - The container gets `HTTP_PROXY` and `HTTPS_PROXY` (both cases) for all non-GitHub traffic.
-- A loopback host in a proxy URL (`localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`) is rewritten to `host.containers.internal`. Whether the container can reach such a proxy is untested, see [../testing.md](../testing.md).
+- A loopback host in a proxy URL (`localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`) is rewritten to `host.containers.internal`.
 - `NO_PROXY` and `no_proxy` get the same value. It comes from `NO_PROXY`, else `no_proxy`. The entries `github.com`, `api.github.com`, `uploads.github.com`, `.github.com` and `*.github.com` are removed, so git always uses the GitHub proxy. `host.containers.internal` is added. It covers the MCP proxy, so claude reaches it directly.
 - Nothing is set when the host has no proxy variable. A host `NO_PROXY` alone is not passed.
 - If the upstream proxy inspects TLS, set `proxy_ca_file`, see [image.md](image.md).
@@ -768,7 +768,7 @@ SSH to the allowed hosts goes out directly, like all other traffic. Each SSH hos
 
 ### Linux
 
-Default pasta does not reach a `127.0.0.1` listener on the host. `host.containers.internal` resolves to `169.254.1.2` and the connection is refused. So on Linux stillsuit always adds:
+Default pasta does not reach a `127.0.0.1` listener on the host. `host.containers.internal` resolves to `169.254.1.2` and the connection is refused. So on Linux stillsuit always adds these args, to the egress filter holder or, with open egress, to the containers:
 
 ```
 --network pasta:--map-host-loopback,169.254.1.2

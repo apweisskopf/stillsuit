@@ -10,10 +10,11 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 - Current repo: rules name the repos behind the remotes of the current dir with the placeholders `@origin` and `@remotes`. The first matching rule decides, as for any repo. There is no implicit access. Without a rule the current repo is like any other repo, see [current-repo.md](current-repo.md).
 - GitLab: git over HTTPS and `glab` for one self-hosted host, `read` or `write` per project. `write` adds push and merge request creation, edits and comments. GitLab enforces it through a fine-grained token minted per session, see [gitlab.md](gitlab.md).
 - AWS: role credentials for chosen profiles
+- TFC: team tokens for chosen teams, see [tfc.md](tfc.md)
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
 - Network: blocked by default. The `egress` list opens targets by name or address, see [egress.md](egress.md).
 - Claude Code: works with a regular Anthropic subscription
-- Session control: change AWS profiles, GitHub rules, GitLab rules, SSH hosts, added dirs and the egress list of a running session from the host, and open a shell in its container, see [control.md](control.md)
+- Session control: change AWS profiles, TFC teams, GitHub rules, GitLab rules, SSH hosts, added dirs and the egress list of a running session from the host, and open a shell in its container, see [control.md](control.md)
 - Works with and without an upstream proxy
 - macOS and Linux hosts, podman only (no docker)
 
@@ -31,7 +32,7 @@ One Go binary on the host does everything. It starts the container and serves it
 
 The host needs podman, gh, the `claude` CLI, for AWS profiles AWS CLI v2 and, with a `gitlab` section, glab.
 
-Details are in [cli.md](cli.md), [current-repo.md](current-repo.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [egress.md](egress.md), [gitlab.md](gitlab.md), [mcp.md](mcp.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
+Details are in [cli.md](cli.md), [current-repo.md](current-repo.md), [control.md](control.md), [github-proxy.md](github-proxy.md), [egress.md](egress.md), [gitlab.md](gitlab.md), [mcp.md](mcp.md), [ssh.md](ssh.md), [credentials.md](credentials.md), [tfc.md](tfc.md), [image.md](image.md), [container.md](container.md) and [session.md](session.md).
 
 ## Threat model
 
@@ -41,7 +42,7 @@ What stillsuit protects:
 
 - The GitHub token never enters the container. The proxy on the host adds it to requests that a rule allows.
 - The developer's GitLab host token stays on the host. Only a short-lived session token, scoped by GitLab to the configured projects, enters the container.
-- The CA private key, the SSO session and the `gh` and `glab` login data stay on the host.
+- The CA private key, the SSO session, the `terraform login` token and the `gh` and `glab` login data stay on the host.
 - SSH private keys stay in the host ssh-agent. The agent filter signs only logins for allowed `user@host` pairs.
 - Host files outside the mounts are not visible.
 - The container and the mise install step have no network access by default. They reach only the stillsuit services on the host and the targets on the `egress` list, see [egress.md](egress.md).
@@ -50,7 +51,7 @@ What stillsuit protects:
 What stillsuit does not protect:
 
 - Anything the container can read can be sent out, also what it reads from the GitHub proxy and from MCP servers. It can go to every target on the `egress` list, and with the list `["*"]` to every host, see [egress.md](egress.md#accepted-risks). DNS query names can still leave the session.
-- Credentials that the container holds (AWS role credentials, GitLab session token, Claude token) can be copied.
+- Credentials that the container holds (AWS role credentials, TFC team tokens, GitLab session token, Claude token) can be copied.
 - Anything the agent writes to the project dir or to an added dir.
 - Anything an allowed SSH login can do on the remote host.
 
@@ -88,7 +89,7 @@ These are project decisions. Do not raise them again without new facts.
 | GraphQL `repository(owner, name) { issue(number) }` follows transfers. An issue moved out of a repo that a rule matches can be read through the old repo and number, even when no rule matches its new repo. | Like renames. The proxy sees only the names in the request and does not filter responses. The old repo must still match a rule. |
 | A `gh` or `glab` version pinned in a mise config is ignored. The wrappers always run the binary of the image. | A mise `gh` or `glab` would run without the dummy token and the GitHub proxy, or without the GitLab token. See [image.md](image.md#wrappers-and-mise). Later: run the version that mise resolves, see the [roadmap](../roadmap.md). |
 | Any process in the container can use the GitHub proxy. | The rules are the limit, not the choice of `git` and `gh`. The proxy password only keeps out host processes and other containers. |
-| Proxy URLs with a user name and password are passed into the container as they are. | Proxy credentials in the URL are a user choice. |
+| Proxy URLs are passed into the container with their user name and password. | Proxy credentials in the URL are a user choice. |
 | The Claude token is an env var, so every child process of the agent inherits it. | It cannot be stripped. Revoke and replace instead, see [credentials.md](credentials.md). |
 | AWS credentials outlive the session until they expire and cannot be revoked early. | They expire with the permission set session duration. The developer picks a narrow profile. |
 | The `env` block of the host Claude `settings.json` also applies in the container. It can override variables that stillsuit sets and break it. | stillsuit does not warn. The agent can change its own env anyway, so pinning gains nothing. |

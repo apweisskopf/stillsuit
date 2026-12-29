@@ -180,7 +180,7 @@ Mounts, both read-only:
 Nothing is mounted at `~/.ssh`, and the host `~/.ssh` is never mounted. ssh finds `~/.ssh` through the passwd entry, which podman writes and which can differ from `HOME`.
 
 - ssh in the container connects only to hosts in `known_hosts`. Any other host fails at once with a host key error. There is no prompt.
-- The agent can override this with `-o` options. That gains nothing. The filter checks the host key on its own, see [Binds](#binds).
+- The agent can override this with `-o` options. That gains no key login. The filter checks the host key on its own, see [Binds](#binds).
 - ssh in the container refuses a revoked key or certificate with a host key error, before it asks the agent.
 - ssh in the container checks a host certificate on its own too. Its checks can differ from the filter's, for example in an older OpenSSH. A certificate that ssh accepts and the filter denies ends in a failed login, with the reason in the session log.
 - ssh connects directly. stillsuit sets no `ProxyCommand`. Behind an upstream proxy that blocks direct connections, ssh fails.

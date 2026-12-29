@@ -50,15 +50,19 @@ The values per kind:
 
 ```
 stillsuit add aws [PROFILE...]
+stillsuit add tfc ORG/TEAM
 stillsuit add github [--last] [MATCH PERMISSIONS]
 stillsuit add gitlab [--last] [MATCH PERMISSIONS]
 stillsuit add ssh [USER@HOST[:PORT]...]
 stillsuit add dir [PATH[:ro|:rw]...]
+stillsuit add egress [ENTRY...]
 stillsuit remove aws [PROFILE...]
+stillsuit remove tfc ORG/TEAM
 stillsuit remove github [MATCH...]
 stillsuit remove gitlab [MATCH...]
 stillsuit remove ssh [USER@HOST[:PORT]...]
 stillsuit remove dir [PATH...]
+stillsuit remove egress [ENTRY...]
 ```
 
 Reserved command words: `add`, `list`, `remove`, `exec`, `ps`, `prune`, `login` and `init`.
@@ -140,6 +144,7 @@ A missing value is asked for in a terminal:
 | `add gitlab` | the match, then a menu of the permission sets |
 | `add ssh` | one entry as a line |
 | `add dir` | one path as a line. It takes the mode suffix, as in `PATH:rw` |
+| `add egress` | one entry as a line |
 | `remove` | a menu of everything the session has, with the kind in front of each item |
 | `remove aws` | a menu of the session profiles |
 | `remove tfc` | nothing. The value is required, see [tfc](#tfc) |
@@ -147,8 +152,9 @@ A missing value is asked for in a terminal:
 | `remove gitlab` | a menu of the session rules |
 | `remove ssh` | a menu of the session entries |
 | `remove dir` | a menu of the added dirs, each with its mode |
+| `remove egress` | a menu of the entries |
 
-The kind menus of `add` and `remove` show `aws`, `github`, `gitlab`, `ssh` and `dir`. They leave `tfc` out, because it has no prompt. One more exception is below. The `remove` menu shows the kind in front of each item:
+The kind menu of `add` shows `aws`, `github`, `gitlab`, `ssh`, `dir` and `egress`. It leaves `tfc` out, because it has no prompt. One more exception is below. The `remove` menu shows the kind in front of each item and lists no TFC teams:
 
 ```
 aws     dev
@@ -405,7 +411,7 @@ Accepted risk: a remove from two profiles to one creates a default. The agent th
 - A session with [open egress](egress.md#what-it-does) fails `add egress` and `remove egress` with exit code 1. A failed apply exits with code 1 and keeps the list.
 - `remove egress` without a value shows a menu of the entries, like `remove ssh`.
 - `list egress` shows one line per entry with `config` or `added`, then `deny log:` and the deny log dir. An empty list shows `none, all network access is blocked` in place of the entries. A session with open egress shows only `egress is open`.
-- `egress` is in the kind menus of `add` and `remove` in every session, after `dir`. `ps` has no column for it.
+- `egress` is in the kind menu of `add` in every session, after `dir`. `ps` has no column for it.
 
 ## GitHub
 
@@ -551,7 +557,7 @@ A session without a `gitlab` section has no host and no host token. `add gitlab`
 
 `add gitlab` undoes a failed change:
 
-- The project list, the mint or the new token file fails, or the change runs out of its time budget: the change is undone. The rules and the old token stay as they were. The command exits 1 with the GitLab status and message, as at start, see [gitlab.md](gitlab.md#failures).
+- The project list, the mint or the new token file fails, or the change runs out of its time budget: the change is undone, see [gitlab.md](gitlab.md#on-add). The command exits 1 with the GitLab status and message, as at start, see [gitlab.md](gitlab.md#failures).
 - The revoke of the old token fails: the change stays. The command prints a warning with the name and id of the old token and exits 0. The old token stays valid until a later change or the stop step revokes it, see [gitlab.md](gitlab.md#on-add).
 
 `remove gitlab` fails closed:

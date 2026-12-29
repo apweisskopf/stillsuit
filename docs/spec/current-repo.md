@@ -2,7 +2,7 @@
 
 The repos behind the remotes of the current dir are ordinary rule targets. A rule names them with a placeholder, `@origin` or `@remotes`, see [Placeholders](#placeholders). The first matching rule decides, for the current repo like for any other repo. There is no implicit access. Without a rule the current repo is like any other repo.
 
-By default `stillsuit init` adds `{ "match": "@origin", "permissions": "read" }` to the `github` list to read the repo it starts in, see [cli.md](cli.md#init). On GitHub, a rule that matches a repo also opens the few reads that are not tied to a repo, such as `GET /user`, see [github-proxy.md](github-proxy.md#how-a-request-is-tied-to-a-repo).
+By default `stillsuit init` adds `{ "match": "@origin", "permissions": "read" }` to the `github` list to read the repo it starts in, see [cli.md](cli.md#init).
 
 The project dir is mounted, so the agent can edit `.git/config` and point a remote at another repo. A pins file on the host guards against this, see [Pins](#pins).
 
@@ -209,7 +209,7 @@ At every later start, stillsuit checks each remote URL on GitHub or, with a `git
 - Remotes on other hosts and removed remotes never fail. Without a `gitlab` section, every GitLab host counts as another host. The entry still holds those URLs.
 - The check never changes the entry. There are no prompts and no merging.
 
-A failed check ends the start with exit code 1, before any side effect. The one exception is the second of two first starts, see [Concurrent starts](#concurrent-starts). All failing remotes are listed in one message:
+A failed check ends the start with exit code 1, before any side effect other than the session log. The one exception is the second of two first starts, see [Concurrent starts](#concurrent-starts). All failing remotes are listed in one message:
 
 ```
 stillsuit: the remotes of /work/app changed since they were pinned
@@ -243,7 +243,7 @@ Deleting the whole file is not the same. It trusts the current remotes of every 
 
 - A write takes an exclusive lock on `~/.config/stillsuit/pins.lock`, reads the file again, adds the entry, writes a temp file in the same dir and renames it. A reader never sees half a file.
 - The write waits for the lock up to 10 seconds. After that the start fails with exit code 1, and the message names the lock file.
-- Two first starts in the same dir: the second one finds the entry of the first under the lock. It does not write and compares with that entry instead, in step 5 of [session.md](session.md#start). A mismatch fails the start with exit code 1 and the message of [Later starts](#later-starts). At that point the lock file may already exist. It is the only side effect.
+- Two first starts in the same dir: the second one finds the entry of the first under the lock. It does not write and compares with that entry instead, in step 5 of [session.md](session.md#start). A mismatch fails the start with exit code 1 and the message of [Later starts](#later-starts). At that point the lock file may already exist. It is the only side effect besides the session log.
 - The lock call fails with `ENOLCK`, `EOPNOTSUPP`, `ENOTSUP` or `ENOSYS` when the file system has no working locks, for example on some NFS homes. The write then runs without the lock. Two first starts in different dirs at the same time can then lose one entry. That dir is pinned again at its next start.
 - Any other error of the lock call fails the start with exit code 1.
 - The lock file has mode 0600. A looser mode is set to 0600. A lock file that is a symlink fails the start with exit code 1.

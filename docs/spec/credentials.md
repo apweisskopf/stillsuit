@@ -7,6 +7,8 @@
 | GitLab host token | never | the `glab` login on the host, in host memory during the session |
 | GitLab session token | yes, at most 48 hours | the session dir, read-only mount. Its id is kept in the state dir |
 | AWS role credentials | yes, short-lived | the session dir, read-only mount |
+| TFC personal token | never | the `terraform login` file on the host, and host memory during the session |
+| TFC team token | yes, 12 hours | the session dir, read-only mount |
 | Claude Code token | yes, 1 year | `~/.config/stillsuit/claude-token` on the host |
 | SSH private keys | never | the host ssh-agent, behind the SSH agent filter |
 | MCP OAuth tokens and client secret | never | `~/.local/state/stillsuit/mcp/<name>.json` on the host, and host memory during the session |
