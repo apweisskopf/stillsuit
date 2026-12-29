@@ -86,15 +86,6 @@ Public repos can be cloned and fetched without a rule. This is for submodules an
 - When GitHub answers 401, 403, 404 or 429, the client gets a deny, see [Deny messages](#deny-messages). The status, headers and body of GitHub do not pass. The repo can be private or missing, or GitHub throttles requests without a token.
 - Any other answer passes as for a repo with a rule.
 
-### Placeholder rules
-
-A placeholder rule names the GitHub repos behind the remotes of the current dir, see [current-repo.md](current-repo.md#placeholders). The sets are fixed at start.
-
-- `@origin` covers the repos behind the remote `origin`, `@remotes` the repos behind every remote.
-- It is an ordinary rule. It has a number, and the first matching rule decides. A wildcard rule in front of it wins for the current repo.
-- In deny messages it shows its match, for example `rule 2 (@remotes) grants read`. In log lines it shows as `cfg=<n>` like any rule.
-- `@remotes write` gives write to upstream too. For a fork, write `@origin write` then `@remotes read`.
-
 ### Changes during a session
 
 `stillsuit add github`, `remove github` and `list github` change and show the rules of a running session, see [control.md](control.md#github).
@@ -107,7 +98,7 @@ A placeholder rule names the GitHub repos behind the remotes of the current dir,
 - Rule numbers in deny messages and in `cfg=<n>` log lines refer to the list at the time of the request. The log shows the whole list after each change.
 - The node lookup cache stays. It holds repo names, not decisions.
 - Nothing is written back to the config file.
-- A remove does not take back what already happened: clones, fetches, pushes and anything the agent read. This is an accepted risk, see [control.md](control.md#remove-github).
+- What a remove does not take back is in [control.md](control.md#remove-github).
 
 ### How a request is tied to a repo
 

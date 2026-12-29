@@ -101,7 +101,7 @@ The current repo is the repo of whatever dir you start stillsuit in. init never 
 ```
 
 - `egress` lists what the container reaches. It is required. Without an entry stillsuit stops at the start and names the config file. The first entry is all Claude Code needs to run. The three GitHub hosts are for tools that mise downloads from GitHub. Every other host needs an entry, such as package registries and the download hosts of your mise tools, see [Egress filter](#egress-filter). Behind an upstream proxy, list the proxy, for example `localhost:3128`.
-- `github` gives access to the repo in the current dir. `write` also lets it push. Without a rule the agent can only clone and fetch public repos. Other remotes, like the upstream of a fork, get no other access until you add a rule such as `@remotes read`, see [Config file](#config-file). With `write` and a direct clone, `origin` is the shared repo and the agent can push to it. Branch protection on the server guards that.
+- `github` gives access to the repo in the current dir. `write` also lets it push. Other remotes, like the upstream of a fork, need a rule of their own for more than clone and fetch of a public repo, such as `@remotes read`, see [Config file](#config-file). With `write` and a direct clone, `origin` is the shared repo and the agent can push to it. Branch protection on the server guards that.
 
 Then run `stillsuit` in a project dir. On the first run it does three things:
 
@@ -224,7 +224,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 | Key | Meaning |
 | --- | --- |
-| `github` | Ordered rules. The first match wins. No match means only clone and fetch, and only if the repo is public. That holds for the repo in the current dir too. See [Current repo](#current-repo). |
+| `github` | Ordered rules for repos. See [GitHub](#github). |
 | `gitlab` | One self-hosted host and ordered rules for projects. `rules` is optional. No key means GitLab is off. |
 | `aws_profiles` | AWS profiles used when no `--aws-profile` flag is given. Flags replace this list. |
 | `tfc_teams` | TFC teams as `ORG/TEAM`, used when no `--tfc-team` flag is given. Flags replace this list. |
@@ -237,7 +237,7 @@ Menus, `ps` columns and exit codes are in [docs/spec/control.md](docs/spec/contr
 
 The rules are built for git and `gh`. Writes are allowed only the way `gh` makes them.
 
-Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. A repo with no matching rule is denied, reads included, except clone and fetch of public repos. That holds for the repo in the current dir too, see [Current repo](#current-repo).
+Each rule has `match` (`owner/repo`, `*` as wildcard, case ignored) and `permissions`. The first match wins. A repo with no matching rule is denied, reads included, except clone and fetch of public repos. That holds for the repo in the current dir too, see [Current repo](#current-repo).
 
 - `read`: clone, fetch, REST reads and GraphQL queries.
 - `write`: also push, releases, and create, edit, close, reopen and comment on PRs and issues through `gh`.
@@ -268,7 +268,7 @@ Details: [docs/spec/github-proxy.md](docs/spec/github-proxy.md).
 
 ## Current repo
 
-A rule names the repos of the current dir with a placeholder as its `match`. Without a rule it is like any other repo: clone and fetch work if it is public, nothing else does. The config to start with is in [First run](#first-run).
+A rule names the repos of the current dir with a placeholder as its `match`. Without a rule it gets no more than any other repo. The config to start with is in [First run](#first-run).
 
 - `@origin` stands for the repos behind the `origin` remote, `@remotes` for the repos behind every remote. Both work in `github` and `gitlab` rules, for example `@origin read` under `gitlab.rules`.
 - Add `@remotes read` to also read the other remotes, like upstream.

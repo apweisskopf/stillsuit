@@ -109,7 +109,7 @@ The developer's own GitLab token is the host token. It comes from `glab` only, l
 
 - At start, if GitLab rejects the host token with 401, the error says to run `glab auth status --hostname <host>`, which refreshes it, and to try again.
 - At exit, the session may have outlived the token read at start. If the revoke gets 401, stillsuit reads the token from `glab` again, with the same rules and timeout as in the preflight, and retries the revoke once. If that fails too, the record stays for the next start, see [Revoke at exit](#revoke-at-exit).
-- A change during the session does the same. If a call gets 401, stillsuit reads the token from `glab` again and retries that call once. The new host token is kept for later calls.
+- A change during the session uses the token read at start. The env of the command plays no part. If a call gets 401, stillsuit reads the token from `glab` again and retries that call once. The new host token is kept for later calls.
 
 ## Host API calls
 
@@ -274,7 +274,7 @@ A failure in any step keeps the change and leaves the session without a token:
 
 - The rules stay as changed.
 - When the file cannot be deleted in step 2, the remove still revokes the old token. Then it tries the delete again. When that fails too, it empties the file. Then the remove fails.
-- When the revoke of the old token fails, nothing is minted. The record of the old token stays for the next change or the stop step. The old token stays valid at GitLab until a revoke succeeds.
+- When the revoke of the old token fails, nothing is minted. The command names the old token and its id. The record of the old token stays for the next change or the stop step. The old token stays valid at GitLab until a revoke succeeds.
 - When the mint or the write fails, a new token that was minted or may have been minted is revoked as at exit. The file is deleted.
 - The command exits 1. git and `glab` then have no token, as in a session that minted nothing at start. A later change can mint again.
 - The error ends with "The session has no GitLab token until the next change". When the file can be neither deleted nor emptied, it ends with "The token file still holds the old token" instead.
@@ -301,7 +301,7 @@ The session token reaches the container as a file, the same way as the AWS crede
 - stillsuit writes it to `<session>/gitlab/token`, mode 0600, in a dir with mode 0700, right after the mint. It holds only the token. A change during the session writes the new token in place, never by atomic rename, or deletes the file when nothing is minted, see [Changes during a session](#changes-during-a-session). A reader can see a half-written file during a rewrite. The call then fails, and a retry works. This is accepted, as for the AWS files.
 - The dir is mounted read-only at `/etc/stillsuit/gitlab` in every session with a `gitlab` section, also when nothing was minted at start. The dir is then empty.
 - No env var holds the token. An env var would be inherited by every child process of the agent and shows up in env dumps, as the Claude token does, see [credentials.md](credentials.md). A file in a mounted dir also lets a running session swap the token.
-- With a `gitlab` section, the session always sets `STILLSUIT_GITLAB_HOST`, `STILLSUIT_GITLAB_ROOT` with a context root, and the git config below, also when nothing was minted. The env of a running container cannot change, so a later change could not set them, see [control.md](control.md#gitlab-setup-at-start). Without a `gitlab` section none of them is set.
+- With a `gitlab` section, the session always sets `STILLSUIT_GITLAB_HOST`, `STILLSUIT_GITLAB_ROOT` with a context root, and the git config below, also when nothing was minted. The env of a running container cannot change, so a later change could not set them. Without a `gitlab` section none of them is set.
 
 git config, set through `GIT_CONFIG_*` in this order, see [container.md](container.md#git). `<host>` is the host name in lowercase. `<base>` is `https://<host>/<root>` with a context root and `https://<host>` without one, see [Context root](#context-root).
 
@@ -445,7 +445,7 @@ The session log gets:
 | `read_user` lets the agent read the developer's own profile through `GET /user`. | `glab` needs it for `@me`, `repo clone` and more. It covers the developer only, not other users. |
 | Projects created during the session are not covered until the next start or the next `add gitlab`. | Rules become project ids at start and at each add. A remove reuses the last list. Reusing the list never adds a project. |
 | One inactive `stillsuit-<session id>` token per session, and one more per change, stays in the developer's token list. | GitLab cannot delete tokens, only revoke them. The UI hides inactive tokens by default. |
-| After a change, the old token stays valid at GitLab when its revoke fails, until a later revoke succeeds. After a remove, a copy the agent made stays usable. A `remove gitlab` does not take back access the agent already used. | An add warns, a remove fails with exit 1 and leaves the session without a token. Every later change and the stop step retry the revoke first. The token still expires after at most 48 hours. Remove narrows what comes next, as for GitHub. |
+| After a change, the old token stays valid at GitLab when its revoke fails, until a later revoke succeeds. After such a remove, a copy the agent made stays usable. | An add warns, a remove fails with exit 1 and leaves the session without a token. Every later change and the stop step retry the revoke first. The token still expires after at most 48 hours. No change takes back what already happened: clones, fetches, pushes, merge request changes and anything the agent read. Remove narrows what comes next, as for GitHub. |
 | A failed `remove gitlab` leaves the session without a GitLab token until the next change. A successful one leaves it without a token for a moment. | A remove fails closed. The agent may lose access for a while. When the revoke of the old token succeeds, it never gets wider access than the rules ask for. |
 | `http.<url>.*` settings in git use the most specific URL, unlike credential helpers. A repo config such as `http.<base>/group/.followRedirects=true` overrides the stillsuit entry. | Only the agent can write repo config, and it can read the token anyway. |
 

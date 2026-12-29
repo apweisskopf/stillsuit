@@ -47,3 +47,5 @@ To release, when the maintainer asks for it:
 - `docs/architecture.md`: components, main flows, trust boundaries, code structure and import rules.
 - `docs/testing.md`: build and test commands, test levels, real service checks.
 - `docs/roadmap.md`: follow-ups.
+
+Describe each behavior in one spec file. The other specs and `docs/architecture.md` may summarize it in one sentence and link to it. Details, limits and exact messages stay in the owning file. When you change a behavior, replace longer copies you find with a link.

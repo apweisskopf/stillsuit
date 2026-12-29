@@ -8,7 +8,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 
 | Component | What it does | Runs on |
 | --- | --- | --- |
-| GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to the ones a rule allows. Sends a clone or fetch without a rule on without the token. See [github-proxy.md](spec/github-proxy.md). | host |
+| GitHub proxy | Holds the GitHub token. Checks each GitHub request against the rules and adds the token to the ones a rule allows. See [github-proxy.md](spec/github-proxy.md). | host |
 | GitLab token | With a `gitlab` section: reads the host token from `glab`, turns the rules, placeholder rules for the current repo included, into project ids, mints the session token, swaps it for a new one when the rules change during the session, revokes it at exit and revokes leftovers of dead sessions. Writes the session token into the session dir for git and `glab` in the container, and sets `STILLSUIT_GITLAB_HOST`. With a context root it also sets `STILLSUIT_GITLAB_ROOT`. GitLab enforces the scope, there is no GitLab proxy. See [gitlab.md](spec/gitlab.md). | host |
 | SSH agent filter | Serves a filtered ssh-agent to the container over TCP. Checks binds and sign requests against the `user@host` allowlist and passes allowed ones to the host agent. See [ssh.md](spec/ssh.md). | host |
 | CA | Creates and loads the stillsuit CA. Issues short-lived leaf certificates for the proxy. The private key stays on the host. | host |
@@ -32,7 +32,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 
 ### A git or gh request
 
-The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules start as the `github` section of the config and change with `stillsuit add github` and `remove github`. Placeholder rules name the current repo. Their sets are fixed at start. Each request is checked against the rules as they are when it arrives. A clone or fetch of a repo with no rule goes out without the token, so it works for public repos. Every other request with no rule is denied.
+The container never holds the GitHub token. It sends traffic to the proxy, and the proxy adds the real token after the rules allow the request. The rules are in [github-proxy.md](spec/github-proxy.md#access-rules).
 
 ```
 container                      GitHub proxy (host)                 GitHub
@@ -63,17 +63,17 @@ git / gh
 - git reaches the proxy through a per-URL `http.proxy` setting.
 - The `gh` wrapper in the image sets `HTTPS_PROXY` for `gh` only and a dummy `GH_TOKEN`.
 - The `glab` wrapper in the image sets `GITLAB_TOKEN` from the session token file for `glab` only. It also sets `GITLAB_SUBFOLDER` from `STILLSUIT_GITLAB_ROOT` when that is set. There is no GitLab proxy, see [gitlab.md](spec/gitlab.md#glab).
-- A GraphQL query is tied to a repo by each root field. For node ids the proxy asks GitHub for their repos in one call before it decides, see [github-proxy.md](spec/github-proxy.md).
-- `codeload.github.com:443` and `release-assets.githubusercontent.com:443` get a plain TCP tunnel. There is no TLS termination and no token. Any other `CONNECT` target is refused. The fixed host list lives in `internal/ghproxy/rules`.
-- GitHub answers Actions log and artifact downloads with a redirect to a signed URL on another host. The proxy fetches that URL itself, without the token, and streams the answer in place of the redirect. See [github-proxy.md](spec/github-proxy.md#actions-downloads).
+- How a request is tied to a repo is in [github-proxy.md](spec/github-proxy.md#how-a-request-is-tied-to-a-repo).
+- A few download hosts get a plain tunnel without the token, see [github-proxy.md](spec/github-proxy.md#interception-and-tunnels). The fixed host list lives in `internal/ghproxy/rules`.
+- Actions log and artifact downloads go through the proxy too, see [github-proxy.md](spec/github-proxy.md#actions-downloads).
 
 ### A write
 
 Writes take the same path. They need a repo rule with `write`.
 
-- git push: the proxy reads the ref commands at the start of the receive-pack body. It refuses ref deletes, moved tags and refs outside branches and tags, then streams the pack. A force push of a branch cannot be detected and passes.
+- git push: the proxy checks the ref commands at the start of the receive-pack body, then streams the pack.
 - Release: `gh release create` creates the release on `api.github.com` and uploads assets to `uploads.github.com`.
-- GraphQL mutation: the body names a node id, not a repo. The proxy asks GitHub which repo the node belongs to, then checks the rule for that repo. It caches the answer only for Repository and PullRequest ids.
+- GraphQL mutation: the body names a node id, not a repo. The proxy asks GitHub which repo the node belongs to, then checks the rule for that repo.
 
 See [github-proxy.md](spec/github-proxy.md#write-rules) for the full list.
 
@@ -136,7 +136,6 @@ send one request (version, op, kind) -> check the version
 ```
 
 - One connection carries one request and one answer, each one line of JSON.
-- A record with no listener is a session that is starting, or ending when `stopping` exists. A free lock means the session is not running.
 
 ### An MCP login
 
@@ -162,10 +161,6 @@ check state, close the listener
 exchange code + verifier + resource -> tokens
 take the lock, write <name>.json
 ```
-
-- Every call uses the client of `internal/mcptoken`: host `HTTPS_PROXY` and `NO_PROXY`, system store plus `proxy_ca_file`, no redirects, 30 s per call.
-- The state check comes before anything else in a callback or a pasted URL. A wrong one gets 400 or a new prompt and the login keeps waiting.
-- Errors never quote a raw answer of the token or registration endpoint, only the error code, the description of an OAuth error and the status. So no code or secret reaches stderr.
 
 ### A proxied MCP request
 
@@ -199,9 +194,6 @@ configured url of the server
 claude
 ```
 
-- One log line per request with the server name, the method and the upstream status or the deny reason.
-- A failure answer is `text/plain` and starts with `stillsuit: MCP proxy`. It holds no token, no key and no error text of the server.
-
 ### An MCP token refresh
 
 Each remote MCP server has a token file in the state dir. A session hands out the access token from memory and refreshes it under a file lock. See [mcp.md](spec/mcp.md#refresh).
@@ -227,11 +219,6 @@ refresh at token_endpoint
    v
 one log line, write <name>.json (temp file and rename), unlock
 ```
-
-- Only one refresh at a time runs in a session. Other requests wait for it.
-- The lock lets only one process at a time use a refresh token. The next one reads the result.
-- A login takes the same lock for its write only.
-- Each new token goes to the log scrubber before it is used.
 
 ### CA trust
 
@@ -323,44 +310,25 @@ MCP proxy and the access tokens
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
 - Writes: the project dir, the `rw` added dirs, the transcripts of this project and its own `HOME` volume. Shared Claude config and the AWS dir are read-only. Writes to `/opt/mise` go to an overlay layer and end with the container.
 - Reaches: the GitHub proxy, the SSH agent filter and the MCP proxy. Also the targets on the `egress` list, see [egress.md](spec/egress.md). With the list `["*"]` egress is open, the host loopback included. Without the proxy, GitHub requests carry no token.
-- Read by the host: host git reads the remotes from the `.git/config` of the current dir, which the agent can write. git runs no hook or filter there. The pins file on the host catches a changed remote. Remote names and URLs are escaped before they are printed. For the SSH remote check, host git runs the two `get-url` calls a second time, like git in the container, with `safe.directory=*`. This is safe: it runs only after the calls with the full host config accepted the repo, `get-url` starts no hook, filter or `core.fsmonitor`, and its output is escaped before it is printed. Its failure only skips the check. See [current-repo.md](spec/current-repo.md).
+- Read by the host: host git reads the remotes from the `.git/config` of the current dir, which the agent can write. git runs no hook or filter there. The pins file on the host catches a changed remote. Remote names and URLs are escaped before they are printed. See [current-repo.md](spec/current-repo.md).
 - Stays on the host: the GitHub token, the GitLab host token, the `terraform login` token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login, the MCP tokens and client secrets and the session log.
 
 The control channel has its own boundary, the file system:
 
-- The container runs under the developer's uid on the host. A uid check cannot tell it from the host.
-- The socket and `session.json` are in the session dir, which is never mounted. A unix socket can only be reached through a path, so the container cannot reach it. Never a TCP port, the container reaches the host loopback on listed ports, or with `["*"]`.
-- The state dir and the session dir are 0700, the socket is 0600. The command checks the owner and the mode before it connects.
-- The session checks the uid of each peer with the kernel, a second layer against other users.
-- Accepted risk: every process of the developer's user on the host can use the channel, also code the agent planted in the project dir. Such code can do more harm directly.
+- The socket is outside every mount, so the container cannot reach it. See [control.md](spec/control.md#control-channel), with its accepted risk.
 
 The dir mount helper crosses into the container:
 
-- It is started by the session, never by a process in the container. It runs with the rights of the developer's rootless podman, through `podman unshare`. It reads no podman state file such as `pause.pid`.
-- It enters only the mount namespace of the container init. It does not join the user namespace, so dirs it creates belong to the developer. It does not join the PID namespace, so processes in the container cannot see or signal it.
-- It checks that it entered the mount namespace the session recorded at start. A reused pid cannot point it at another namespace.
-- It walks the path in the container without following symlinks, because the agent controls that file system. It attaches onto the fd from that walk and detaches through it. The path is never resolved twice.
-- It detaches only a mount whose mount id the session recorded, checked on that fd.
-- It makes the clone of a `ro` dir read-only, recursively, before the attach. If that fails, the dir is not attached.
-- Over the project dir it clones the project mount by its recorded mount id, with the checks of a detach, and attaches the clone on top of the new dir.
-- On macOS it runs in the podman machine. The agent has no access to the machine, and no mount of the container reaches the copy of the helper. The session checks the SHA-256 of the copy before each run.
+- It is started by the session, never by a process in the container. It runs with the rights of the developer's rootless podman.
+- The agent controls the file system of the container. So the helper follows no symlinks, attaches through the dir it opened and detaches only mounts the session recorded. See [container.md](spec/container.md#dirs-in-a-running-session).
 
 The MCP token file has its own boundary, the state dir:
 
-- The token file holds the access token, the refresh token and the client secret. It is 0600 in a dir with mode 0700, written through a temp file and a rename.
-- The state dir is a refused dir, so no session can mount it. The container never sees the file.
-- A session keeps the access token in memory. The refresh sends the refresh token and the secret only to the `token_endpoint` of the file, over TLS verified against the system store plus `proxy_ca_file`. The client follows no redirect.
-- No token, code or secret reaches an error text or the log. The log writer scrubs them too.
-- Accepted risk: every process of the developer's user on the host can read the file, also code the agent planted in the project dir. See [mcp.md](spec/mcp.md#accepted-risks).
+- The state dir is a refused dir, so no session can mount it and the container never sees the file. See [mcp.md](spec/mcp.md#token-file) and its [accepted risks](spec/mcp.md#accepted-risks).
 
 The MCP proxy has its own boundary, the session key:
 
-- The proxy listens on `127.0.0.1` only. The container reaches it through the host loopback, like the GitHub proxy.
-- Each request needs the session key, 32 random bytes, compared in constant time. The key keeps out other host processes and other containers.
-- The access token never enters the container. The proxy adds it on the way out and sends it only to the origin of the configured `url`, over verified TLS. It follows no redirect.
-- The container never sees a 401 or an auth challenge, so Claude Code never starts its own OAuth flow.
-- The key is written to the generated `~/.claude.json` in the session dir, which only the container mounts, and to no env var. It goes to the log scrubber. No token or key reaches an answer body or the log.
-- Accepted risk: any process in the container can use the proxy with the key for the length of the session. See [mcp.md](spec/mcp.md#accepted-risks).
+- The access token never enters the container. The container can only use the proxy, with the session key. See [mcp.md](spec/mcp.md#mcp-proxy) and its [accepted risks](spec/mcp.md#accepted-risks).
 
 The egress filter holder is a third container, next to the session container and the install step. Its run settings are in [egress.md](spec/egress.md#the-filter). Its trust boundary:
 
@@ -371,12 +339,8 @@ The egress filter holder is a third container, next to the session container and
 
 The mise install step is a second container, before the session container:
 
-- It runs `mise install` from the project config, which the agent can write. So it is as untrusted as the session.
-- It gets no session secret: no Claude token, no GitHub proxy, no GitLab token, no SSH agent filter, no git config. None of them is passed to it. The listeners of the GitHub proxy and the SSH agent filter are open, but they do not serve yet.
-- It mounts the project dir read-only and only the mise volume of this project dir read-write. With global tools it also mounts a generated copy of the `[tools]` table and the global lockfile read-only. The host mise dir is never mounted. A planted binary reaches only later sessions of the same project dir. So the volume content is untrusted, even though it lives in a podman storage dir on the host.
-- The session sees the volume only through an overlay, so the session, which has the secrets, never writes it.
-- The stamp that says the volume is current lives on the host, outside every mount. The install step cannot forge it.
-- The podman storage dirs, graphroot and the volume path, hold every volume. They are refused dirs, so no session can mount one and write a volume directly.
+- It runs `mise install` from the project config, which the agent can write. So it is as untrusted as the session, and so is the volume it fills. The session sees the volume only through an overlay and never writes it. A planted binary reaches only later sessions of the same project dir.
+- It gets no session secret. See [container.md](spec/container.md#mise-tool-cache).
 
 The accepted risks that follow from this are in [overview.md](spec/overview.md).
 

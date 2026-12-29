@@ -1,6 +1,6 @@
 # Current repo
 
-The repos behind the remotes of the current dir are ordinary rule targets. A rule names them with a placeholder, `@origin` or `@remotes`, see [Placeholders](#placeholders). The first matching rule decides, for the current repo like for any other repo. There is no implicit access. Without a rule the current repo is like any other repo.
+The repos behind the remotes of the current dir are ordinary rule targets. A rule names them with a placeholder, `@origin` or `@remotes`, see [Placeholders](#placeholders). There is no implicit access: the current repo follows the [GitHub rules](github-proxy.md#access-rules) and the [GitLab rules](gitlab.md#rules) like any other repo.
 
 By default `stillsuit init` adds `{ "match": "@origin", "permissions": "read" }` to the `github` list to read the repo it starts in, see [cli.md](cli.md#init).
 
@@ -123,7 +123,7 @@ The check uses the remote URLs as git in the container sees them, not as the hos
 
 - without the global and the system config, through `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`. The container has neither, see [container.md](container.md#git). So `insteadOf` rules of the repo config apply, rules of the host global and system config do not.
 - with the `insteadOf` rewrites of the container through `GIT_CONFIG_*`: `git@github.com:` and `ssh://git@github.com/` always, and `git@<host>:` and `ssh://git@<host>/` with a `gitlab` section, see [gitlab.md](gitlab.md#in-the-container). stillsuit builds them with the same code as the container env.
-- with `safe.directory=*`. The host global config can trust a repo of another owner, and without that config git would refuse the repo. The first calls already accepted it.
+- with `safe.directory=*`. The host global config can trust a repo of another owner, and without that config git would refuse the repo. This is safe: the first calls with the full host config already accepted the repo, and `get-url` starts no hook, filter or `core.fsmonitor`.
 
 So git itself picks the rewrite, as in the container. git applies the longest matching `insteadOf` prefix once and does not chain rules. A repo rule that turns `gh:` into `git@github.com:` leaves `gh:me/app` as an SSH URL in the container, and it warns. A host rule that turns `gh:` into an HTTPS URL does not help in the container either.
 
@@ -139,14 +139,6 @@ Other rules:
 - The check runs at every start that read the remotes, whatever the rules.
 - The placeholder sets and the pins still use the URLs as the host git resolves them, see [Remotes](#remotes).
 - When a second `get-url` call fails, the check is skipped with one warning line that holds the git error: `stillsuit: warning: current repo: <git error>, SSH remote check skipped`. The placeholder sets and the pins do not change, and the start goes on.
-
-## Order versus rules
-
-There is no step after the rules. A repo of the current dir gets what the first matching rule gives it, like any other repo.
-
-- GitHub: the proxy checks the session rules in order. These are the config rules plus the rules added to a running session. A repo that no rule matches is denied, except clone and fetch of a public repo, see [github-proxy.md](github-proxy.md#clone-and-fetch-without-a-rule).
-- GitLab: a project that no rule matches is left out of the token, see [gitlab.md](gitlab.md#mint).
-- In a running session, `add` and `remove` change the access to the current repo like to any other repo. A remove can widen access.
 
 ## Pins
 

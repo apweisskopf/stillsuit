@@ -132,7 +132,7 @@ Left out on purpose: rules for other remotes or repos, package registries, AWS, 
 | `ssh_hosts` | none | List of `user@host` or `user@host:port` entries used when no `--ssh-host` flag is given. Flags replace the list. See [SSH hosts](#ssh-hosts) and [ssh.md](ssh.md). |
 | `tfc_teams` | none | List of `ORG/TEAM` values used when no `--tfc-team` flag is given. Flags replace the list. See [tfc.md](tfc.md#cli). |
 | `proxy_ca_file` | none | Path to a PEM file with extra CA certificates, for an upstream proxy that inspects TLS or a GitLab host with a private CA. A leading `~/` is expanded to the home dir. The GitHub proxy, the GitLab calls on the host, the image and the image build all trust it, see [image.md](image.md). |
-| `github` | none | Ordered list of GitHub access rules. Without it, only public repos can be cloned and fetched, without the token. See below. |
+| `github` | none | Ordered list of GitHub access rules. See below. |
 | `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
 | `mcp_servers` | none | List of remote MCP servers with an OAuth login, each with `name` and `url`. There is no flag. See [mcp.md](mcp.md#config). |
 | `egress` | none, the list is required | List of `host` or `host:port` entries the session reaches. `["*"]` opens everything. There is no flag. See [egress.md](egress.md#the-list). |
@@ -167,12 +167,10 @@ The file is read strictly. These are errors, and the message names the file:
 
 - Each rule has `match` (`owner/repo`, `*` as wildcard) and `permissions` (`read` or `write`).
 - `match` can also be a placeholder for the repos of the current dir: `@origin` or `@remotes`, see [current-repo.md](current-repo.md#placeholders). A placeholder is the whole `match` and lowercase. Any other `match` that starts with `@` is an error.
-- The first matching rule wins, for the current repo like for any other repo. A repo that matches no rule is denied, reads included. Only clone and fetch of public repos work without a rule, see [github-proxy.md](github-proxy.md#clone-and-fetch-without-a-rule).
-- A missing section or an empty list is valid. It means no rules, for the current repo too. Nothing is added to a written list. The message says `no github section` for a missing section and `no github rule matches` for an empty list.
-- `@remotes read` gives read access to the repos of the current dir.
+- A missing section or an empty list is valid.
 - There is no old-format fallback.
 
-The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md#access-rules). Rules and permission sets are separate on purpose, so custom sets and finer rules can come later without a change of shape.
+The meaning of the rules and permissions is in [github-proxy.md](github-proxy.md#access-rules).
 
 ### The `gitlab` section
 
@@ -239,8 +237,8 @@ These are the codes of a session start. Commands have their own, see [control.md
 | 2 | bad arguments, `--rebuild`, a bad `--add-dir` mode, the same dir given with different modes, a refused project dir or added dir (list below), the host mise dir and the symlink target dirs of the global mise files included, or an added dir that does not exist or is not a dir |
 | 128 + signal | SIGTERM or SIGHUP, before or after the container started |
 | 130 | Ctrl-C while the start is still running |
-| 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only when the session has SSH hosts at start. With an empty allowlist a relay failure is a warning, see [control.md](control.md#setup-at-start). A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |
-| 123 | `mise install` in the container failed, see [container.md](container.md#mise-install). stillsuit prints a message that says so. Only when the host sees a mise config in the project dir at start, by the same file list as the start script, or the session has host global tools. Without either, 123 passes through with no message. A claude exit with 123 would get the same message. This is accepted, claude is not known to use the code. Also when the mise install step before the session failed, with its own message, the mise exit code and a hint line about `mise.lock`. The hint names `mise lock`, `mise lock -g` or both, as fits, see [container.md](container.md#host-global-tools) and [container.md](container.md#refill). A missing or incomplete `mise.lock` is a common cause, see [container.md](container.md#install-step). A mise exit above 128 in the install step ends the start with that code. |
+| 122 | the SSH relay in the container did not start, see [image.md](image.md#the-ssh-relay). stillsuit prints a message that says so. Only when the session has SSH hosts at start. With an empty allowlist a relay failure is a warning, see [container.md](container.md#command). A claude exit with 122 would get the same message. This is accepted, claude is not known to use the code. |
+| 123 | `mise install` in the container failed, see [container.md](container.md#mise-install). stillsuit prints a message that says so. Only when the host sees a mise config in the project dir at start, by the same file list as the start script, or the session has host global tools. Without either, 123 passes through with no message. A claude exit with 123 would get the same message. This is accepted, claude is not known to use the code. Also when the mise install step before the session failed, with its own message, the mise exit code and a hint line about `mise.lock`, see [container.md](container.md#refill). A mise exit above 128 in the install step ends the start with that code. |
 | 125, 126, 127 | podman itself failed, also in the mise install step. stillsuit returns the code with an error message |
 
 On every error after the session log is open, stillsuit prints its path.

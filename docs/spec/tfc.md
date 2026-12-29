@@ -60,7 +60,6 @@ Entries in the other docs:
 - [control.md](control.md): the values of `tfc`, the kind list and order, and `--tfc-team` in the startup flags that are unknown after a command word.
 - [container.md](container.md#mounts): a row for `/etc/stillsuit/tfc`, read-only, in every session.
 - [container.md](container.md#command): a new step 2 of the start script, `~/.terraform.d` and the link. On failure a warning.
-- [image.md](image.md#the-ssh-relay): the start script creates `~/.terraform.d` and the link right after it sets the mode of `HOME`.
 - [session.md](session.md#start): step 8 creates `tfc/`, then for each team reads the personal token, runs the account check, mints after the GitLab mint and writes the files.
 - [session.md](session.md#stop): step 4 deletes the team tokens, next to the GitLab revoke.
 - [session.md](session.md#logs): the log holds "the TFC team names, token ids, descriptions and expiry times". The list of what it never holds gets "a TFC token".
