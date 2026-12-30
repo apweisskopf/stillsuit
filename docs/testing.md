@@ -12,7 +12,8 @@ mise run build              # writes bin/stillsuit, runs build-helper first
 mise run vet                # go vet, also with -tags integration, runs build-helper first
 mise run lint-workflows     # zizmor --pedantic on .github/workflows
 mise run test               # go test ./..., runs build-helper first
-mise run test-integration   # go test -p 1 -timeout 30m -tags integration ./... (needs podman)
+mise run test-integration   # all integration tests (needs podman)
+mise run test-integration-fast  # the same without TestProxyCATrust
 mise run test-clean         # removes the test images, the test CAs and the Go test cache of the user
 mise run e2e-check          # runs scripts/e2e-check.sh in the live session of this dir
 STILLSUIT_REAL_GITHUB=1 mise run real-github-check  # manual, starts its own sessions, contacts real GitHub
@@ -59,7 +60,7 @@ For GitLab see [GitLab tests](#gitlab-tests).
 
 This level proves what needs a real container: the image, the mounts, the network paths, the egress filter, the mise volume and whole sessions with git, `gh`, SSH and MCP. GitHub, GitLab and MCP are fakes here too. SSH tests use local sshd containers and a fake host agent. A hook answers `ssh -G`, the real one never runs.
 
-`go test -p 1 -timeout 30m -tags integration ./...`. Needs podman. It builds the image, so it needs network access for the base image and the package repos. Behind a TLS-inspecting upstream proxy, export `STILLSUIT_TEST_PROXY_CA_FILE` with the absolute path of the PEM file, the same file as `proxy_ca_file` of a real run. The tests never read the config file of the user. Packages run one at a time. On a cold cache the first package builds the full image, so the default `go test` timeout of 10 minutes per package is too short. The task sets 30 minutes. The tests build the image as `stillsuit-test:<hash>` and run the session start with the image cleanup off, see [spec/image.md](spec/image.md#old-images). So they never replace or remove an image of a real run.
+`mise run test-integration` runs `go test -p 1 -timeout 30m -tags integration` on the packages that have a `_test.go` file with the `integration` build tag. It fails if it finds none. Needs podman. It builds the image, so it needs network access for the base image and the package repos. Behind a TLS-inspecting upstream proxy, export `STILLSUIT_TEST_PROXY_CA_FILE` with the absolute path of the PEM file, the same file as `proxy_ca_file` of a real run. The tests never read the config file of the user. Packages run one at a time. On a cold cache the first package builds the full image, so the default `go test` timeout of 10 minutes per package is too short. The task sets 30 minutes. The tests build the image as `stillsuit-test:<hash>` and run the session start with the image cleanup off, see [spec/image.md](spec/image.md#old-images). So they never replace or remove an image of a real run.
 
 Tests never touch a real mise volume or a real lock or stamp file. Their volumes use the prefix `stillsuit-test-mise-` and the label `stillsuit-test.mise.project`, and their lock and stamp files live in a state dir of the test. Prune in tests sees only these volumes, and its stale rule looks at `stillsuit-test:` images. See [spec/container.md](spec/container.md#mise-volume).
 
@@ -67,7 +68,7 @@ All packages share one test image, see `image.TestImage`:
 
 - It has the proxy CA from `STILLSUIT_TEST_PROXY_CA_FILE`. Without the var it has none.
 - The test CAs live in `stillsuit-test/ca` in the user cache dir, or in the dir that `STILLSUIT_TEST_CA_DIR` sets. That dir must be an absolute path. It holds the stillsuit CA of all test images and a fixed test proxy CA. So every package and every later run gets the same tag. The first package that needs the image builds it.
-- `TestProxyCATrust` builds a second image with the test proxy CA, plus the proxy CA from `STILLSUIT_TEST_PROXY_CA_FILE` if set. The CAs are fixed, so the next run reuses this image too.
+- `TestProxyCATrust` builds a second image with the test proxy CA, plus the proxy CA from `STILLSUIT_TEST_PROXY_CA_FILE` if set. The CAs are fixed, so the next run reuses this image too. Pull requests run `test-integration-fast`, which skips this test because it builds a second image. Push to `main` runs it, so a break in it shows only after the merge. When a change touches the CA or proxy CA code, run the full `mise run test-integration`.
 - The tag is a hash of the embedded files and the CAs. A change to the Containerfile or another image file gives a new tag and a new build.
 - The images stay after the run. Nothing in the tests removes them, so a run never removes an image another run in another checkout still uses. Old test images stay until `mise run test-clean`.
 - Test builds pass a fixed refresh value, so the refresh layer comes from the layer cache like the others. gh, Claude Code, mise and glab keep the versions of the first build. For new versions, run `mise run test-clean` before the run. The next run then builds the images from scratch, the refresh layer too. The task leaves the `stillsuit` images of a real run and all other images alone. It also runs `go clean -testcache`, which clears the Go test cache of the user for all projects.
@@ -144,7 +145,7 @@ After the run, read the two session logs, the newest files in `~/.local/state/st
 
 - `check`: vet, unit tests and build. On Linux for pull requests, on Linux and macOS for push to `main`. macOS minutes count 10x against the Actions quota.
 - `lint workflows`: zizmor
-- `integration`, on Linux: `mise run test-integration`
+- `integration`, on Linux: `mise run test-integration-fast` for pull requests, `mise run test-integration` for push to `main`. The fast task skips `TestProxyCATrust`, see [Integration](#integration).
 
 The integration job:
 
@@ -152,7 +153,7 @@ The integration job:
 - uses the podman of the runner image. Go and the other tools come through mise, like in the other jobs.
 - has read-only repo permissions, no secret and no token. The tests use the fake GitHub and the fake GitLab. Tests that need a `STILLSUIT_TEST_*` variable skip.
 - runs `podman info` as a smoke step before the tests, so a broken podman fails early with a clear message.
-- sets `timeout-minutes: 60`. The tests build two full images on a cold runner, see [Integration](#integration).
+- sets `timeout-minutes: 60`. On a cold runner the tests build one full image for pull requests and two for push to `main`, see [Integration](#integration).
 
 If the first run fails on the runner, add these steps before the tests, each only when needed:
 
