@@ -59,13 +59,13 @@ Rule: nothing long-lived goes into the container, except the Claude token. Short
 
 ## Requirements and status
 
-| Requirement | GitHub | GitLab | AWS | SSH | Claude |
-| --- | --- | --- | --- | --- | --- |
-| Narrow | yes, with the token git, REST and GraphQL reach only the repos in the session rules. Public repos can be cloned without it. User profiles stay readable. | yes, git only, the projects of the session rules, as of the last mint | as narrow as the chosen profile | the `user@host` pairs of the session, as far as the remote account allows | inference only |
-| Short-lived | yes, no credential in the container | revoked at exit, at most 48 hours after a crash or a failed revoke | until the credentials expire (1 to 12 hours) | yes, no key in the container. Changes made on the remote host can last. | no, the token lives 1 year |
-| Not extractable | yes | no, readable and copyable | no, readable and copyable | yes | no, readable and copyable |
-| Universal | yes | needs GitLab 19.2 or later | yes | yes, needs only the host agent and `known_hosts` | yes |
-| Not brittle | yes, the proxy denies anything unknown | yes, GitLab enforces the token scopes | yes | yes, the filter denies anything unknown | yes |
+| Requirement | GitHub | GitLab | AWS | TFC | SSH | Claude |
+| --- | --- | --- | --- | --- | --- | --- |
+| Narrow | yes, with the token git, REST and GraphQL reach only the repos in the session rules. Public repos can be cloned without it. User profiles stay readable. | yes, git only, the projects of the session rules, as of the last mint | as narrow as the chosen profile | as narrow as the chosen teams | the `user@host` pairs of the session, as far as the remote account allows | inference only |
+| Short-lived | yes, no credential in the container | revoked at exit, at most 48 hours after a crash or a failed revoke | until the credentials expire (1 to 12 hours) | deleted on remove and at exit, at most 12 hours after a crash or a failed delete | yes, no key in the container. Changes made on the remote host can last. | no, the token lives 1 year |
+| Not extractable | yes | no, readable and copyable | no, readable and copyable | no, readable and copyable | yes | no, readable and copyable |
+| Universal | yes | needs GitLab 19.2 or later | yes | yes, for teams you are a member of, if "Allow member token management" is on, the default | yes, needs only the host agent and `known_hosts` | yes |
+| Not brittle | yes, the proxy denies anything unknown | yes, GitLab enforces the token scopes | yes | yes, TFC enforces the team scope | yes, the filter denies anything unknown | yes |
 
 ## Accepted risks
 
