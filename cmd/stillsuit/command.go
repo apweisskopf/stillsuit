@@ -232,7 +232,7 @@ terminal gets a menu of the configured servers.
 	"list": `Usage: stillsuit list [-s ID] [KIND]
 
 Shows what a running session has, grouped by kind. KIND is aws, tfc,
-github, gitlab, ssh or dir and shows that kind only.
+github, gitlab, ssh, dir or egress and shows that kind only.
 
   -s, --session ID  The session, as ps shows it, or a prefix of its id.
                     Without it the only running session is used. With
@@ -249,6 +249,7 @@ Missing values are asked for in a terminal.
   stillsuit add gitlab [--last] [MATCH PERMISSIONS]
   stillsuit add ssh [USER@HOST[:PORT]...]
   stillsuit add dir [PATH...]
+  stillsuit add egress [ENTRY...]
 
   -s, --session ID  The session, see stillsuit list -h.
   --last            Put the new GitHub or GitLab rule at the end of the list
@@ -265,6 +266,7 @@ from a menu in a terminal.
   stillsuit remove gitlab [MATCH...]
   stillsuit remove ssh [USER@HOST[:PORT]...]
   stillsuit remove dir [PATH...]
+  stillsuit remove egress [ENTRY...]
 
   -s, --session ID  The session, see stillsuit list -h.
 `,
