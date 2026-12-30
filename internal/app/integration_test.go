@@ -924,6 +924,8 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 	// Wrap steps to learn what the run created.
 	st := realSteps()
 	st.formatList = func([]control.KindList) (string, error) { return "stub list\n", nil }
+	// Never run the real claude of the host.
+	st.claudePlan = func(context.Context, string) (string, error) { return "pro", nil }
 	// The real preflight asks gh for its login and the real container
 	// sweep touches the developer's containers. Neither belongs in this test.
 	// The SSH part comes from the test, not from the host agent and the

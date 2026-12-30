@@ -17,7 +17,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | MCP login | `stillsuit login mcp NAME`. Discovers the authorization server of a remote MCP server, checks its metadata, registers a new client, opens the browser and waits for the code on a loopback callback or as a pasted URL. Exchanges the code and writes the token file. See [mcp.md](spec/mcp.md#login). | host |
 | MCP tokens | Reads and writes the token file of each remote MCP server, takes its refresh lock and refreshes the access token. Builds the HTTP client for the server and its authorization server. See [mcp.md](spec/mcp.md). | host |
 | MCP proxy | One reverse proxy per session for every offered remote MCP server. Checks the session key, adds the access token and streams each request to the server. Never passes a 401, a redirect or an auth challenge to the container. See [mcp.md](spec/mcp.md#mcp-proxy). | host |
-| Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. See [credentials.md](spec/credentials.md). | host |
+| Claude token | Gets the dedicated Claude Code token from a file. Creates it with `claude setup-token` on the first run. Also reads the plan of the host login. See [credentials.md](spec/credentials.md). | host |
 | TFC tokens | Reads the `terraform login` token, mints a token per TFC team, writes the files into the session dir and deletes the tokens at exit. See [tfc.md](spec/tfc.md). | host |
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the ordered mount list of the project dir and the added dirs (planned by `internal/app`, `ro` dirs as plain `ro` binds) and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
@@ -367,7 +367,7 @@ Naming: the code, the docs and the CLI use `tfc` and TFC, the old name Terraform
 | `internal/image` | image build and embedded files |
 | `internal/claudedir` | Claude dir prep, including the `mcpServers` entries of `~/.claude.json` |
 | `internal/nfs` | tells whether a path is on NFS, shared by `app` and `claudedir` |
-| `internal/claudetoken` | Claude token |
+| `internal/claudetoken` | Claude token and the plan of the host login |
 | `internal/filelock` | the `flock` lock file with its wait and the no-lock fallback, shared by the pins file and the MCP token files |
 | `internal/mcptoken` | MCP tokens: the token file, the refresh lock, the token source of a session with the refresh, and the HTTP client for the MCP server and its authorization server |
 | `internal/mcplogin` | MCP login: discovery and the metadata checks, the callback listener on `127.0.0.1` and `::1`, the browser opener, paste-back, registration, the authorization URL, the code exchange and the write of the token file |

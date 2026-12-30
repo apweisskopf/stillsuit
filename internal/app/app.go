@@ -182,6 +182,7 @@ type steps struct {
 	newSession      func(project, home string, log io.Writer) (*session.Session, error)
 	writeRecord     func(dir string, r control.Record) error
 	claudeToken     func(ctx context.Context, configDir string) (session.Contribution, error)
+	claudePlan      func(ctx context.Context, home string) (string, error)
 	awsCreds        func(ctx context.Context, s *session.Session, profiles []string) (session.Contribution, *awscreds.Live, error)
 	claudeDir       func(ctx context.Context, s *session.Session, claudeArgs []string, mcp claudedir.MCP) (session.Contribution, error)
 	// startMCPProxy starts the MCP proxy for the offered servers.
@@ -254,6 +255,7 @@ func realSteps() steps {
 		newSession:      session.New,
 		writeRecord:     control.WriteRecord,
 		claudeToken:     claudetoken.Get,
+		claudePlan:      claudetoken.Plan,
 		awsCreds:        awscreds.Write,
 		claudeDir:       claudedir.Prepare,
 		startMCPProxy: func(c mcpproxy.Config) (mcpProxy, error) {
@@ -715,6 +717,17 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	tokenC, err := st.claudeToken(startCtx, o.ConfigDir)
 	if err != nil {
 		return fail(fmt.Errorf("claude token: %w", err))
+	}
+	// The token does not tell Claude Code the plan, and the plan picks the
+	// Default model.
+	if plan, err := st.claudePlan(startCtx, home); err != nil {
+		if startCtx.Err() != nil {
+			return fail(err)
+		}
+		fmt.Fprintln(o.Stderr, "stillsuit: warning: could not read your Claude plan, Claude Code uses its default model for a token")
+		s.Logf("claude plan: %v", err)
+	} else {
+		tokenC.Env["CLAUDE_CODE_SUBSCRIPTION_TYPE"] = plan
 	}
 	// The MCP logins are read at the end of this step. A server without a
 	// valid login is skipped, it never ends the start.

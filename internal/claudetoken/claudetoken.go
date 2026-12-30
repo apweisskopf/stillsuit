@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ const (
 	minTokenLen = 20
 	lifetime    = 365 * 24 * time.Hour
 	warnWindow  = 30 * 24 * time.Hour
+	planTimeout = 5 * time.Second
 )
 
 type stored struct {
@@ -223,6 +225,36 @@ func runSetupToken(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, "claude", "setup-token")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
+}
+
+// Plan returns the plan of the saved Claude Code login on the host, such as
+// "pro". The output of the command holds the email and the organization, so
+// it never goes into an error or a log. It runs in home, not in the project
+// dir, because the agent can write the project settings there.
+func Plan(ctx context.Context, home string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, planTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "claude", "auth", "status")
+	cmd.Dir = home
+	// With the token set, the answer would not be about the saved login.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, envVar+"=") })
+	// A child process that keeps stdout open must not extend the timeout.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		// A timeout would only show as "signal: killed".
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return "", fmt.Errorf("claude auth status: %w", err)
+	}
+	var status struct {
+		SubscriptionType string `json:"subscriptionType"`
+	}
+	if json.Unmarshal(out, &status) != nil || status.SubscriptionType == "" {
+		return "", errors.New("claude auth status: no subscriptionType in the output")
+	}
+	return status.SubscriptionType, nil
 }
 
 // readSecret reads one line. If in is a terminal, term.ReadPassword turns
