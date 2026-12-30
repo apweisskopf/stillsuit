@@ -1,31 +1,16 @@
 # Testing
 
-Tests check the behavior in [spec/](spec/overview.md). This file lists the build and test commands, the test levels and the real service checks.
+Tests check the behavior in [spec/](spec/overview.md). This file covers the build, the test levels, what each level needs and the real service checks.
 
 ## Build and test
 
-`mise.toml` lists the tools and all tasks. Run `mise tasks` to see them.
-
-```
-mise run build-helper       # cross-compiles the Linux dir mount helper into internal/dirmount/helpers/, for the macOS binary to embed
-mise run build              # writes bin/stillsuit, runs build-helper first
-mise run vet                # go vet, also with -tags integration, runs build-helper first
-mise run lint-workflows     # zizmor --pedantic on .github/workflows
-mise run test               # go test ./..., runs build-helper first
-mise run test-integration   # all integration tests (needs podman)
-mise run test-integration-fast  # the same without TestProxyCATrust
-mise run test-clean         # removes the test images, the test CAs and the Go test cache of the user
-mise run e2e-check          # runs scripts/e2e-check.sh in the live session of this dir
-STILLSUIT_REAL_GITHUB=1 mise run real-github-check  # manual, starts its own sessions, contacts real GitHub
-```
+`mise tasks` lists all build and test tasks. `mise.toml` defines them.
 
 Plain `go build ./...`, `go vet ./...` and `go test ./...` work too. On macOS a plain build has no embedded helper, so `add dir` and `remove dir` fail there until `mise run build-helper` has run.
 
-The e2e-check script runs inside a session. Start `stillsuit` in the repo, then run the task from a second terminal. `scripts/in-session.sh` finds the session container and runs the script there. The real-github-check script starts its own sessions, see below.
-
 Rules:
 
-- Automated tests use a fake GitHub on the host. Real GitHub checks are manual only. They never run in CI or in `go test`.
+- Automated tests use a fake GitHub and a fake GitLab, never the real ones and never a real token for them. Real GitHub checks are manual only. They never run in CI or in `go test`.
 - Tests that need podman, network or real credentials use the build tag `integration`.
 - Do not fake a check that needs a person or special hardware (a browser approval, real AWS profiles, a Linux host). List it in [Real service checks](#real-service-checks).
 - This file does not list test cases, the tests do that.
@@ -35,140 +20,56 @@ Rules:
 | Level | Command | Needs |
 | --- | --- | --- |
 | Unit | `mise run test` | nothing |
-| Integration | `mise run test-integration` | podman, `git`, `gh` and `curl` on the host, network for the image build |
+| Integration | `mise run test-integration` | rootless podman, `git`, `gh` and `curl` on the host, network for the image build |
 | e2e-check | `mise run e2e-check` | a running session in this dir |
 | real-github-check | `STILLSUIT_REAL_GITHUB=1 mise run real-github-check` | no running session in this dir, a GitHub login, a Claude token file, a person to run it |
 
 ### Unit
 
-`go test ./...`. No podman, no network, no real credentials. It proves the logic of stillsuit: parsing, rules, start and stop order, and the calls it makes to other programs and services.
-
-Externals are faked:
-
-- a fake `podman`, `aws`, `gh`, `glab` or `ssh` on `PATH`, or an unexported hook
-- fake servers in the test for GitHub, GitLab, TFC, MCP and OAuth
-- temp homes, generated keys and injected clocks
-
-`git` is the real one, isolated from the config of the user. Gaps:
-
-- The start script runs only in the image and hardcodes paths there. Unit tests check only its text. The integration test `TestSSHRelay` in `internal/image` tests its behavior.
-- The real `open` of the MCP login on macOS is not run.
-
-For GitLab see [GitLab tests](#gitlab-tests).
-
-### Integration
-
-This level proves what needs a real container: the image, the mounts, the network paths, the egress filter, the mise volume and whole sessions with git, `gh`, SSH and MCP. GitHub, GitLab and MCP are fakes here too. SSH tests use local sshd containers and a fake host agent. A hook answers `ssh -G`, the real one never runs.
-
-`mise run test-integration` runs `go test -p 1 -timeout 30m -tags integration` on the packages that have a `_test.go` file with the `integration` build tag. It fails if it finds none. Needs podman. It builds the image, so it needs network access for the base image and the package repos. Behind a TLS-inspecting upstream proxy, export `STILLSUIT_TEST_PROXY_CA_FILE` with the absolute path of the PEM file, the same file as `proxy_ca_file` of a real run. The tests never read the config file of the user. Packages run one at a time. On a cold cache the first package builds the full image, so the default `go test` timeout of 10 minutes per package is too short. The task sets 30 minutes. The tests build the image as `stillsuit-test:<hash>` and run the session start with the image cleanup off, see [spec/image.md](spec/image.md#old-images). So they never replace or remove an image of a real run.
-
-Tests never touch a real mise volume or a real lock or stamp file. Their volumes use the prefix `stillsuit-test-mise-` and the label `stillsuit-test.mise.project`, and their lock and stamp files live in a state dir of the test. Prune in tests sees only these volumes, and its stale rule looks at `stillsuit-test:` images. See [spec/container.md](spec/container.md#mise-volume).
-
-All packages share one test image, see `image.TestImage`:
-
-- It has the proxy CA from `STILLSUIT_TEST_PROXY_CA_FILE`. Without the var it has none.
-- The test CAs live in `stillsuit-test/ca` in the user cache dir, or in the dir that `STILLSUIT_TEST_CA_DIR` sets. That dir must be an absolute path. It holds the stillsuit CA of all test images and a fixed test proxy CA. So every package and every later run gets the same tag. The first package that needs the image builds it.
-- `TestProxyCATrust` builds a second image with the test proxy CA, plus the proxy CA from `STILLSUIT_TEST_PROXY_CA_FILE` if set. The CAs are fixed, so the next run reuses this image too. Pull requests run `test-integration-fast`, which skips this test because it builds a second image. Push to `main` runs it, so a break in it shows only after the merge. When a change touches the CA or proxy CA code, run the full `mise run test-integration`.
-- The tag is a hash of the embedded files and the CAs. A change to the Containerfile or another image file gives a new tag and a new build.
-- The images stay after the run. Nothing in the tests removes them, so a run never removes an image another run in another checkout still uses. Old test images stay until `mise run test-clean`.
-- Test builds pass a fixed refresh value, so the refresh layer comes from the layer cache like the others. gh, Claude Code, mise and glab keep the versions of the first build. For new versions, run `mise run test-clean` before the run. The next run then builds the images from scratch, the refresh layer too. The task leaves the `stillsuit` images of a real run and all other images alone. It also runs `go clean -testcache`, which clears the Go test cache of the user for all projects.
-- Do not run the first run after `mise run test-clean` from two worktrees at the same time. Both create the test CAs at once and can fail, and both can build the same tag, which leaves a `<none>` image behind.
-- With a warm layer cache nothing is built.
-
-No test sends a request or a token to the real GitHub. The GitHub side is a fake (`internal/ghproxy/fakegithub`): a TLS server on the host that serves a local bare repo and the API routes the tests need, and records every request. At the end of a test it checks that the proxy log and the fake agree on the allowed requests, that every request carried the fake token except clones and fetches logged with `token=none`, and that no write got through a read config.
-
-Run the integration tests on the host. The `internal/ghproxy` integration tests refuse to run inside a stillsuit session: with `STILLSUIT_GITHUB_PROXY` set, the package fails before any test runs and says to run them on the host.
-
-In a session the `gh` wrapper sets `HTTPS_PROXY` to the session proxy, which holds the real token, so `gh` would skip the test proxy and reach the real GitHub. The unit test `TestSessionGuard` checks the guard.
-
-It needs rootless podman. `TestSessionIntegration` fails without it. Some tests need more and skip otherwise:
-
-- The egress holder and bypass tests run on Linux only and need pasta. The `egress` session test also runs on macOS.
-- The dir mount helper tests run on Linux only. Changing dirs in a running session needs Linux 6.8 or later.
-- Tests that need a real token or profile need the variables below.
+Proves the logic of stillsuit. External programs and services are faked, only `git` is real.
 
 Gaps:
 
+- Unit tests check only the text of the start script. The integration test `TestSSHRelay` tests its behavior.
+- The real `open` of the MCP login on macOS is not run.
+
+### Integration
+
+Proves what needs a real container: the image, the mounts, the network paths, the egress filter, the mise volume and whole sessions. GitHub, GitLab, MCP and SSH hosts are fakes here too. The tests do not touch the config, images or mise volumes of a real run.
+
+Run them on the host, not in a stillsuit session. The `internal/ghproxy` tests refuse to run in a session, because `gh` would reach the real GitHub there.
+
+Which task to run:
+
+- Pull requests run `mise run test-integration-fast`. It skips `TestProxyCATrust`, which builds a second image.
+- When a change touches the CA or proxy CA code, run the full `mise run test-integration`. CI runs it only on push to `main`, so a break shows only after the merge.
+- The test images stay after a run and keep their versions of gh, Claude Code, mise and glab. Run `mise run test-clean` to get new versions or to remove old test images.
+- Do not run the first run after `mise run test-clean` from two worktrees at the same time. Both create the test CAs and the image at once and can fail.
+
+Optional variables:
+
+- `STILLSUIT_TEST_PROXY_CA_FILE`: the absolute path of the proxy CA PEM file. Needed behind a TLS-inspecting upstream proxy. Use the same file as `proxy_ca_file` of a real run.
+- `STILLSUIT_TEST_CA_DIR`: an absolute path for the test CAs, in place of the user cache dir
+- `STILLSUIT_TEST_CLAUDE_TOKEN`: a token from `claude setup-token`. Without it the real Claude start test skips.
+- `STILLSUIT_TEST_AWS_PROFILE`: a real profile name. Without it the real AWS test skips.
+- `STILLSUIT_TEST_DUMP=1`: print the screen of the Claude start test
+
+Gaps:
+
+- The egress holder and bypass tests run on Linux only and need pasta. The `egress` session test also runs on macOS.
+- The dir mount helper tests run on Linux only. Changing dirs in a running session needs Linux 6.8 or later.
+- CI runs no integration tests on macOS.
 - A real tool download by mise is not tested.
 - The session tests run a shell script in place of claude, so the argv of claude is checked only in unit tests.
 - On macOS, `gh` on the host ignores `SSL_CERT_FILE`, so the `gh` test against the proxy on the host skips. `TestSessionIntegration` tests `gh` in the container.
 
-Optional variables:
-
-- `STILLSUIT_TEST_CLAUDE_TOKEN`: a token from `claude setup-token`
-- `STILLSUIT_TEST_AWS_PROFILE`: a real profile name
-- `STILLSUIT_TEST_DUMP=1`: print the screen of the Claude start test
-
-### GitLab tests
-
-No test contacts a real GitLab or uses a real token.
-
-The spec pins every GitLab call and the credential helper to port 443. Unit tests run the fake GitLab on a random port and use a test-only dial override that sends the configured host to it. The host name stays the same, so SNI and the certificate check run as in a real call. Integration tests run the fake git server in a test container on the podman network of the session container, with the configured host name as network alias, listening on 443. This is the same setup as the sshd test containers.
-
 ### e2e-check
 
-`scripts/e2e-check.sh` is a POSIX sh script that runs inside a session. `scripts/in-session.sh` finds the session container by its label and workdir. Set `STILLSUIT_CONTAINER` to pick a container by name or id. Variables that start with `E2E_`, `REAL_GH_` or `STILLSUIT_REAL_GITHUB` are passed in. Asking the agent to run `sh scripts/e2e-check.sh` works too.
-
-It checks a real session from inside: no GitHub token or SSO data, the AWS files and profiles, the file protections and the Claude settings. It prints one PASS, FAIL or SKIP line per check and exits 1 on any FAIL. The only input is `E2E_AWS_PROFILES` (space separated, optional). The script does not contact GitHub.
+Checks a real session from inside. Start `stillsuit` in the repo, then run the task from a second terminal. The inputs are in the header of `scripts/e2e-check.sh`.
 
 ### real-github-check
 
-`scripts/real-github-check.sh` checks the real `gh` and `git` read path against real GitHub, and which writes the `read` and `write` rules let through. The developer runs it by hand from the project dir:
-
-```
-STILLSUIT_REAL_GITHUB=1 mise run real-github-check
-```
-
-It refuses to run without `STILLSUIT_REAL_GITHUB=1` and prints a warning that it contacts real GitHub. The mise task builds `bin/stillsuit` first and uses it. Run `stillsuit` once by hand in this dir before, so the Claude token file and the image exist and the dir is pinned.
-
-Inputs:
-
-- `REAL_GH_REPO`, optional. Default: the owner/repo of the origin remote (https, scp-style ssh and `ssh://` URLs). Exit 2 if there is no GitHub origin.
-- `REAL_GH_PR`, optional. Default: the newest PR in any state. If there is none, the `gh pr view` case is skipped.
-- `STILLSUIT_BIN`, optional. Default: `stillsuit` on `PATH`. The mise task sets it to `bin/stillsuit`.
-
-The script runs from the host, not inside a session. It writes a temporary config with one rule for `REAL_GH_REPO` and no other rule, and starts a session for each mode with `stillsuit --config <temp file>`. It runs `stillsuit` under `script`, so claude gets a terminal, waits for the container, runs the cases of that mode in it through `scripts/in-session.sh`, and then ends the session with a hangup. The checkout gets no access beyond that rule. The start checks the pin of the project dir like any start. The read cases run with the `read` rule and again with the `write` rule.
-
-The read cases must succeed. The write cases, and reads that reach past the repo, must be allowed or denied as the rules say. No write case changes anything on GitHub, even if the proxy lets it through. The cases are in the script.
-
-The script prints one PASS, FAIL or SKIP line per case and exits 1 on any FAIL.
-
-After the run, read the two session logs, the newest files in `~/.local/state/stillsuit/logs`:
-
-- each read case that must succeed has `allow` lines and no `deny` line
-- each case that must be denied has a `deny` line. `git push --dry-run` with the `write` rule is allowed and has none.
-- a `deny` for a read case that must succeed is a rule bug. Fix the rules and add the captured query to the rules tests.
-
-## CI
-
-`.github/workflows/pr.yml` runs on every pull request and every push to `main`:
-
-- `check`: vet, unit tests and build. On Linux for pull requests, on Linux and macOS for push to `main`. macOS minutes count 10x against the Actions quota.
-- `lint workflows`: zizmor
-- `integration`, on Linux: `mise run test-integration-fast` for pull requests, `mise run test-integration` for push to `main`. The fast task skips `TestProxyCATrust`, see [Integration](#integration).
-
-The integration job:
-
-- runs on a pinned runner label, `ubuntu-26.04`, not `ubuntu-latest`
-- uses the podman of the runner image. Go and the other tools come through mise, like in the other jobs.
-- has read-only repo permissions, no secret and no token. The tests use the fake GitHub and the fake GitLab. Tests that need a `STILLSUIT_TEST_*` variable skip.
-- runs `podman info` as a smoke step before the tests, so a broken podman fails early with a clear message.
-- sets `timeout-minutes: 60`. On a cold runner the tests build one full image for pull requests and two for push to `main`, see [Integration](#integration).
-
-If the first run fails on the runner, add these steps before the tests, each only when needed:
-
-- `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, when AppArmor blocks the user namespace of rootless podman
-- `sudo apt-get install -y passt`, when pasta is missing
-
-The home dir on the runner:
-
-- The integration tests use the real `os.UserHomeDir()`. On the runner `~/.claude` and `~/.config/stillsuit` do not exist.
-- This needs no setup. The `internal/claudedir` tests build a fake home under the real one. The `internal/app` tests write their config to a temp dir and never read the config of the user, and the start creates `~/.claude/projects/<project>/memory` itself. With no host `settings.json`, the settings copy check is skipped.
-- The runner is thrown away after the job, so what the tests leave in the home dir does not matter.
-
-All Linux jobs run on `ubuntu-26.04`, also `check` and `lint workflows`. So CI uses one Linux image.
-
-macOS is not covered by the integration job.
+Checks the real `gh` and `git` against real GitHub, with a `read` and a `write` rule. It changes nothing on GitHub. Run it by hand on the host. The header of `scripts/real-github-check.sh` has the preparation, the inputs and how to read the session logs after the run.
 
 ## Real service checks
 

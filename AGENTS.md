@@ -45,7 +45,7 @@ To release, when the maintainer asks for it:
 - `README.md`: the user guide. It covers every user-facing feature and changes together with the code.
 - `docs/spec/`: behavior. What stillsuit should do: observable behavior, rules, accepted risks and rejected ideas. Not a copy of the code. It changes together with the code. `overview.md` first, then `cli.md`, `current-repo.md`, `control.md`, `github-proxy.md`, `egress.md`, `gitlab.md`, `mcp.md`, `ssh.md`, `credentials.md`, `tfc.md`, `image.md`, `container.md` and `session.md`.
 - `docs/architecture.md`: components, main flows, trust boundaries, code structure and import rules.
-- `docs/testing.md`: build and test commands, test levels, real service checks.
+- `docs/testing.md`: test rules, test levels, how to run them, known gaps, real service checks. It does not repeat `mise.toml`, the workflows, the scripts or the test code. Reasons for a detail go in a comment next to it.
 - `docs/roadmap.md`: follow-ups.
 
 Describe each behavior in one spec file. The other specs and `docs/architecture.md` may summarize it in one sentence and link to it. Details, limits and exact messages stay in the owning file. When you change a behavior, replace longer copies you find with a link.

@@ -6,8 +6,8 @@
 #   E2E_AWS_PROFILES  space separated AWS profiles chosen for the session.
 #                     The STS endpoints must be on the egress list
 #
-# The script does not talk to GitHub. Checks against real GitHub are a
-# follow-up, see docs/testing.md.
+# The script does not talk to GitHub. Checks against real GitHub are
+# in scripts/real-github-check.sh.
 #
 # Prints one PASS, FAIL or SKIP line per check. Exits 1 on any FAIL.
 

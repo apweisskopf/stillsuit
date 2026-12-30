@@ -34,8 +34,12 @@
 # must be denied passes only if the output has the proxy deny message. A
 # GitHub 404 or 401 means the proxy let it through.
 #
-# After the run, read the two session logs and check the allow and deny
-# lines, see docs/testing.md.
+# After the run, read the two session logs, the newest files in
+# ~/.local/state/stillsuit/logs:
+#   - each read case that must succeed has allow lines and no deny line
+#   - each case that must be denied has a deny line
+#   - a deny for a read case that must succeed is a rule bug. Fix the rules
+#     and add the captured query to the rules tests.
 #
 # Prints one PASS, FAIL or SKIP line per case. Exits 1 on any FAIL.
 
@@ -168,7 +172,7 @@ if [ -z "${REAL_GH_MODE:-}" ]; then
         [ "$rc" -eq 0 ] || failed=1
         echo
     done
-    echo "Session logs: the two newest files in ~/.local/state/stillsuit/logs. Read them, see docs/testing.md."
+    echo "Session logs: the two newest files in ~/.local/state/stillsuit/logs. Read them, see the header of this script."
     exit "$failed"
 fi
 
