@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,13 +153,8 @@ func preflight(ctx context.Context, e env, o Options, added []AddedDir, writable
 			errs = append(errs, checkPodman(ctx, e))
 		}
 	}
-	if !o.EgressOpen && len(o.Egress) == 0 {
-		// A missing --config file fails at load, so this is the default one.
-		if _, err := e.stat(o.ConfigFile); errors.Is(err, fs.ErrNotExist) {
-			add("there is no config file %s, run stillsuit init", o.ConfigFile)
-		} else {
-			add("the egress list is missing or empty, so Claude could not reach its API. Add \"egress\": [\"api.anthropic.com:443\"] to %s. With an upstream proxy, add its HOST:PORT instead", o.ConfigFile)
-		}
+	if !o.EgressOpen && !o.AutoEgress && len(o.Egress) == 0 {
+		add("the egress list is missing or empty and auto_egress is false, so Claude could not reach its API. Add \"egress\": [\"api.anthropic.com:443\"] to %s, or remove \"auto_egress\". With an upstream proxy, add its HOST:PORT instead", o.ConfigFile)
 	}
 	errs = append(errs, checkROSubmounts(ctx, e, added)...)
 	if _, err := e.lookPath("gh"); err != nil {

@@ -44,10 +44,13 @@ type Config struct {
 	// entries with the same name. Empty means no MCP server.
 	MCPServers []MCPServer `json:"-"`
 	// Egress is the egress list. It is checked and has no duplicates. The
-	// start refuses an empty list, unless EgressOpen is true.
+	// start refuses an empty list only without AutoEgress and EgressOpen.
 	Egress []EgressEntry `json:"-"`
 	// EgressOpen is true for the list ["*"], which turns the filter off.
 	EgressOpen bool `json:"-"`
+	// AutoEgress opens the hosts of the configured services. It is true
+	// without the key.
+	AutoEgress bool `json:"-"`
 }
 
 // GitHubRule is one entry of the github section.
@@ -75,6 +78,7 @@ type file struct {
 	GitLab      json.RawMessage `json:"gitlab"`
 	MCPServers  json.RawMessage `json:"mcp_servers"`
 	Egress      json.RawMessage `json:"egress"`
+	AutoEgress  json.RawMessage `json:"auto_egress"`
 }
 
 // rawRule uses pointers so a missing key can be told apart from an empty one.
@@ -101,11 +105,11 @@ func Path(dir string) string {
 // the defaults. With required true, a missing or unreadable file is an
 // error. Unknown fields, empty or duplicate profiles, a bad or duplicate
 // ssh_hosts entry, a relative proxy_ca_file, a bad github rule, a bad
-// gitlab section, a bad mcp_servers entry or a name in it twice and a bad
-// or duplicate egress entry are errors. Errors name the file. A
-// leading ~ in proxy_ca_file is expanded.
+// gitlab section, a bad mcp_servers entry or a name in it twice, a bad
+// or duplicate egress entry and a bad auto_egress are errors. Errors name
+// the file. A leading ~ in proxy_ca_file is expanded.
 func Load(path string, required bool) (Config, error) {
-	c := Config{Path: path}
+	c := Config{Path: path, AutoEgress: true}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) && !required {
 		return c, nil
@@ -167,6 +171,11 @@ func Load(path string, required bool) (Config, error) {
 			return Config{}, fmt.Errorf("config %s: %w", path, err)
 		}
 		c.Egress, c.EgressOpen = entries, open
+	}
+	// A null must not count as true, that would open hosts in silence.
+	c.AutoEgress = string(f.AutoEgress) != "false"
+	if c.AutoEgress && f.AutoEgress != nil && string(f.AutoEgress) != "true" {
+		return Config{}, fmt.Errorf("config %s: auto_egress must be true or false", path)
 	}
 	if err := c.normalize(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)

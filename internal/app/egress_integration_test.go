@@ -14,20 +14,24 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
+	"stillsuit/internal/config"
 	"stillsuit/internal/control"
 	"stillsuit/internal/egress"
 	"stillsuit/internal/ghproxy/fakegithub"
 	"stillsuit/internal/ghproxy/rules"
+	"stillsuit/internal/sshagent"
 )
 
-// testEgressSession runs a session with one egress entry. A host loopback
+// testEgressSession runs a session with no egress list. A host loopback
 // port off the list is blocked until it is added, and git reaches the fake
 // GitHub through the GitHub proxy. The holder is gone after the stop, the
 // deny log dir stays.
 func testEgressSession(t *testing.T, h *sessionHarness) {
 	port := acceptPort(t, "127.0.0.1")
 	var holder egress.Holder
-	h.egress = testEgress
+	h.autoEgress = true
 	h.editSteps = func(st *steps) {
 		startReal := st.startHolder
 		st.startHolder = func(ctx context.Context, hd egress.Holder, e []egress.Entry) error {
@@ -35,20 +39,8 @@ func testEgressSession(t *testing.T, h *sessionHarness) {
 			return startReal(ctx, hd, e)
 		}
 	}
-	// The add waits for the block of the port and the end of its
-	// 3 s timeout, because a retransmitted SYN would pass after the add.
-	addErr := make(chan error, 1)
-	h.started = func(logPath, sessionDir string) {
-		go func() {
-			for b, end := []byte(nil), time.Now().Add(40*time.Second); !strings.Contains(string(b), ":"+port+`"`) && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-				b, _ = os.ReadFile(holder.LogDir + "/decisions.jsonl")
-			}
-			time.Sleep(3500 * time.Millisecond)
-			_, err := (&control.Client{Timeout: 20 * time.Second}).Add(t.Context(), sessionDir, control.KindEgress, EgressArgs{[]string{"localhost:" + port}})
-			addErr <- err
-		}()
-	}
-	defer func() { h.egress, h.editSteps, h.started = nil, nil, nil }()
+	addErr := addWhenBlocked(t, h, port, control.KindEgress, EgressArgs{[]string{"localhost:" + port}})
+	defer func() { h.autoEgress, h.editSteps, h.started = false, nil, nil }()
 	// Blocked TCP is dropped, so a blocked port waits for the timeout, and
 	// a refused connection would fail at once. The filter applies the add
 	// with no confirmation, so the container polls until the port opens.
@@ -76,7 +68,7 @@ git ls-remote ` + fakegithub.RepoURL + ` HEAD && echo LSREMOTE_OK
 			t.Errorf("output lacks %q", want)
 		}
 	}
-	for _, want := range []string{"egress: list api.anthropic.com:443\n", "egress: filter " + holder.Name + " ready\n"} {
+	for _, want := range []string{"egress: list (empty)\n", "egress: auto api.anthropic.com:443\n", "egress: filter " + holder.Name + " ready\n"} {
 		if !strings.Contains(logData, want) {
 			t.Errorf("log lacks %q", want)
 		}
@@ -92,13 +84,32 @@ git ls-remote ` + fakegithub.RepoURL + ` HEAD && echo LSREMOTE_OK
 	}
 }
 
+// addWhenBlocked adds args in the next run after the filter blocked the port.
+func addWhenBlocked(t *testing.T, h *sessionHarness, port, kind string, args any) <-chan error {
+	// The add waits for the block of the port and the end of its
+	// 3 s timeout, because a retransmitted SYN would pass after the add.
+	addErr := make(chan error, 1)
+	h.started = func(logPath, sessionDir string) {
+		go func() {
+			for b, end := []byte(nil), time.Now().Add(40*time.Second); !strings.Contains(string(b), ":"+port+`"`) && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+				b, _ = os.ReadFile(strings.TrimSuffix(logPath, ".log") + "-egress/decisions.jsonl")
+			}
+			time.Sleep(3500 * time.Millisecond)
+			_, err := (&control.Client{Timeout: 20 * time.Second}).Add(t.Context(), sessionDir, kind, args)
+			addErr <- err
+		}()
+	}
+	return addErr
+}
+
 // testEgressBypass runs one session with an egress list and tries the
-// bypass cases. The holder gets pasta args that map the host loopback to a
-// private address, because g0efilter refuses a name that resolves to a
-// link-local address. A fake resolver answers every name with that address.
-// The host address on the local network is a direct address that no listed
-// name resolves to. Blocked TCP is dropped, so a blocked reach times out
-// (124), where a closed port would fail at once (1).
+// bypass cases. At the end add ssh opens a port that was blocked. The holder
+// gets pasta args that map the host loopback to a private address, because
+// g0efilter refuses a name that resolves to a link-local address. A fake
+// resolver answers every name with that address. The host address on the
+// local network is a direct address that no listed name resolves to. Blocked
+// TCP is dropped, so a blocked reach times out (124), where a closed port
+// would fail at once (1).
 func testEgressBypass(t *testing.T, h *sessionHarness) {
 	if runtime.GOOS != "linux" {
 		t.Skip("builds its own pasta args, Linux only")
@@ -107,15 +118,24 @@ func testEgressBypass(t *testing.T, h *sessionHarness) {
 	lan := lanAddr(t)
 	dns := strconv.Itoa(int(egress.FakeResolver(t, hostAddr)))
 	sshPort, named := acceptPort(t, "127.0.0.1"), acceptPort(t, "0.0.0.0")
-	h.egress = egressList(t, "localhost:"+sshPort, "svc.test:"+named)
+	added := acceptPort(t, "127.0.0.1")
+	h.egress, h.autoEgress = egressList(t, "localhost:"+sshPort, "svc.test:"+named), true
+	// No login is made, so nothing connects to the agent socket.
+	h.ssh = sshSetup{agentSocket: "/unused"}
+	addErr := addWhenBlocked(t, h, added, control.KindSSH, sshagent.KindArgs{Entries: []string{"git@" + hostAddr + ":" + added}})
 	h.editSteps = func(st *steps) {
+		st.sshCheck = func(string, string, []string) sshagent.Checker {
+			return func(_ context.Context, hosts []config.SSHHost, _ []ssh.PublicKey) (sshagent.Checked, error) {
+				return sshagent.Checked{Hosts: make([]sshagent.HostKeys, len(hosts))}, nil
+			}
+		}
 		st.egressNet = func(context.Context, string) (egressNet, error) {
 			return egressNet{host: netip.MustParseAddr(hostAddr), resolver: netip.MustParseAddrPort(hostAddr + ":" + dns),
 				args: []string{"--network", "pasta:--map-gw,-4,-a,10.89.7.3,-n,16,-g," + hostAddr,
 					"--add-host", "host.containers.internal:" + hostAddr}}, nil
 		}
 	}
-	defer func() { h.egress, h.editSteps = nil, nil }()
+	defer func() { h.egress, h.autoEgress, h.ssh, h.editSteps, h.started = nil, false, sshSetup{}, nil, nil }()
 	// The unlisted name goes before the listed one. g0efilter passes the
 	// answer for an unlisted name if its address is open, and the fake
 	// answers every name with the host address.
@@ -136,8 +156,13 @@ unshare -r bash -c 'echo "nft_userns $(python3 -c "$NF" 2>&1)"'
 echo "nft $(python3 -c "$NF" 2>&1)"
 ssh -v -o BatchMode=yes -p ` + sshPort + ` host.containers.internal true 2>&1 | grep -q "remote software version stillsuit-test"; echo "ssh $?"
 reach ` + lan + ` ` + named + ` still
+reach ` + hostAddr + ` ` + added + ` before_ssh
+for i in 1 2 3 4 5; do reach ` + hostAddr + ` ` + added + ` after_ssh | grep " 0" && break; done; true
 `
 	out, _, _ := h.run(t, fakegithub.New(t), rules.Config{}, script)
+	if err := <-addErr; err != nil {
+		t.Errorf("add ssh: %v", err)
+	}
 	for _, c := range []struct{ name, want string }{
 		{"direct address", "direct 124"},
 		{"unlisted name", "unlisted 124"},
@@ -150,6 +175,8 @@ reach ` + lan + ` ` + named + ` still
 		{"nft", "nft (2, -1)"},
 		{"ssh to a listed port", "ssh 0"},
 		{"still blocked at the end", "still 124"},
+		{"blocked before add ssh", "before_ssh 124"},
+		{"open after add ssh", "after_ssh 0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if !strings.Contains("\n"+out, "\n"+c.want+"\n") {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -67,8 +68,13 @@ func startEgress(ctx context.Context, st steps, o Options, s *session.Session, l
 		}
 	}
 	ports := listenerPorts(lns)
-	entries := egressPolicy(o.Egress, en.host, ports)
+	var auto autoEntries
+	if o.AutoEgress {
+		auto = autoEgress(o.GitLab, o.SSHHosts, len(o.TFCTeams) > 0)
+	}
+	entries := egressPolicy(withAuto(o.Egress, auto.list), en.host, ports)
 	s.Logf("egress: list %s", egressWords(o.Egress))
+	s.Logf("egress: auto %s", egressWords(auto.list))
 	h := egress.Holder{
 		Name:         st.newName(),
 		SessionLabel: container.LabelSession + "=" + filepath.Base(s.Dir),
@@ -86,6 +92,7 @@ func startEgress(ctx context.Context, st steps, o Options, s *session.Session, l
 	s.Logf("egress: filter %s ready", h.Name)
 	k := newEgressKind(egressKindConfig{
 		List: o.Egress,
+		Auto: auto,
 		Apply: func(ctx context.Context, list []config.EgressEntry) error {
 			return h.Apply(ctx, egressPolicy(list, en.host, ports))
 		},
@@ -93,6 +100,61 @@ func startEgress(ctx context.Context, st steps, o Options, s *session.Session, l
 		Log:     s.Log,
 	})
 	return container.JoinNetwork(h.Name), k, nil
+}
+
+// autoEntries are the automatic egress entries of a session. services holds
+// the services that need an entry by its key, joined with a comma.
+type autoEntries struct {
+	list     []config.EgressEntry
+	services map[string]string
+}
+
+// autoEgress returns the automatic entries for the services of a session.
+// The services that stay for the whole session, claude and gitlab, come
+// first.
+func autoEgress(gl *config.GitLab, sshHosts []config.SSHHost, tfc bool) autoEntries {
+	auto := autoEntries{services: map[string]string{}}
+	add := func(service, host string, port int) {
+		e, err := config.ParseEgressEntry(host + ":" + strconv.Itoa(port))
+		// A loopback entry would open that port on the developer's machine.
+		// host.containers.internal and host.docker.internal are that machine
+		// too, and the container finds them without a lookup, so an entry
+		// opens nothing.
+		if err != nil || e.Loopback || e.Host == "host.containers.internal" || e.Host == "host.docker.internal" {
+			return
+		}
+		if have := auto.services[e.Key()]; have != "" {
+			service = have + ", " + service
+		} else {
+			auto.list = append(auto.list, e)
+		}
+		auto.services[e.Key()] = service
+	}
+	add("claude", "api.anthropic.com", 443)
+	if gl != nil {
+		add("gitlab", gl.Host, 443)
+	}
+	for _, h := range sshHosts {
+		add("ssh "+h.String(), h.Host, cmp.Or(h.Port, 22))
+	}
+	if tfc {
+		for _, h := range []string{"app.terraform.io", "archivist.terraform.io", "registry.terraform.io", "releases.hashicorp.com"} {
+			add("tfc", h, 443)
+		}
+	}
+	return auto
+}
+
+// withAuto returns the list followed by the automatic entries that are not
+// on it.
+func withAuto(list, auto []config.EgressEntry) []config.EgressEntry {
+	out := slices.Clone(list)
+	for _, e := range auto {
+		if findEgress(list, e) < 0 {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // listenerPorts returns the ports of the stillsuit service listeners.

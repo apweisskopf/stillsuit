@@ -172,7 +172,7 @@ Default team, the AWS rule:
 - Exactly one team means it is the default. Plain `terraform` uses it with no setup.
 - Two or more mean no default. `default.tfrc.json` is `{}`, so plain `terraform` has no token for `app.terraform.io`.
 - The rule follows every add and remove. A remove from two teams to one creates a default.
-- Terraform in the session needs `egress` entries for `app.terraform.io:443` and the hosts of its providers, see [egress.md](egress.md#the-list).
+- With a team in the session, the egress filter opens four hosts on its own: HCP Terraform, its archive host, the public registry and the HashiCorp release host. Other provider hosts need an `egress` entry, see [egress.md](egress.md#automatic-entries).
 - The agent picks a team with `TF_CLI_CONFIG_FILE=/etc/stillsuit/tfc/<org>.<team>.tfrc.json`. With that variable Terraform skips `~/.terraform.d`, so the default plays no part. stillsuit sets no env var for Terraform.
 
 Why this layout:

@@ -19,7 +19,7 @@ Ideas and follow-ups that are not done. The current behavior is in [spec/overvie
 
 ## Network
 
-- Open egress for configured services automatically: Claude API, GitLab, SSH, AWS and TFC
+- Open egress for AWS endpoints of configured profiles automatically
 - Stop DNS query names of blocked hosts from leaving the session, needs a g0efilter change
 
 ## MCP servers

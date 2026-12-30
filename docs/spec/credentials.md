@@ -34,7 +34,7 @@ GitLab enforces the scope, like AWS. At start stillsuit mints a fine-grained per
 - The `glab` wrapper reads the token from the file on each call and passes it to `glab` only. It is not in the env of the agent, see [gitlab.md](gitlab.md#glab).
 - A record in the state dir holds the token id, never the token.
 - Without a `gitlab` section, `glab` is not called on the host and nothing is minted.
-- The GitLab host needs an `egress` entry, see [egress.md](egress.md#the-list).
+- The egress filter opens the GitLab host on its own, see [egress.md](egress.md#automatic-entries).
 
 ## AWS
 
@@ -119,7 +119,7 @@ Expiry:
 - With less than 30 days left, or when expired, stillsuit prints a warning with the days left. An expired token is still used.
 - The warning never contains the token.
 
-Claude Code uses the token at `api.anthropic.com`, which needs an `egress` entry, see [egress.md](egress.md#the-list).
+Claude Code uses the token at `api.anthropic.com`, which the egress filter opens on its own, see [egress.md](egress.md#automatic-entries).
 
 Revoke and replace: delete `~/.config/stillsuit/claude-token`, run `stillsuit` again, then revoke the old token in the claude.ai settings.
 

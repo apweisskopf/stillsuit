@@ -77,6 +77,7 @@ func run(argv []string) int {
 		MCPServers:   cfg.MCPServers,
 		Egress:       cfg.Egress,
 		EgressOpen:   cfg.EgressOpen,
+		AutoEgress:   cfg.AutoEgress,
 		ConfigFile:   cfg.Path,
 		RebuildImage: args.RebuildImage,
 		RebuildMise:  args.RebuildMise,

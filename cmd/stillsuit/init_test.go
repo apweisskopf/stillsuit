@@ -20,8 +20,7 @@ func newInitHarness(t *testing.T) (*harness, string) {
 }
 
 func TestInitWrites(t *testing.T) {
-	const listed = `"api.anthropic.com:443",
-    "github.com:443",
+	const listed = `"github.com:443",
     "api.github.com:443",
     "release-assets.githubusercontent.com:443"`
 	tests := []struct {
@@ -46,8 +45,7 @@ func TestInitWrites(t *testing.T) {
 `, steps: []string{"Run stillsuit to start", "stillsuit add egress HOST:PORT"}},
 		{name: "gitlab", picks: []int{1, 1, 0}, stdin: "GitLab.Example.com/git/\ny\n", want: `{
   "egress": [
-    ` + listed + `,
-    "gitlab.example.com:443"
+    ` + listed + `
   ],
   "github": [
     {
@@ -101,7 +99,7 @@ func TestInitWrites(t *testing.T) {
 					t.Errorf("output lacks %q:\n%s", w, out)
 				}
 			}
-			if strings.Contains(out, "add egress") != strings.Contains(tc.want, "api.anthropic.com") {
+			if strings.Contains(out, "add egress") != strings.Contains(tc.want, "api.github.com") {
 				t.Errorf("egress step: %s", out)
 			}
 			for p, mode := range map[string]os.FileMode{path: 0o600, filepath.Dir(path): 0o700} {

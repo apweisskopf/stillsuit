@@ -29,6 +29,24 @@ func TestLoadEgress(t *testing.T) {
 	}
 }
 
+// Only a plain false turns automatic egress off. A null is an error, it must
+// not open hosts in silence.
+func TestLoadAutoEgress(t *testing.T) {
+	for body, want := range map[string]bool{`{}`: true, `{"auto_egress":true}`: true, `{"auto_egress":false}`: false} {
+		if c, err := loadString(t, body); err != nil || c.AutoEgress != want {
+			t.Errorf("%s: got %v, %v", body, c.AutoEgress, err)
+		}
+	}
+	for _, v := range []string{`null`, `"false"`} {
+		if _, err := loadString(t, `{"auto_egress":`+v+`}`); err == nil || !strings.HasSuffix(err.Error(), "config.json: auto_egress must be true or false") {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
+	if c, err := Load(t.TempDir()+"/none.json", false); err != nil || !c.AutoEgress {
+		t.Errorf("missing file: %v, %v", c.AutoEgress, err)
+	}
+}
+
 func TestLoadEgressRejects(t *testing.T) {
 	for name, tc := range map[string]struct{ body, msg string }{
 		"null":       {`{"egress":null}`, "list of strings"},

@@ -184,7 +184,7 @@ Nothing is mounted at `~/.ssh`, and the host `~/.ssh` is never mounted. ssh find
 - ssh in the container refuses a revoked key or certificate with a host key error, before it asks the agent.
 - ssh in the container checks a host certificate on its own too. Its checks can differ from the filter's, for example in an older OpenSSH. A certificate that ssh accepts and the filter denies ends in a failed login, with the reason in the session log.
 - ssh connects directly. stillsuit sets no `ProxyCommand`. Behind an upstream proxy that blocks direct connections, ssh fails.
-- ssh reaches only hosts on the `egress` list. Each SSH host that ssh connects to from the container needs an entry for its port, also one added with `add ssh`, see [egress.md](egress.md#the-list).
+- The egress filter opens the host and port of each SSH entry on its own, also of one added with `add ssh`. It does not for loopback and similar hosts, or with `auto_egress` `false`, see [egress.md](egress.md#automatic-entries).
 
 ## Agent messages
 
@@ -419,6 +419,7 @@ Other line kinds: `auth-fail`, `agent-error` and `agent-bind-fail`.
 - The session `ssh/known_hosts` is rewritten in place for each change. The mounted dir shows the change at once. A connection during the rewrite can fail with a host key error. A retry works. This is accepted.
 - A remove does not close an open ssh connection. ssh connection sharing (`ControlMaster`) can open new sessions over it without a new signature. Changes on the remote host stay, for example a new key in `authorized_keys`. These are accepted risks.
 - With no SSH host at start, a relay that did not start only gave a warning, see [container.md](container.md#command). A later `add ssh` then changes the allowlist, but the relay is not started again, so every login with a key fails. Nothing more is exposed. stillsuit on the host cannot see the failure, so `add ssh` does not warn. Start a new session to use SSH.
+- The egress entries of the hosts follow each change, see [egress.md](egress.md#changes-of-ssh-and-tfc).
 - Nothing is written back to the config file.
 
 ## Out of scope

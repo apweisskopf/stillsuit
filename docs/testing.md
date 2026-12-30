@@ -73,7 +73,7 @@ Checks the real `gh` and `git` against real GitHub, with a `read` and a `write` 
 
 ## Real service checks
 
-Checks against real services that the automated tests replace with fakes. They show where the tests do not reach a real service. Nobody runs them routinely. Ask the maintainer for a check when a change touches it. Put new facts into the spec. Every check that needs the network in the session needs the hosts on the `egress` list, or `"egress": ["*"]`.
+Checks against real services that the automated tests replace with fakes. They show where the tests do not reach a real service. Nobody runs them routinely. Ask the maintainer for a check when a change touches it. Put new facts into the spec. Every check that needs the network in the session needs the hosts without an [automatic entry](spec/egress.md#automatic-entries) on the `egress` list, or `"egress": ["*"]`.
 
 ### Real Claude
 

@@ -152,7 +152,7 @@ A missing value is asked for in a terminal:
 | `remove gitlab` | a menu of the session rules |
 | `remove ssh` | a menu of the session entries |
 | `remove dir` | a menu of the added dirs, each with its mode |
-| `remove egress` | a menu of the entries |
+| `remove egress` | a menu of the listed entries |
 
 The kind menu of `add` shows `aws`, `github`, `gitlab`, `ssh`, `dir` and `egress`. It leaves `tfc` out, because it has no prompt. One more exception is below. The `remove` menu shows the kind in front of each item and lists no TFC teams:
 
@@ -404,13 +404,13 @@ Accepted risk: a remove from two profiles to one creates a default. The agent th
 
 ## egress
 
-`add egress ENTRY...`, `remove egress ENTRY...` and `list egress` change the egress list of the session. The behavior is in [egress.md](egress.md#changes-during-a-session).
+`add egress ENTRY...`, `remove egress ENTRY...` and `list egress` change and show the egress entries of the session. The behavior, the texts and the columns of `list egress` are in [egress.md](egress.md#changes-during-a-session).
 
 - `add egress` without a value asks for one entry as a line in a terminal. Without a terminal it is an error with exit code 2.
-- A bad entry, `*` included, and a remove of an entry the session lacks are errors with exit code 2. Nothing is sent or changed.
+- A bad entry, `*` included, and a remove of an entry the session lacks or that is only [automatic](egress.md#automatic-entries) are errors with exit code 2. Nothing changes.
 - A session with [open egress](egress.md#what-it-does) fails `add egress` and `remove egress` with exit code 1. A failed apply exits with code 1 and keeps the list.
-- `remove egress` without a value shows a menu of the entries, like `remove ssh`.
-- `list egress` shows one line per entry with `config` or `added`, then `deny log:` and the deny log dir. An empty list shows `none, all network access is blocked` in place of the entries. A session with open egress shows only `egress is open`.
+- `remove egress` without a value shows a menu of the listed entries, like `remove ssh`. The menu of `remove` without a kind leaves the automatic ones out too.
+- `list egress` shows one line per entry with `config`, `added` or `auto` and the services that need it, then `deny log:` and the deny log dir. A session with open egress shows only `egress is open`.
 - `egress` is in the kind menu of `add` in every session, after `dir`. `ps` has no column for it.
 
 ## GitHub
@@ -709,6 +709,8 @@ control: fail add gitlab team/new reason=no-project
   - `record`: a token record cannot be written
   - `ending`: the stop step cut the change off
 - A failed tfc change logs `reason=tfc-api`. See [tfc.md](tfc.md#output-and-logging).
+- An `ssh` or `tfc` change whose [policy write](egress.md#changes-of-ssh-and-tfc) failed gets a `fail` line with `reason=egress`, after the line of the change.
+- A `remove egress` of an entry that is only automatic gets `reason=automatic`.
 - A dir helper that runs out of its 10 seconds gets `reason=helper-timeout`.
 - On macOS a dir change whose helper did not run gets one of these reasons. Nothing changed. The command exits 1 and its message says why:
   - `no-helper`: the build has no helper, or none for the arch of the machine
@@ -725,8 +727,8 @@ control: fail add gitlab team/new reason=no-project
 | Code | Case |
 | --- | --- |
 | 0 | the command did what it was asked, `ps` with no session, `prune` with nothing to remove, `-h` |
-| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a failed TFC login, mint or delete, an `add tfc` of a team the session has, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt or menu, running as root, `init` with an existing config file or a failed write, `prune` when podman is not usable or a removal fails for another reason than use |
-| 2 | bad arguments, an unknown kind or flag, `init` without a terminal or a bad GitLab host in it, a missing kind or value without a terminal, a bad value, a value the session does not have, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
+| 1 | no running session, the session is not running, is starting, is busy or does not answer, also after the send, is ending, has no control channel or runs another version, a session dir or socket with the wrong owner or mode, the container does not run yet for `exec` or a dir change, a failed export or SSH check, a failed policy write after an `ssh` or `tfc` change, a value the session refuses, a GitLab change in a session without a `gitlab` section, a failed project list, mint or token file write, a failed TFC login, mint or delete, an `add tfc` of a team the session has, a GitLab change that runs out of time, a failed revoke of the old token in `remove gitlab`, a new GitLab rule that matches no project, a dir change without the recorded mount namespace, a dir the podman machine does not share, machine shares that cannot be read, a helper copy that fails its check, `:` or `,` in a dir path, an added dir that contains an added dir with another mode, an add that needs a project clone without a known project mount, two adds in one command that need a project clone, a failed mount or detach, a dir that cannot be removed, a symlink loop or an unresolvable target of the host global mise files at `add dir`, a menu with nothing to choose, an aborted prompt or menu, running as root, `init` with an existing config file or a failed write, `prune` when podman is not usable or a removal fails for another reason than use |
+| 2 | bad arguments, an unknown kind or flag, `init` without a terminal or a bad GitLab host in it, a missing kind or value without a terminal, a bad value, a value the session does not have, a `remove egress` of an entry that is only automatic, a bad dir mode or a mode on `remove dir`, a dir the session has with another mode, a refused dir or one that does not exist, an unknown session id or a prefix that fits none or several, several sessions without a terminal |
 | 130 | Ctrl-C at a prompt or menu, a menu ended by SIGTERM or SIGHUP, or before the request is sent. After the send the result is unknown, see [Control channel](#control-channel). The command says so, points to `list` and exits with 130 too |
 | exec | the code of the shell or command. 125, 126 and 127 from podman. podman's code when the session stops during `exec` |
 
