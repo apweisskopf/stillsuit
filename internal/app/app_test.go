@@ -50,6 +50,8 @@ type recorder struct {
 	home    string
 	// claudeDirArgs are the claude args the claudeDir step got.
 	claudeDirArgs []string
+	// planErr is returned by the plan step.
+	planErr error
 	// claudeMCP is the MCP part the claudeDir step got.
 	claudeMCP claudedir.MCP
 	// mcpConfig is the config the MCP proxy step got.
@@ -361,6 +363,7 @@ func (r *recorder) steps(t *testing.T, authority *ca.CA) steps {
 		claudeToken: func(context.Context, string) (session.Contribution, error) {
 			return session.Contribution{Env: map[string]string{"TOKEN": "t"}}, r.step("token")
 		},
+		claudePlan: func(context.Context, string) (string, error) { return "pro", r.planErr },
 		awsCreds: func(context.Context, *session.Session, []string) (session.Contribution, *awscreds.Live, error) {
 			return session.Contribution{}, nil, r.step("aws")
 		},
@@ -590,7 +593,7 @@ func TestRunOrderAndCleanup(t *testing.T) {
 		t.Errorf("claude dir args: %q", r.claudeDirArgs)
 	}
 	env := r.spec.Contribution.Env
-	if env["TOKEN"] != "t" || env[session.EnvGitHubProxy] != "http://x" {
+	if env["TOKEN"] != "t" || env[session.EnvGitHubProxy] != "http://x" || env["CLAUDE_CODE_SUBSCRIPTION_TYPE"] != "pro" {
 		t.Errorf("merged env: %v", env)
 	}
 }
@@ -840,6 +843,39 @@ func TestImageCleanupSkippedWithoutBuild(t *testing.T) {
 	}
 	if len(r.cleanups) != 0 || contains(r.events, "cleanimages") || len(r.prunes) != 0 {
 		t.Errorf("cleanup ran: %v", r.events)
+	}
+}
+
+func TestUnreadablePlan(t *testing.T) {
+	r := &recorder{planErr: errors.New("boom")}
+	r.home = t.TempDir()
+	var stderr bytes.Buffer
+	if _, err := run(t.Context(), t.Context(), r.steps(t, newCA(t)), Options{
+		ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(), Stderr: &stderr,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.spec.Contribution.Env["CLAUDE_CODE_SUBSCRIPTION_TYPE"]; ok {
+		t.Error("plan env set")
+	}
+	if !strings.Contains(stderr.String(), "could not read your Claude plan") || !strings.Contains(r.log.String(), "claude plan: boom") {
+		t.Errorf("stderr %q, log %q", stderr.String(), r.log.String())
+	}
+}
+
+func TestCancelDuringPlanRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	r := &recorder{}
+	r.home = t.TempDir()
+	st := r.steps(t, newCA(t))
+	st.claudePlan = func(context.Context, string) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	}
+	var stderr bytes.Buffer
+	code, _ := run(t.Context(), ctx, st, Options{ConfigDir: t.TempDir(), Home: r.home, ProjectDir: t.TempDir(), Stderr: &stderr})
+	if code != 130 || strings.Contains(stderr.String(), "plan") {
+		t.Errorf("code %d, stderr %q", code, stderr.String())
 	}
 }
 

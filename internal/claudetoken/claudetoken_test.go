@@ -264,3 +264,40 @@ func TestContextPassedToSetup(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPlan(t *testing.T) {
+	// The fake claude fails if the token reaches it or it runs outside home.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := "#!/bin/sh\n[ -z \"${CLAUDE_CODE_OAUTH_TOKEN+x}\" ] && [ \"$*\" = 'auth status' ] && [ \"$(pwd -P)\" = '" + home + "' ] || exit 1\n"
+	t.Setenv(envVar, tok)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, tc := range []struct{ body, want string }{
+		{`echo '{"email":"a@b.c","subscriptionType":"pro"}'`, "pro"},
+		{`echo '{"email":"a@b.c"}'`, ""},
+		{`echo 'not json a@b.c'`, ""},
+		{`echo '{"subscriptionType":"pro"}'; exit 1`, ""},
+		{`sleep 10`, ""},
+	} {
+		if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(head+tc.body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := t.Context(), context.CancelFunc(func() {})
+		slow := strings.HasPrefix(tc.body, "sleep")
+		if slow {
+			ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+		}
+		start := time.Now()
+		got, err := Plan(ctx, home)
+		cancel()
+		if slow && (!errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 4*time.Second) {
+			t.Errorf("timeout: %v after %v", err, time.Since(start))
+		}
+		if got != tc.want || (err == nil) != (tc.want != "") || err != nil && strings.Contains(err.Error(), "a@b.c") {
+			t.Errorf("%s: got %q, %v", tc.body, got, err)
+		}
+	}
+}

@@ -643,6 +643,20 @@ So stillsuit passes the model as a flag:
 
 The flag only sets the start model. `/model` in the session still works.
 
+#### Default model
+
+Claude Code picks its Default model by the plan. The token does not tell it the plan, so the Default model in the container can differ from the one on the host. So stillsuit passes the plan:
+
+- At each start stillsuit runs `claude auth status` on the host, without `CLAUDE_CODE_OAUTH_TOKEN` in its env. The answer is then about the saved login of the developer. The call runs in the home dir, because the agent can write the settings of the project dir, which could hide the plan.
+- The `subscriptionType` of the JSON output, for example `pro`, becomes the env var `CLAUDE_CODE_SUBSCRIPTION_TYPE` in the container. stillsuit does not cache it.
+- The output also holds the email and the organization. stillsuit never prints or logs it.
+- The plan cannot be read if `claude` is not on the host `PATH`, the command fails or takes longer than 5 seconds, the output is not JSON, or `subscriptionType` is missing or empty. The session still starts without the var. One line on stderr says so, and the session log has the cause.
+- Claude Code does not document the variable. If it stops working, sessions fall back to the default for a token.
+
+Accepted: the host login and the token may belong to different accounts. The plan of the host login is used.
+
+Rejected: `ANTHROPIC_DEFAULT_MODEL=opus`, because it overrides the saved model on resume and hardcodes a model.
+
 ### Managed settings
 
 A managed settings file overrides entries of the host `settings.json` that fail in the container.
@@ -697,6 +711,7 @@ The docs say a project-root `CLAUDE.md` is re-read after `/compact`. They do not
 | `MISE_TRUSTED_CONFIG_PATHS` | the resolved project dir, see [mise install](#mise-install) |
 | `MISE_CONFIG_DIR` | `/etc/stillsuit/mise`, only with global tools, see [Host global tools](#host-global-tools) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | the Claude token, see [credentials.md](credentials.md) |
+| `CLAUDE_CODE_SUBSCRIPTION_TYPE` | the plan of the host login, only if it can be read, see [Default model](#default-model) |
 | `DISABLE_AUTOUPDATER` | `1` |
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` | `1` |
 | `STILLSUIT_GITHUB_PROXY` | the GitHub proxy URL with the session password |
