@@ -24,6 +24,8 @@ run = "go test ./..."
 
 [tasks.test-integration]
 description = "Run all integration tests, needs podman"
+# On a cold cache the first package builds the full image. That can take
+# longer than the default go test timeout of 10 minutes.
 run = "pkgs=$(grep -rlE '^//go:build.*integration' --include='*_test.go' --exclude-dir=.claude . | sed 's|/[^/]*$||' | sort -u) && go test -p 1 -timeout 30m -tags integration ${pkgs:?no integration tests found}"
 
 [tasks.test-integration-fast]
