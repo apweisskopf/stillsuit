@@ -26,8 +26,10 @@ Kinds of access, and the command the developer runs on the host:
 - Other local dirs: `stillsuit add dir PATH:ro` or `PATH:rw`
 - Network targets, all others are blocked: `stillsuit add egress HOST[:PORT]`
 
-AWS, SSH, GitLab and TFC hosts, Terraform provider hosts and package
-registries also need an egress entry: `stillsuit add egress HOST:PORT`.
+SSH, GitLab and TFC hosts open on their own, unless the config sets
+`auto_egress` to false. The list file shows what is open. AWS endpoints,
+other Terraform provider hosts and package registries need an egress
+entry: `stillsuit add egress HOST:PORT`.
 
 ## Rules
 

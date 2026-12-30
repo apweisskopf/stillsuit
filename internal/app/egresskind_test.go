@@ -80,7 +80,7 @@ func TestEgressKind(t *testing.T) {
 	if want := []string{"github.com api.github.com localhost:3128 db.example.com:5432"}; !reflect.DeepEqual(applied, want) {
 		t.Errorf("policy %v", applied)
 	}
-	if l := list(); l.DenyLog != "/logs/x-egress" || l.Entries[3] != (EgressItem{"db.example.com:5432", "added"}) || l.Entries[0].Source != "config" {
+	if l := list(); l.DenyLog != "/logs/x-egress" || l.Entries[3] != (EgressItem{Entry: "db.example.com:5432", Source: "added"}) || l.Entries[0].Source != "config" {
 		t.Errorf("list %+v", l)
 	}
 	// A bad entry and a missing entry are usage errors.
@@ -131,5 +131,173 @@ func TestEgressKindOpen(t *testing.T) {
 		if !errors.As(err, &ce) || ce.Code != control.CodeFailed || !strings.Contains(ce.Message, "egress is open") {
 			t.Errorf("err %v", err)
 		}
+	}
+}
+
+// stubKind is an ssh or tfc kind. A change makes next its list, also when it
+// returns err.
+type stubKind struct {
+	fakeKind
+	list, next string
+	err        error
+}
+
+func (k *stubKind) Add(context.Context, json.RawMessage) (json.RawMessage, error) {
+	k.list = k.next
+	return json.RawMessage(`"done"`), k.err
+}
+func (k *stubKind) Remove(ctx context.Context, a json.RawMessage) (json.RawMessage, error) {
+	return k.Add(ctx, a)
+}
+func (k *stubKind) List() (json.RawMessage, error) { return json.RawMessage(k.list), nil }
+
+const sshGit = `[{"entry":"git@git.example.com"}]`
+
+// autoEnv is an egress kind with automatic entries that follows two stubs.
+type autoEnv struct {
+	t        *testing.T
+	k        *egressKind
+	ssh, tfc *stubKind
+	// sshKind and tfcKind are what the session registers.
+	sshKind, tfcKind control.Kind
+	// policy is the last policy, writes the number of writes.
+	policy string
+	writes int
+	fail   error
+	log    bytes.Buffer
+}
+
+// newAutoEnv starts with a GitLab host, an SSH host and the list.
+func newAutoEnv(t *testing.T, list ...string) *autoEnv {
+	gl := &config.GitLab{Host: "gitlab.example.com"}
+	e := &autoEnv{t: t, ssh: &stubKind{list: sshGit}, tfc: &stubKind{list: "[]"}}
+	e.k = newEgressKind(egressKindConfig{
+		List: egressList(t, list...),
+		Auto: autoEgress(gl, sshHosts(t, "git@git.example.com"), false),
+		Apply: func(_ context.Context, l []config.EgressEntry) error {
+			e.writes++
+			if e.fail == nil {
+				e.policy = egressWords(l)
+			}
+			return e.fail
+		},
+		DenyLog: "/logs/x-egress",
+		Log:     &e.log,
+	})
+	e.sshKind, e.tfcKind = e.k.follow(gl, e.ssh, e.tfc)
+	return e
+}
+
+// want checks the policy and the list, each item as entry=source=services.
+func (e *autoEnv) want(policy string, items ...string) {
+	e.t.Helper()
+	if e.policy != policy {
+		e.t.Errorf("policy %q, want %q", e.policy, policy)
+	}
+	raw, _ := e.k.List()
+	var l EgressList
+	json.Unmarshal(raw, &l)
+	var got []string
+	for _, i := range l.Entries {
+		got = append(got, i.Entry+"="+i.Source+"="+i.Services)
+	}
+	if !reflect.DeepEqual(got, items) {
+		e.t.Errorf("list %q, want %q", got, items)
+	}
+}
+
+func egressArgs(entries ...string) json.RawMessage {
+	b, _ := json.Marshal(EgressArgs{entries})
+	return b
+}
+
+func TestEgressKindAuto(t *testing.T) {
+	const claudeItem, gitlabItem = "api.anthropic.com:443=auto=claude", "gitlab.example.com:443=auto=gitlab"
+	e := newAutoEnv(t, "git.example.com:22", "git.example.com", "db.example.com:5432")
+	// An automatic entry is not removed, and nothing else of the command is.
+	for entry, msg := range map[string]string{
+		"API.anthropic.com:443":  `egress entry api.anthropic.com:443 is open for claude, which cannot be removed from a session. To keep it closed, start one with "auto_egress": false`,
+		"gitlab.example.com:443": `egress entry gitlab.example.com:443 is open for gitlab, which cannot be removed from a session. To keep it closed, start one with "auto_egress": false`,
+		"api.anthropic.com":      "the session does not have egress entry api.anthropic.com",
+	} {
+		_, err := e.k.Remove(t.Context(), egressArgs("db.example.com:5432", entry))
+		var ce *control.Error
+		if !errors.As(err, &ce) || ce.Code != control.CodeUsage || ce.Message != msg || e.writes != 0 {
+			t.Errorf("remove %s: %v, %d writes", entry, err, e.writes)
+		}
+	}
+	// A listed and automatic entry leaves the list and stays open.
+	raw, err := e.k.Remove(t.Context(), egressArgs("git.example.com:22", "db.example.com:5432"))
+	var r EgressResult
+	if json.Unmarshal(raw, &r); err != nil || len(r.Done) != 2 || r.Services["git.example.com:22"] != "ssh git@git.example.com" || r.Services["db.example.com:5432"] != "" {
+		t.Errorf("remove: %+v %v", r, err)
+	}
+	e.want("git.example.com api.anthropic.com:443 gitlab.example.com:443 git.example.com:22",
+		"git.example.com=config=", claudeItem, gitlabItem, "git.example.com:22=auto=ssh git@git.example.com")
+	if _, err = e.k.Remove(t.Context(), egressArgs("git.example.com:22")); err == nil || err.Error() != "egress entry git.example.com:22 is open for ssh git@git.example.com, remove that instead" {
+		t.Errorf("remove of an automatic entry: %v", err)
+	}
+	// Listed again it stays open when its service goes.
+	raw, err = e.k.Add(t.Context(), egressArgs("git.example.com:22"))
+	if json.Unmarshal(raw, &r); err != nil || len(r.Done) != 1 {
+		t.Errorf("add: %+v %v", r, err)
+	}
+	e.ssh.next = "[]"
+	if _, err = e.sshKind.Remove(t.Context(), nil); err != nil {
+		t.Error(err)
+	}
+	e.want("git.example.com git.example.com:22 api.anthropic.com:443 gitlab.example.com:443", "git.example.com=config=", "git.example.com:22=added=", claudeItem, gitlabItem)
+	for _, w := range []string{"control: fail remove egress reason=automatic\n", "egress: auto api.anthropic.com:443 gitlab.example.com:443\n"} {
+		if !strings.Contains(e.log.String(), w) {
+			t.Errorf("log lacks %q:\n%s", w, e.log.String())
+		}
+	}
+}
+
+func TestFollowedKind(t *testing.T) {
+	const claude, claudeItem = "api.anthropic.com:443 gitlab.example.com:443", "api.anthropic.com:443=auto=claude"
+	const gitlabItem = "gitlab.example.com:443=auto=gitlab"
+	const git, gitItem = " git.example.com:22", "git.example.com:22=auto=ssh git@git.example.com"
+	e := newAutoEnv(t)
+	do := func(f func(context.Context, json.RawMessage) (json.RawMessage, error), code, msg string) {
+		t.Helper()
+		_, err := f(t.Context(), nil)
+		var ce *control.Error
+		if code == "" && err != nil || code != "" && (!errors.As(err, &ce) || ce.Code != code || ce.Message != msg) {
+			t.Errorf("err %v, want %q", err, msg)
+		}
+	}
+	// A failed remove tfc still takes the team out.
+	e.tfc.next = `[{"team":"o/t"}]`
+	do(e.tfcKind.Add, "", "")
+	if !strings.HasPrefix(e.policy, claude+git+" app.terraform.io:443 ") {
+		t.Errorf("policy after add tfc %q", e.policy)
+	}
+	e.tfc.next, e.tfc.err = "[]", control.FailedError("no delete")
+	do(e.tfcKind.Remove, control.CodeFailed, "no delete")
+	e.want(claude+git, claudeItem, gitlabItem, gitItem)
+
+	// A failed write keeps the change and the shown entries.
+	e.fail, e.ssh.next = errors.New("no podman"), "[]"
+	do(e.sshKind.Remove, control.CodeFailed, "the ssh change stands, but its egress entries are not up to date: no podman. Any add or remove of ssh or tfc tries again")
+	e.want(claude+git, claudeItem, gitlabItem, gitItem)
+	if !strings.Contains(e.log.String(), "control: fail remove ssh reason=egress\n") {
+		t.Errorf("log:\n%s", e.log.String())
+	}
+	// The same command again fails, and its error comes first.
+	e.ssh.err = control.UsageError("not there")
+	do(e.sshKind.Remove, control.CodeUsage, "not there\nthe egress entries are not up to date: no podman")
+	// It writes again once the write works.
+	e.fail = nil
+	do(e.sshKind.Remove, control.CodeUsage, "not there")
+	e.want(claude, claudeItem, gitlabItem)
+
+	// An ending session writes nothing.
+	n := e.writes
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	e.ssh.err = ctx.Err()
+	if _, err := e.sshKind.Add(ctx, nil); err != ctx.Err() || e.writes != n {
+		t.Errorf("ending: %v, %d writes", err, e.writes-n)
 	}
 }

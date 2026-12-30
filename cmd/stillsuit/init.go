@@ -31,12 +31,11 @@ type initGitLab struct {
 // the picker starts there.
 var (
 	initAccess  = []string{config.PermRead, config.PermWrite, "none"}
-	initNetwork = []string{"listed hosts only", "everything, also your local network"}
+	initNetwork = []string{"configured services and listed hosts", "everything, also your local network"}
 )
 
-// initEgress are the hosts of Claude Code and of the GitHub downloads of
-// mise.
-var initEgress = []string{"api.anthropic.com:443", "github.com:443", "api.github.com:443", "release-assets.githubusercontent.com:443"}
+// initEgress are the hosts of the GitHub downloads of mise.
+var initEgress = []string{"github.com:443", "api.github.com:443", "release-assets.githubusercontent.com:443"}
 
 // runInit creates the default config file from a few questions, see
 // docs/spec/cli.md. It never changes an existing file.
@@ -126,10 +125,6 @@ func (e *cmdEnv) askConfig(ctx context.Context) (initFile, error) {
 		// session.
 		if perm != "none" {
 			cfg.GitLab.Rules = []config.GitLabRule{{Match: config.PlaceholderOrigin, Permissions: perm}}
-		}
-		// The host has no port, GitLab is reached on 443.
-		if entry := gl.Host + ":443"; !slices.Contains(cfg.Egress, entry) {
-			cfg.Egress = append(cfg.Egress, entry)
 		}
 	}
 

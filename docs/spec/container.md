@@ -132,7 +132,7 @@ Container:
 - the image ID checked at start, not the tag. The session container uses the same ID
 - the same run settings as the session: `--rm`, `--init`, `--userns=keep-id`, `--user UID:GID`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--http-proxy=false`, the session label and a random `stillsuit-` name. So the sweep removes a container left by a crashed start
 - no stdin and no `-t`. Its stdout and stderr both go to the stderr of stillsuit, as the start install does
-- the same network settings as the session, so an upstream proxy on the host loopback works, see [Network](#network). It joins the egress filter holder like the session and gets the same list. See [egress.md](egress.md#start) for a failed install
+- the same network settings as the session, so an upstream proxy on the host loopback works, see [Network](#network). It joins the egress filter holder like the session and reaches the same targets. See [egress.md](egress.md#start) for a failed install
 - `--workdir` is the resolved project dir
 - it runs `mise install` directly, not the start script
 
@@ -682,7 +682,7 @@ The text says:
 
 - the session is a rootless podman container, Linux, with no root and no container runtime
 - which kinds of access exist, and the `stillsuit add` command for each
-- AWS, SSH, GitLab and TFC hosts, Terraform provider hosts and package registries also need an egress entry
+- SSH, GitLab and TFC hosts open on their own, unless the config sets `auto_egress` to false. AWS endpoints, other Terraform provider hosts and package registries need an egress entry
 - use `gh` and `glab`, never raw API calls or other clients
 - other local repos are not mounted, so ask for them instead of cloning
 - what each denial looks like
@@ -748,13 +748,13 @@ Rules:
 
 ## Network
 
-The container and the install step join the network namespace of the egress filter holder with `--network container:<holder>`. They get no network args of their own, the holder has them. They reach only the targets on the `egress` list and the stillsuit services, see [egress.md](egress.md).
+The container and the install step join the network namespace of the egress filter holder with `--network container:<holder>`. They get no network args of their own, the holder has them. They reach only the hosts of the configured services, the targets on the `egress` list and the stillsuit services, see [egress.md](egress.md).
 
 With the list `["*"]` egress is open. There is no holder and every host is reachable. git and gh traffic to GitHub goes through the GitHub proxy in every session. All other traffic keeps its normal path. Anything readable in the container can leak to every host it reaches, see [overview.md](overview.md).
 
 The container reaches the host loopback through `host.containers.internal`, but only the listed loopback ports and the stillsuit services. With open egress it reaches every port. The GitHub proxy, the MCP proxy and the SSH agent filter listen on `127.0.0.1` only.
 
-SSH to the allowed hosts goes out directly, like all other traffic. Each SSH host needs an `egress` entry for its port. The agent filter decides which logins can be signed, see [ssh.md](ssh.md).
+SSH to the allowed hosts goes out directly, like all other traffic. The egress filter opens the port of each SSH host on its own, see [egress.md](egress.md#automatic-entries). The agent filter decides which logins can be signed, see [ssh.md](ssh.md).
 
 ### Upstream proxy env
 

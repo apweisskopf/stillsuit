@@ -64,7 +64,8 @@ func TestHolderIntegration(t *testing.T) {
 	}
 
 	// A name without a port opens every port.
-	if err := h.Apply(t.Context(), []Entry{{Host: "svc.test", Port: open}, {Host: "new.test"}}); err != nil {
+	entries := []Entry{{Host: "svc.test", Port: open}, {Host: "new.test"}}
+	if err := h.Apply(t.Context(), entries); err != nil {
 		t.Fatal(err)
 	}
 	added := false
@@ -78,6 +79,19 @@ func TestHolderIntegration(t *testing.T) {
 	// came through.
 	if b, _ := os.ReadFile(h.LogDir + "/g0efilter.log"); !strings.Contains(string(b), "policy.reload_requested signal=SIGHUP") {
 		t.Error("no reload on SIGHUP in the g0efilter log")
+	}
+
+	// The same policy again is applied in place, so resolved names stay open.
+	filterLog := func() string { b, _ := os.ReadFile(h.LogDir + "/g0efilter.log"); return string(b) }
+	before := len(filterLog())
+	if err := h.Apply(t.Context(), entries); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(4 * time.Second); !strings.Contains(filterLog()[before:], "in_place=") && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if again := filterLog()[before:]; !strings.Contains(again, "in_place=true") {
+		t.Errorf("the same policy is not applied in place:\n%s", again)
 	}
 
 	fi, err := os.Stat(h.LogDir + "/decisions.jsonl")

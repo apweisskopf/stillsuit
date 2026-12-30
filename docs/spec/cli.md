@@ -106,9 +106,9 @@ It prints first that a rule for the current repo applies to the repo of whatever
 | GitHub access to the current repo (`origin`) | `read`, `write`, `none` | an `@origin` rule in `github`. `none` leaves the `github` key out. |
 | Self-hosted GitLab host | empty for none | `gitlab.host`, checked by the rules of [The `gitlab` section](#the-gitlab-section). Empty leaves the `gitlab` key out. A bad value ends init with exit code 2. |
 | GitLab access to the current repo, only with a host | `read`, `write`, `none` | an `@origin` rule in `gitlab.rules`. `none` keeps the section without rules, so `add gitlab` works in a session. |
-| Network access | listed hosts only, everything, also your local network | the `egress` list, see below |
+| Network access | configured services and listed hosts, everything, also your local network | the `egress` list, see below |
 
-With listed hosts only, `egress` holds `api.anthropic.com:443`, `github.com:443`, `api.github.com:443`, `release-assets.githubusercontent.com:443` and, with a GitLab host, that host name with port 443, without the context root. With everything it is `["*"]`.
+With configured services and listed hosts, `egress` holds `github.com:443`, `api.github.com:443` and `release-assets.githubusercontent.com:443`. The Claude API and the GitLab host open on their own, see [egress.md](egress.md#automatic-entries). With everything it is `["*"]`.
 
 Then init prints the path and the whole file and asks `Write this file? [Y/n]`. Empty, `y` or `yes` writes it, in any case. Anything else aborts.
 
@@ -122,7 +122,7 @@ Left out on purpose: rules for other remotes or repos, package registries, AWS, 
 
 ## Config file
 
-`~/.config/stillsuit/config.json`, in JSON. A missing file means defaults, except that the `egress` list is required, so the start fails. The error says to run `stillsuit init`, see [init](#init).
+`~/.config/stillsuit/config.json`, in JSON. A missing file means defaults. The session then starts and reaches only the Claude API and the stillsuit services. [init](#init) creates the file.
 
 `--config PATH` replaces this path. A leading `~/` is expanded to the home dir and a relative path is relative to the current dir. The file is read the same way and must be valid. Unlike the default path, an explicit path that does not exist or cannot be read is an error with exit code 1, and the message names the file. The flag changes nothing else. The Claude token, the session logs and all other state stay under `~/.config/stillsuit` and the state dir.
 
@@ -135,7 +135,8 @@ Left out on purpose: rules for other remotes or repos, package registries, AWS, 
 | `github` | none | Ordered list of GitHub access rules. See below. |
 | `gitlab` | none | One self-hosted GitLab host and its ordered access rules. Without it, GitLab support is off. See [The `gitlab` section](#the-gitlab-section). |
 | `mcp_servers` | none | List of remote MCP servers with an OAuth login, each with `name` and `url`. There is no flag. See [mcp.md](mcp.md#config). |
-| `egress` | none, the list is required | List of `host` or `host:port` entries the session reaches. `["*"]` opens everything. There is no flag. See [egress.md](egress.md#the-list). |
+| `egress` | none | List of `host` or `host:port` entries the session reaches, next to the hosts of its services. `["*"]` opens everything. There is no flag. See [egress.md](egress.md#the-list). |
+| `auto_egress` | `true` | Opens the hosts of the configured services. `false` leaves only the `egress` list. There is no flag. See [egress.md](egress.md#automatic-entries). |
 
 The file is read strictly. These are errors, and the message names the file:
 
@@ -151,6 +152,7 @@ The file is read strictly. These are errors, and the message names the file:
 - an `ssh_hosts` value that is not a list of strings, an entry that breaks the [SSH host rules](#ssh-hosts), or a duplicate entry. A duplicate `--ssh-host` flag is not an error, it counts once. This is the same as for AWS profiles.
 - an `mcp_servers` value that is not a list of objects, an entry with unknown keys or a missing `name` or `url`, a `name` or `url` that breaks the [MCP config rules](mcp.md#config), or two entries with the same `name`
 - an `egress` value that is not a list of strings, an entry that breaks the [entry rules](egress.md#the-list), `*` next to another entry, or a duplicate entry
+- an `auto_egress` value other than `true` or `false`, `null` included
 
 ### The `github` section
 
@@ -299,6 +301,6 @@ Before any slow step, stillsuit checks the host. It prints one line per problem 
 - SSH hosts are set and `ssh` is missing, `ssh -G` fails for an entry, or a known_hosts path is not allowed or cannot be read, see [ssh.md](ssh.md#known-hosts-files)
 - an SSH host has no usable key and no usable CA key in its known_hosts files, one line per entry, see [ssh.md](ssh.md#known-hosts-files)
 - podman is not rootless, or older than 4.9, see [egress.md](egress.md#not-supported)
-- the `egress` list is missing or empty, see [egress.md](egress.md#start)
+- `auto_egress` is `false` and the `egress` list is missing or empty, see [egress.md](egress.md#start)
 
 The known_hosts check is an exception to "no slow step". It runs `ssh -G` for each SSH host, which may run `Match exec` commands from the ssh config. The calls run in parallel, each with a timeout of 10 seconds.

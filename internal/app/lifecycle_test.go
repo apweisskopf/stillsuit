@@ -339,18 +339,15 @@ func TestPreflight(t *testing.T) {
 	}
 }
 
-// Without an egress entry the start ends. The error names the config file
-// and the entry to add.
+// Without an egress entry and automatic entries the start ends. The error
+// names the config file and the entry to add.
 func TestPreflightNoEgressList(t *testing.T) {
 	_, _, err := preflight(t.Context(), storageEnv(nil, nil, new(int)), Options{ConfigFile: "/cfg/config.json"}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), `Add "egress": ["api.anthropic.com:443"] to /cfg/config.json. With an upstream proxy, add its HOST:PORT instead`) {
+	if err == nil || !strings.Contains(err.Error(), `Add "egress": ["api.anthropic.com:443"] to /cfg/config.json, or remove "auto_egress". With an upstream proxy, add its HOST:PORT instead`) {
 		t.Errorf("err = %v", err)
 	}
-	// Without a config file the error points to init.
-	e := storageEnv(nil, nil, new(int))
-	e.stat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
-	_, _, err = preflight(t.Context(), e, Options{ConfigFile: "/cfg/config.json"}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "there is no config file /cfg/config.json, run stillsuit init") {
+	// With automatic entries no list is needed.
+	if _, _, err = preflight(t.Context(), storageEnv(nil, nil, new(int)), Options{ConfigFile: "/cfg/config.json", AutoEgress: true}, nil, nil); err != nil {
 		t.Errorf("err = %v", err)
 	}
 }

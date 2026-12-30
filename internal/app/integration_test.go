@@ -839,6 +839,8 @@ type sessionHarness struct {
 	// filter.
 	egress []config.EgressEntry
 	open   bool
+	// autoEgress turns the automatic entries of the next run on.
+	autoEgress bool
 	// editSteps, if set, changes the steps of the next run.
 	editSteps func(*steps)
 	// editSpec, if set, changes the container spec of the next run.
@@ -1029,6 +1031,7 @@ func (h *sessionHarness) run(t *testing.T, fake *fakegithub.Server, rc rules.Con
 		MCPServers:  h.mcpServers,
 		Egress:      h.egress,
 		EgressOpen:  h.open,
+		AutoEgress:  h.autoEgress,
 		ClaudeArgs:  []string{script},
 		Stdin:       strings.NewReader(""),
 		Stdout:      &stdout,

@@ -21,7 +21,7 @@ The parts below are packages inside the `stillsuit` binary. All of them run on t
 | TFC tokens | Reads the `terraform login` token, mints a token per TFC team, writes the files into the session dir and deletes the tokens at exit. See [tfc.md](spec/tfc.md). | host |
 | AWS credential writer | Exports role credentials for the chosen profiles and writes them into the session dir. See [credentials.md](spec/credentials.md). | host |
 | Container run | Builds the podman arguments from the ordered mount list of the project dir and the added dirs (planned by `internal/app`, `ro` dirs as plain `ro` binds) and the merged mounts, env and claude args, and runs the container. See [container.md](spec/container.md). | host starts it, `claude` runs in the container |
-| Egress filter | In every session, except with the `egress` list `["*"]`: runs g0efilter in a holder container per session, writes its policy, waits for its health check and reloads it with `SIGHUP` after a change. The session container and the install step join its network namespace. g0efilter owns the kernel rules, DNS, the matching and the decision log. See [egress.md](spec/egress.md). | host starts it, g0efilter runs in the holder |
+| Egress filter | In every session, except with the `egress` list `["*"]`: runs g0efilter in a holder container per session, writes its policy from the `egress` list and the automatic entries of the configured services, waits for its health check and reloads it with `SIGHUP` after a change of egress, SSH hosts or TFC teams. The session container and the install step join its network namespace. g0efilter owns the kernel rules, DNS, the matching and the decision log. See [egress.md](spec/egress.md). | host starts it, g0efilter runs in the holder |
 | Control channel | Serves `control.sock` in the session dir. The stillsuit commands on the host use it to change a running session. Checks the uid of each peer and answers one request at a time. Writes the session record `session.json`. See [control.md](spec/control.md). | host |
 | Dir mount helper | Attaches and detaches added dirs in the running container, for `stillsuit add dir` and `remove dir`. Runs under `podman unshare`, clones the host dir there and attaches it in the mount namespace of the container. Pure Go. On Linux it is the stillsuit binary itself. On macOS it is a Linux build embedded in the binary and copied into the podman machine. Rootless podman only. See [container.md](spec/container.md#dirs-in-a-running-session). | host on Linux, the podman machine on macOS |
 | Session | Owns the session dir, the lock, the log and the sweep of dead sessions. Defines the types that all parts share. See [session.md](spec/session.md). | host |
@@ -255,13 +255,13 @@ container
    |                               upstream proxy ----> GitHub
    |
    '-- all other traffic ---------> egress filter ---> upstream proxy ----> internet
-       HTTP_PROXY / HTTPS_PROXY      (listed targets)     (container env, from the host)
+       HTTP_PROXY / HTTPS_PROXY      (allowed targets)    (container env, from the host)
 ```
 
 - GitHub entries are removed from `NO_PROXY` in the container, so git always uses the GitHub proxy.
 - Tunnels from the GitHub proxy go through the upstream proxy with their own `CONNECT`.
 - Without an upstream proxy, other traffic keeps its normal path.
-- The egress filter passes only the listed targets. The upstream proxy needs an `egress` entry, see [egress.md](spec/egress.md#the-list).
+- The egress filter passes only the hosts of the configured services and the listed targets. The upstream proxy needs an `egress` entry, see [egress.md](spec/egress.md#the-list).
 
 ## Logging
 
@@ -309,7 +309,7 @@ MCP proxy and the access tokens
 
 - Sees and reads: the mounts listed in [container.md](spec/container.md) and the env set at run time. Nothing else from the host.
 - Writes: the project dir, the `rw` added dirs, the transcripts of this project and its own `HOME` volume. Shared Claude config and the AWS dir are read-only. Writes to `/opt/mise` go to an overlay layer and end with the container.
-- Reaches: the GitHub proxy, the SSH agent filter and the MCP proxy. Also the targets on the `egress` list, see [egress.md](spec/egress.md). With the list `["*"]` egress is open, the host loopback included. Without the proxy, GitHub requests carry no token.
+- Reaches: the GitHub proxy, the SSH agent filter and the MCP proxy. Also the hosts of the configured services and the targets on the `egress` list, see [egress.md](spec/egress.md). With the list `["*"]` egress is open, the host loopback included. Without the proxy, GitHub requests carry no token.
 - Read by the host: host git reads the remotes from the `.git/config` of the current dir, which the agent can write. git runs no hook or filter there. The pins file on the host catches a changed remote. Remote names and URLs are escaped before they are printed. See [current-repo.md](spec/current-repo.md).
 - Stays on the host: the GitHub token, the GitLab host token, the `terraform login` token, the SSH private keys, the CA private key, the SSO session, `gh` login data, the Claude login, the MCP tokens and client secrets and the session log.
 
@@ -354,7 +354,7 @@ Naming: the code, the docs and the CLI use `tfc` and TFC, the old name Terraform
 | --- | --- |
 | `cmd/stillsuit` | entry point, argument parsing and the session commands: the grammar, prompts, session choice, `ps`, `list`, `add`, `remove`, `exec`, `prune`, `login` and `init`. A `kindCmd` per kind holds the values and the output of that kind |
 | `internal/app` | start and stop order, preflight, the mise volume step of the start (read of the host global tools and their generated files, lock, in-use and stamp check, wipe, install step, lock release once the container runs) and the volume prune after a build, the pin check, the placeholder sets and the start lines of the current repo (read once, handed to `ghproxy/rules` and `gitlab`), project and added dir guard, the mode suffix of `--add-dir` and of `add dir` (`ParseDirMode`) and the overlap planner that gives each dir its mode and mount and orders the mounts, the preflight check that refuses a `ro` added dir with a mount below it (the host mounts from `/proc/self/mountinfo` on Linux, the shares from the podman machine config on macOS), finding the known_hosts files with `ssh -G` |
-| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic), the placeholder names, the `mcp_servers` list and the `egress` list |
+| `internal/config` | optional config file, including the `github` rule list (parsed and validated, no matching logic), the placeholder names, the `mcp_servers` list, the `egress` list and `auto_egress` |
 | `internal/currentrepo` | the repo in the current dir: reads its remotes with the host `git`, parses remote URLs into forge repos, picks the remote that messages name per repo, builds the `@origin` and `@remotes` sets, escapes remote names and URLs for output, strips the user and password from URLs, reads, checks and writes the pins file under its lock |
 | `internal/session` | session dir, lock, log, sweep, shared types |
 | `internal/control` | control channel: server, client transport, session record, kind registry |

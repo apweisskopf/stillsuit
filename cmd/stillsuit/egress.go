@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 
 	"stillsuit/internal/app"
 	"stillsuit/internal/config"
@@ -52,13 +53,15 @@ func (egressCmd) RemoveChoices(items json.RawMessage) ([]removeChoice, error) {
 	}
 	var out []removeChoice
 	for _, i := range l.Entries {
-		out = append(out, removeChoice{Label: i.Entry, Values: []string{i.Entry}})
+		if i.Source != app.SourceAuto {
+			out = append(out, removeChoice{Label: i.Entry, Values: []string{i.Entry}})
+		}
 	}
 	return out, nil
 }
 
-// FormatList shows one line per entry with its source and the deny log on
-// the last line.
+// FormatList shows one line per entry with its source and its services, and
+// the deny log on the last line.
 func (egressCmd) FormatList(items json.RawMessage) ([]string, error) {
 	var l app.EgressList
 	if err := json.Unmarshal(items, &l); err != nil {
@@ -72,9 +75,13 @@ func (egressCmd) FormatList(items json.RawMessage) ([]string, error) {
 	}
 	var rows [][]string
 	for _, i := range l.Entries {
-		rows = append(rows, []string{i.Entry, i.Source})
+		rows = append(rows, []string{i.Entry, i.Source, i.Services})
 	}
-	return append(columns(rows), "deny log: "+l.DenyLog), nil
+	lines := columns(rows)
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " ")
+	}
+	return append(lines, "deny log: "+l.DenyLog), nil
 }
 
 func (egressCmd) Done(w io.Writer, op string, result json.RawMessage) error {
@@ -88,6 +95,8 @@ func (egressCmd) Done(w io.Writer, op string, result json.RawMessage) error {
 	for _, d := range r.Done {
 		if op == control.OpAdd {
 			fmt.Fprintf(w, "Added egress %s\n", d)
+		} else if s := r.Services[d]; s != "" {
+			fmt.Fprintf(w, "Removed egress %s from the list, it stays open for %s\n", d, s)
 		} else {
 			fmt.Fprintf(w, "Removed egress %s\n", d)
 		}

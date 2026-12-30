@@ -96,10 +96,13 @@ type Options struct {
 	// valid login is offered to the session.
 	MCPServers []config.MCPServer
 	// Egress is the egress list of the config. The preflight refuses an
-	// empty list, unless EgressOpen is true.
+	// empty list only without AutoEgress and EgressOpen.
 	Egress []config.EgressEntry
 	// EgressOpen runs no egress filter, so all network access is open.
 	EgressOpen bool
+	// AutoEgress opens the hosts of the configured services, see
+	// autoEgress.
+	AutoEgress bool
 	// ConfigFile is the path of the config file, for messages.
 	ConfigFile string
 	// RebuildImage forces an image rebuild that keeps the layer cache.
@@ -872,13 +875,25 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 
 	// The kinds a command can change. add ssh runs the start checks with
 	// the agent socket and the writable dirs of the start.
+	var sshKind control.Kind = sshagent.NewKind(sshagent.KindConfig{
+		Hosts:      ssh.hostKeys,
+		Revoked:    ssh.revoked,
+		Update:     f.Update,
+		KnownHosts: sshagent.KnownHostsFile(s.Dir),
+		Check:      st.sshCheck(home, ssh.agentSocket, writable),
+		Log:        s.Log,
+	})
+	tfcKind := tfcS.Kind()
+	if o.AutoEgress && !o.EgressOpen {
+		sshKind, tfcKind = ek.follow(o.GitLab, sshKind, tfcKind)
+	}
 	kinds := control.NewRegistry()
 	if awsKind != nil {
 		if err := kinds.Register(control.KindAWS, awsKind); err != nil {
 			return fail(fmt.Errorf("control channel: %w", err))
 		}
 	}
-	if err := kinds.Register(control.KindTFC, tfcS.Kind()); err != nil {
+	if err := kinds.Register(control.KindTFC, tfcKind); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
 	if err := kinds.Register(control.KindGitHub, px.Kind()); err != nil {
@@ -893,14 +908,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 	if err := kinds.Register(control.KindGitLab, gitlabKind); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
-	if err := kinds.Register(control.KindSSH, sshagent.NewKind(sshagent.KindConfig{
-		Hosts:      ssh.hostKeys,
-		Revoked:    ssh.revoked,
-		Update:     f.Update,
-		KnownHosts: sshagent.KnownHostsFile(s.Dir),
-		Check:      st.sshCheck(home, ssh.agentSocket, writable),
-		Log:        s.Log,
-	})); err != nil {
+	if err := kinds.Register(control.KindSSH, sshKind); err != nil {
 		return fail(fmt.Errorf("control channel: %w", err))
 	}
 	// exec and the dir kind get the container name only while the

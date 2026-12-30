@@ -12,7 +12,7 @@ The command is `stillsuit`. It is an almost drop-in replacement for `claude`. Ru
 - AWS: role credentials for chosen profiles
 - TFC: team tokens for chosen teams, see [tfc.md](tfc.md)
 - SSH: logins to configured `user@host` pairs with the keys of the host ssh-agent
-- Network: blocked by default. The `egress` list opens targets by name or address, see [egress.md](egress.md).
+- Network: blocked by default. The hosts of configured services open on their own, and the `egress` list opens targets by name or address, see [egress.md](egress.md).
 - Claude Code: works with a regular Anthropic subscription
 - Session control: change AWS profiles, TFC teams, GitHub rules, GitLab rules, SSH hosts, added dirs and the egress list of a running session from the host, and open a shell in its container, see [control.md](control.md)
 - Works with and without an upstream proxy
@@ -45,12 +45,12 @@ What stillsuit protects:
 - The CA private key, the SSO session, the `terraform login` token and the `gh` and `glab` login data stay on the host.
 - SSH private keys stay in the host ssh-agent. The agent filter signs only logins for allowed `user@host` pairs.
 - Host files outside the mounts are not visible.
-- The container and the mise install step have no network access by default. They reach only the stillsuit services on the host and the targets on the `egress` list, see [egress.md](egress.md).
+- The container and the mise install step have no network access by default. They reach only the stillsuit services on the host, the hosts of the configured services and the targets on the `egress` list, see [egress.md](egress.md).
 - The sandbox cannot change how `claude` behaves on the host (settings, hooks, plugins, MCP servers).
 
 What stillsuit does not protect:
 
-- Anything the container can read can be sent out, also what it reads from the GitHub proxy and from MCP servers. It can go to every target on the `egress` list, and with the list `["*"]` to every host, see [egress.md](egress.md#accepted-risks). DNS query names can still leave the session.
+- Anything the container can read can be sent out, also what it reads from the GitHub proxy and from MCP servers. It can go to every host of a configured service and every target on the `egress` list, and with the list `["*"]` to every host, see [egress.md](egress.md#accepted-risks). DNS query names can still leave the session.
 - Credentials that the container holds (AWS role credentials, TFC team tokens, GitLab session token, Claude token) can be copied.
 - Anything the agent writes to the project dir or to an added dir.
 - Anything an allowed SSH login can do on the remote host.
@@ -77,7 +77,7 @@ These are project decisions. Do not raise them again without new facts.
 | Swap before mount. The project dir and added dirs are checked at start or at `add dir`, but podman or the mount helper resolves them again when it mounts them. A process on the host can swap a checked dir for a symlink to a refused dir in between, for example the agent of another session that has a parent dir mounted. | stillsuit trusts the host it runs on. The guard catches mistakes, not a hostile host. |
 | A read-only added dir protects only its own tree. Inside a writable dir, the agent can change what lives around it and affects it, for example a build file in the parent or a git dir outside the read-only dir. A file hard-linked from a read-only dir into a writable dir can be written through the writable path. Read-only applies to the container only, host processes still write the dir. A host mount that appears below a read-only dir after the check at start, or after the dir was added during the session, can stay writable in the container. | Read-only is for reference material. Give it a place outside writable dirs when that matters. At start a `ro` dir with a host mount below it is refused. During a session the dir mount helper makes the mounts below a `ro` dir read-only too. See [container.md](container.md#host-mounts-below-a-ro-dir). |
 | Shared transcripts. `projects/<this project>/` is mounted read-write. The agent can read every earlier host session of this project. Old transcripts may hold pasted secrets or env dumps. | Resume in both directions depends on it. |
-| Readable private data. The token cannot leak, but anything it can read can be read and sent out. | A narrowly scoped token limits the damage. The `egress` list limits where it can go, but it is not a complete guard, see [egress.md](egress.md). |
+| Readable private data. The token cannot leak, but anything it can read can be read and sent out. | A narrowly scoped token limits the damage. The egress filter limits where it can go to the hosts of the configured services and the `egress` list, but it is not a complete guard, see [egress.md](egress.md). |
 | `stillsuit exec --root` runs a privileged root process in the container. It can leave the sandbox and bypass the egress filter. | A deliberate escape hatch for the developer, for example to install packages. The root shell reads files the agent can write, for example `~/.bashrc` and scripts in the project dir. So the agent can run code as root through it. See [control.md](control.md#exec). |
 | Host loopback and instance metadata. A listed loopback port opens whatever listens there. The list `["*"]` opens every service on the host loopback and the metadata service, see [egress.md](egress.md#accepted-risks). | Only listed loopback ports and the stillsuit services are reachable, see [egress.md](egress.md). On Linux stillsuit maps the host loopback on purpose, see [container.md](container.md). With old pasta the container gets IPv4 only, so the host `::1` stays out of reach. The proxy tunnel itself refuses loopback targets. Binding the proxy to a non-loopback address is ruled out. |
 | GitHub `write` is only as safe as the server. The proxy narrows what the host token can do. It cannot inspect a push, so a force push or a workflow file in a push passes. Branch protection on the server is the real guard for the default branch. | Pushes cannot be checked for content or for non-fast-forward. Use branch protection and give `write` only to repos where that is acceptable. |

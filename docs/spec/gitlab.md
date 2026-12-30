@@ -327,7 +327,7 @@ How the token stays on the GitLab host:
 Other rules:
 
 - SSH remotes of the host are rewritten to HTTPS. An SSH remote with a port, such as `ssh://git@<host>:2222/`, is not rewritten. It goes out as plain ssh and needs an `ssh_hosts` entry, see [ssh.md](ssh.md). A remote of the current repo with an SSH URL that is neither rewritten nor allowed gets a warning at start, see [current-repo.md](current-repo.md#ssh-remotes).
-- git and glab reach the host like all other traffic, directly or through the upstream proxy. The host or the proxy needs an `egress` entry, see [egress.md](egress.md#the-list). stillsuit does not change `NO_PROXY` for it.
+- git and glab reach the host like all other traffic, directly or through the upstream proxy. The egress filter opens the host on its own, see [egress.md](egress.md#automatic-entries). The proxy needs an `egress` entry. stillsuit does not change `NO_PROXY` for it.
 - git trusts the host through the system store of the image. A GitLab host with a private CA needs that CA in `proxy_ca_file`, see [image.md](image.md#cas).
 - git LFS is not set up.
 
