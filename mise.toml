@@ -23,8 +23,12 @@ depends = ["build-helper"]
 run = "go test ./..."
 
 [tasks.test-integration]
-description = "Run integration tests, needs podman"
-run = "go test -p 1 -timeout 30m -tags integration ./..."
+description = "Run all integration tests, needs podman"
+run = "pkgs=$(grep -rlE '^//go:build.*integration' --include='*_test.go' --exclude-dir=.claude . | sed 's|/[^/]*$||' | sort -u) && go test -p 1 -timeout 30m -tags integration ${pkgs:?no integration tests found}"
+
+[tasks.test-integration-fast]
+description = "Run integration tests without TestProxyCATrust, needs podman"
+run = "mise run test-integration -- -skip '^TestProxyCATrust$'"
 
 [tasks.test-clean]
 description = "Remove the integration test images, the test CAs and the Go test cache"
