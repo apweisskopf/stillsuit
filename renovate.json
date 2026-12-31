@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "group:all", ":disableDependencyDashboard", ":semanticCommitsDisabled"],
+  "postUpdateOptions": ["gomodTidy", "gomodUpdateImportPaths"],
+  "customManagers": [
+    {
+      "description": "The g0efilter image is a Go constant. The comment above it holds the version.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^internal/egress/egress\\.go$/"],
+      "matchStrings": [
+        "// renovate: g0efilter (?<currentValue>\\S+)\\nconst image = \"(?<depName>[^@\"]+)@(?<currentDigest>sha256:[a-f0-9]+)\""
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The base image has no digest on purpose. stillsuit --rebuild-image gets the newest one.",
+      "matchManagers": ["dockerfile"],
+      "enabled": false
+    }
+  ]
+}

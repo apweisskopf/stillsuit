@@ -71,6 +71,23 @@ Checks a real session from inside. Start `stillsuit` in the repo, then run the t
 
 Checks the real `gh` and `git` against real GitHub, with a `read` and a `write` rule. It changes nothing on GitHub. Run it by hand on the host. The header of `scripts/real-github-check.sh` has the preparation, the inputs and how to read the session logs after the run.
 
+## Dependency updates
+
+Renovate bundles all updates into one PR, majors included. `renovate.json` has the rules. There are two ways to run it:
+
+| | Scheduled | Manual |
+| --- | --- | --- |
+| Start | the `renovate` workflow, once a week | `mise run renovate` on the host, not in a stillsuit session |
+| Login | the token of the workflow | your `gh` login, needs the `workflow` scope |
+| Updates | Go modules, mise tools, g0efilter | the same, plus GitHub Actions |
+
+- The token of a workflow cannot change workflow files, so the scheduled run leaves out GitHub Actions.
+- Each way has its own branch, so two PRs with the same updates can be open. Merge the manual one, it has more.
+- The scheduled run needs the repo setting "Allow GitHub Actions to create and approve pull requests".
+- `mise run renovate-preview` lists the updates for the working directory. It changes nothing.
+- `mise run renovate` asks before it starts, because it changes branches and PRs. It reads `renovate.json` from `main`. Without one it stops.
+- The base image has no digest and gets no updates here, see [spec/image.md](spec/image.md#tag-and-rebuild).
+
 ## Real service checks
 
 Checks against real services that the automated tests replace with fakes. They show where the tests do not reach a real service. Nobody runs them routinely. Ask the maintainer for a check when a change touches it. Put new facts into the spec. Every check that needs the network in the session needs the hosts without an [automatic entry](spec/egress.md#automatic-entries) on the `egress` list, or `"egress": ["*"]`.

@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The renovate workflow starts this on its update branch.
+  workflow_dispatch:
 
 permissions: {}
 
@@ -59,6 +61,6 @@ jobs:
       - run: podman info
       # Pull requests skip the test that builds a second image. Push to main runs it.
       - run: mise run test-integration-fast
-        if: github.event_name == 'pull_request'
+        if: github.event_name != 'push'
       - run: mise run test-integration
         if: github.event_name == 'push'
