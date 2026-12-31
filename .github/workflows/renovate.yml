@@ -39,7 +39,6 @@ jobs:
           # The default is the prefix of a manual run. Renovate would take
           # over that branch.
           RENOVATE_BRANCH_PREFIX_OLD: ${{ env.BRANCH_PREFIX }}
-          RENOVATE_GIT_AUTHOR: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
           # GITHUB_TOKEN cannot push changes to workflow files.
           RENOVATE_PACKAGE_RULES: '[{"matchManagers": ["github-actions"], "enabled": false}]'
       # A PR from GITHUB_TOKEN does not start CI without a click. Starting

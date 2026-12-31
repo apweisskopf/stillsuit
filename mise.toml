@@ -57,7 +57,8 @@ run = "sh internal/sshagent/rules/testdata/gen.sh"
 description = "Open or update the PR with all dependency updates, changes the GitHub repo, uses the gh login"
 confirm = "Renovate changes branches and PRs in the GitHub repo. Continue?"
 # No onboarding: without a renovate.json on main, stop and open no PR.
-env = { RENOVATE_ONBOARDING = "false" }
+# The author must not be a person. Renovate overwrites commits of its own author.
+env = { RENOVATE_ONBOARDING = "false", RENOVATE_GIT_AUTHOR = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" }
 # The token and the repo come from gh. This works on a dev machine and in the
 # renovate workflow.
 run = """
@@ -80,7 +81,7 @@ description = "List the dependency updates for the working dir, changes nothing"
 run = '''
 GITHUB_COM_TOKEN="$(gh auth token)" LOG_LEVEL=debug LOG_FORMAT=json renovate --platform=local | jq -r '
   if .msg == "packageFiles with updates" then
-    .config[][] | .packageFile as $file | .deps[] | . as $dep | .updates[]?
+    .config[][] | .packageFile as $file | .deps[] | . as $dep | .updates[]? | select(.pendingChecks | not)
     | [$dep.depName, $dep.currentValue, .newValue, $file] | @tsv
   elif .level >= 40 then "WARN: \(.msg)\n" | stderr | empty else empty end' | sort -u -k4 -k1 | column -t
 '''

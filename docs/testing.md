@@ -81,6 +81,7 @@ Renovate bundles all updates into one PR, majors included. `renovate.json` has t
 | Login | the token of the workflow | your `gh` login, needs the `workflow` scope |
 | Updates | Go modules, mise tools, g0efilter | the same, plus GitHub Actions |
 
+- Renovate waits until a release is 3 days old. Bump an urgent fix by hand.
 - The token of a workflow cannot change workflow files, so the scheduled run leaves out GitHub Actions.
 - Each way has its own branch, so two PRs with the same updates can be open. Merge the manual one, it has more.
 - The scheduled run needs the repo setting "Allow GitHub Actions to create and approve pull requests".
