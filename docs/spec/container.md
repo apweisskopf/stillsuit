@@ -689,7 +689,8 @@ The text says:
 - for a one-off as root, the user can run `stillsuit exec --root` on the host
 - on a denial, stop and give the user the exact `stillsuit add ...` command, or say that none allows it
 - ask for an ephemeral Linux VM when the task needs a full Linux system
-- `/etc/stillsuit/info/list.txt` shows what the session has now
+- `/etc/stillsuit/info/list.txt` shows the session ID and what the session has now
+- put `-s ID` in every suggested `stillsuit` command, so a user with several sessions does not have to pick one in a menu
 
 The text holds no secret, host path, user name or config value.
 

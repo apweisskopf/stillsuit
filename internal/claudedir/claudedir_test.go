@@ -107,6 +107,9 @@ func TestManagedSettings(t *testing.T) {
 	if !jsonEqual(got, want) {
 		t.Errorf("got %s", b)
 	}
+	if !strings.Contains(instructions, "-s ID") {
+		t.Error("instructions do not ask for -s ID")
+	}
 	// The text holds no host specific value.
 	for _, bad := range []string{"/home/", "/Users/", "ghp_", "gho_", "github_pat_"} {
 		if strings.Contains(instructions, bad) {

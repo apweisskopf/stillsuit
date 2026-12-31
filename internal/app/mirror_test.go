@@ -12,7 +12,8 @@ import (
 	"stillsuit/internal/session"
 )
 
-// The grants mirror holds the list text before the control channel starts.
+// The grants mirror holds the session ID and the list text before the control
+// channel starts.
 // AfterChange rewrites it, and a failed rewrite keeps the old file.
 func TestGrantsMirror(t *testing.T) {
 	r := &recorder{}
@@ -44,9 +45,11 @@ func TestGrantsMirror(t *testing.T) {
 	}
 
 	lists, _ := r.controlConfig.Kinds.List()
-	want, _ := st.formatList(lists)
-	if string(atControl) != startWant {
-		t.Errorf("mirror at control start %q, want %q", atControl, startWant)
+	text, _ := st.formatList(lists)
+	idLine := "session " + filepath.Base(r.session.Dir) + "\n"
+	want := idLine + text
+	if string(atControl) != idLine+startWant {
+		t.Errorf("mirror at control start %q, want %q", atControl, idLine+startWant)
 	}
 	if string(afterAdd) != want {
 		t.Errorf("mirror after a change %q, want %q", afterAdd, want)

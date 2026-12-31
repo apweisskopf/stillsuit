@@ -6,9 +6,10 @@ runtime.
 
 ## Access
 
-What this session has now is in `/etc/stillsuit/info/list.txt`, the output
-of `stillsuit list`. Read it when you need it. The host rewrites it after
-every change. If it looks wrong, ask the user to run `stillsuit list`.
+What this session has now is in `/etc/stillsuit/info/list.txt`. The first
+line is `session ID`, with the ID of this session. The rest is the output of
+`stillsuit list`. Read it when you need it. The host rewrites it after every
+change. If it looks wrong, ask the user to run `stillsuit list`.
 
 Kinds of access, and the command the developer runs on the host:
 
@@ -42,6 +43,10 @@ entry: `stillsuit add egress HOST:PORT`.
 - When a denial blocks the task, stop. Tell the user what failed and the
   exact `stillsuit add ...` command that allows it, or that none does.
   Then wait.
+- Put `-s ID` after the subcommand in every `stillsuit` command you suggest
+  (`add`, `remove`, `list`, `exec`), for example
+  `stillsuit add -s ID dir PATH:ro`. Take ID from the first line of the list
+  file. Without it, a user with several sessions must pick one in a menu.
 - For root or system-level work, for example containers, systemd or kernel
   features, ask the user for an ephemeral Linux VM first.
 - For a small one-off as root, like a package install, the user can run

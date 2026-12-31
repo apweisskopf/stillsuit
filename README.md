@@ -174,7 +174,7 @@ stillsuit exec --root -- apt-get install -y jq
 ```
 
 - A change lasts until the session ends. Nothing is written to the config file.
-- claude is not told. Tell it yourself, for example "you can now push to myorg/app". The session keeps the text of `stillsuit list` in `/etc/stillsuit/info/list.txt`, read-only, so claude can look it up.
+- claude is not told. Tell it yourself, for example "you can now push to myorg/app". The session keeps its ID and the text of `stillsuit list` in `/etc/stillsuit/info/list.txt`, read-only, so claude can look them up. claude puts `-s ID` in the commands it suggests, so you do not have to pick the session.
 - `-s ID` picks a session, with the id from `ps`. With one session, it is used. With several, a terminal gets a menu.
 - In a terminal, missing values are asked for. In a script, give all values.
 - `remove` does not undo what already happened. Copied AWS credentials stay valid, pushes stay done and open ssh connections stay open.

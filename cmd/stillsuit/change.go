@@ -45,7 +45,7 @@ func (e *cmdEnv) runList(ctx context.Context, info control.Info, c Command) erro
 }
 
 // formatList returns the list text of stillsuit list. The session writes the
-// same text to its grants mirror.
+// same text to its grants mirror, after the session ID line.
 func formatList(lists []control.KindList) (string, error) {
 	var b strings.Builder
 	for _, l := range lists {
