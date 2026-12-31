@@ -67,7 +67,7 @@ Revocation:
 For all lines:
 
 - Case is folded for ASCII letters only, like OpenSSH.
-- Any key type counts. Comments, blank lines, unknown markers and lines that do not parse are skipped, like ssh does.
+- Any key type that x/crypto supports counts. DSA is not supported, like in recent OpenSSH releases. Comments, blank lines, unknown markers and lines that do not parse are skipped, like ssh does.
 - A host can have several keys and several CA keys. All of them count.
 
 A host that offers a host certificate works in two ways:
@@ -248,7 +248,7 @@ A revoked certificate is always denied with `cert-revoked`, even when its plain 
 A certificate is valid for an allowed host when all of these hold. They are checked in this order. The name in brackets is the `check` shown in the log.
 
 1. It is a host certificate, not a user certificate (`type`).
-2. The CA signature algorithm is one of `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `rsa-sha2-512` or `rsa-sha2-256` (`ca-algorithm`). This is the OpenSSH default for `CASignatureAlgorithms` without `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` and `ssh-mldsa44-ed25519`. x/crypto supports neither, so the filter denies both. A real signature of either kind already fails to parse, see the table below. `ssh-rsa` with SHA-1 is not in the default.
+2. The CA signature algorithm is one of `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `ssh-mldsa44-ed25519`, `rsa-sha2-512` or `rsa-sha2-256` (`ca-algorithm`). This is the OpenSSH default for `CASignatureAlgorithms` without `webauthn-sk-ecdsa-sha2-nistp256@openssh.com`. x/crypto does not support that one, so the filter denies it. A real signature of this kind already fails to parse, see the table below. `ssh-rsa` with SHA-1 is not in the default.
 3. An RSA CA key has at least 1024 bits (`ca-key`), like OpenSSH.
 4. The CA signature verifies with the CA key (`ca-signature`). For a security key CA the user presence flag is not required, like OpenSSH.
 5. The host clock at bind time is at or after valid after (`not-yet-valid`) and before valid before (`expired`). A valid before with all bits set means forever. Any other valid before of 2^63 or more counts as expired.
@@ -295,15 +295,15 @@ The filter follows OpenSSH where the Go library `golang.org/x/crypto/ssh` differ
 | `@cert-authority` patterns | compared without case | compared with case | OpenSSH |
 | patterns and ports | pattern matched against the whole name form | port split off and compared exactly, so `*` covers port 22 only | OpenSSH |
 | hashed names | hash of the name in lowercase | hash of the name as given | OpenSSH |
-| a line that does not parse | skipped | the whole file fails | OpenSSH |
+| a line that does not parse | skipped | skipped, but a file with no valid line fails | OpenSSH |
 | certificate that parses but fails a check or has no matching CA | falls back to the plain key | denied | OpenSSH |
 | CA signature with `ssh-rsa` (SHA-1) | denied by default | accepted | OpenSSH |
-| CA signature with `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` or `ssh-mldsa44-ed25519` | accepted by default | not supported | denied |
-| certificate with such a CA signature or CA key | falls back to the plain key | the certificate does not parse | denied with `parse`, no plain key fallback |
+| CA signature with `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` | accepted by default | not supported | denied |
+| certificate with such a CA signature, or with a DSA CA key | falls back to the plain key | the certificate does not parse | denied with `parse`, no plain key fallback |
 | RSA CA key under 1024 bits | denied | denied, Go `crypto/rsa` refuses the key | both |
 | more than 256 principals | denied | accepted | OpenSSH |
 | wildcard principals | patterns | exact match | OpenSSH |
-| no principals | denied in recent releases | valid for any host | denied |
+| no principals | denied in recent releases | denied | denied |
 | valid before from 2^63, not forever | valid | expired | x/crypto |
 | `@revoked` names | apply to matching hosts only | ignored, the key is revoked for every host | x/crypto |
 

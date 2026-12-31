@@ -2,7 +2,6 @@ package sshagent
 
 import (
 	"bytes"
-	"crypto/dsa"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -55,24 +54,6 @@ func rsaKey(t *testing.T) ssh.PublicKey {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		t.Fatal(err)
-	}
-	k, err := ssh.NewPublicKey(&priv.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k
-}
-
-// dsaKey returns a DSA key, an old type that still counts.
-func dsaKey(t *testing.T) ssh.PublicKey {
-	t.Helper()
-	var p dsa.Parameters
-	if err := dsa.GenerateParameters(&p, rand.Reader, dsa.L1024N160); err != nil {
-		t.Fatal(err)
-	}
-	priv := &dsa.PrivateKey{PublicKey: dsa.PublicKey{Parameters: p}}
-	if err := dsa.GenerateKey(priv, rand.Reader); err != nil {
 		t.Fatal(err)
 	}
 	k, err := ssh.NewPublicKey(&priv.PublicKey)
@@ -156,7 +137,7 @@ func TestKnownHostsLookup(t *testing.T) {
 	multi, ip := edKey(t), edKey(t)
 	negOther, plainHash := edKey(t), edKey(t)
 	bang, trailing, negHash := edKey(t), edKey(t), edKey(t)
-	revoked, ca, wild, neg, dsaK := edKey(t), edKey(t), edKey(t), edKey(t), dsaKey(t)
+	revoked, ca, wild, neg := edKey(t), edKey(t), edKey(t), edKey(t)
 	bad := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(edKey(t))))
 	path := writeKnownHosts(t,
 		"# a comment",
@@ -180,7 +161,6 @@ func TestKnownHostsLookup(t *testing.T) {
 		line("@other ca.example.com", ca),
 		line("*.wild.example.com,w?ld.example.com", wild),
 		line("!neg.example.com", neg),
-		line("dsa.example.com", dsaK),
 		// A negated name that does not match leaves the line counting.
 		line("!x.n.test,a.n.test", negOther),
 		// After a plain name, a hashed name never matches. The plain name
@@ -208,7 +188,6 @@ func TestKnownHostsLookup(t *testing.T) {
 		{"u@p384.example.com", []ssh.PublicKey{p384}},
 		{"u@p521.example.com", []ssh.PublicKey{p521}},
 		{"u@rsa.example.com", []ssh.PublicKey{rsaK}},
-		{"u@dsa.example.com", []ssh.PublicKey{dsaK}},
 		{"u@port.example.com:2222", []ssh.PublicKey{port}},
 		{"u@hash.example.com", []ssh.PublicKey{hash}},
 		{"u@Hash.Example.com", []ssh.PublicKey{hash}},
@@ -318,7 +297,7 @@ func TestRevokedKeyBlocksCert(t *testing.T) {
 	if len(errs) != 0 || len(got) != 1 {
 		t.Fatalf("got %d hosts, errors %v", len(got), errs)
 	}
-	cert := &ssh.Certificate{Key: h.PublicKey(), CertType: ssh.HostCert, ValidBefore: ssh.CertTimeInfinity}
+	cert := &ssh.Certificate{Key: h.PublicKey(), CertType: ssh.HostCert, ValidPrincipals: []string{"h.example.com"}, ValidBefore: ssh.CertTimeInfinity}
 	if err := cert.SignCert(rand.Reader, newHostSigner(t)); err != nil {
 		t.Fatal(err)
 	}
