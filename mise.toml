@@ -1,5 +1,5 @@
 [tools]
-go = "1.26"
+go = "1.26.11"
 zizmor = "1.31.1"
 "go:golang.org/x/tools/gopls" = "0.24.0"
 
@@ -52,3 +52,41 @@ run = "zizmor --pedantic .github/workflows"
 [tasks.gen-test-certs]
 description = "Make the SSH test keys and host certificates with ssh-keygen"
 run = "sh internal/sshagent/rules/testdata/gen.sh"
+
+[tasks.renovate]
+description = "Open or update the PR with all dependency updates, changes the GitHub repo, uses the gh login"
+confirm = "Renovate changes branches and PRs in the GitHub repo. Continue?"
+# No onboarding: without a renovate.json on main, stop and open no PR.
+env = { RENOVATE_ONBOARDING = "false" }
+# The token and the repo come from gh. This works on a dev machine and in the
+# renovate workflow.
+run = """
+RENOVATE_TOKEN="$(gh auth token)"
+RENOVATE_REPOSITORIES="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
+export RENOVATE_TOKEN RENOVATE_REPOSITORIES
+renovate"""
+
+[tasks.renovate.tools]
+node = "24.24.0"
+# Renovate calls mod to change the import paths on a major Go module update.
+"go:github.com/marwan-at-work/mod/cmd/mod" = "0.10.0"
+# libzip 3.2.2 was published by hand without provenance, so mise refuses it.
+# Remove the exclude once mise ships https://github.com/aubepkg/aube/pull/2136
+"npm:renovate" = { version = "45.60.0", trust_policy_excludes = ["@yarnpkg/libzip@3.2.2"] }
+
+[tasks.renovate-preview]
+description = "List the dependency updates for the working dir, changes nothing"
+# Renovate has no short output, so jq picks the updates and warnings from the log.
+run = '''
+GITHUB_COM_TOKEN="$(gh auth token)" LOG_LEVEL=debug LOG_FORMAT=json renovate --platform=local | jq -r '
+  if .msg == "packageFiles with updates" then
+    .config[][] | .packageFile as $file | .deps[] | . as $dep | .updates[]?
+    | [$dep.depName, $dep.currentValue, .newValue, $file] | @tsv
+  elif .level >= 40 then "WARN: \(.msg)\n" | stderr | empty else empty end' | sort -u -k4 -k1 | column -t
+'''
+
+[tasks.renovate-preview.tools]
+jq = "1.8.2"
+node = "24.24.0"
+# Same exclude as in tasks.renovate.tools.
+"npm:renovate" = { version = "45.60.0", trust_policy_excludes = ["@yarnpkg/libzip@3.2.2"] }

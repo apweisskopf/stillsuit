@@ -41,4 +41,3 @@ Ideas and follow-ups that are not done. The current behavior is in [spec/overvie
 
 - Pin the base image by digest
 - Pin the key or checksum of mise itself in the image build
-- Automatic update PRs for all pinned dependencies, with Renovate or Dependabot

@@ -1,0 +1,54 @@
+name: Renovate
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    name: renovate
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # push the update branch
+      pull-requests: write # open and update the PR
+      actions: write # start the PR workflow
+      statuses: write # report a failed lock file update
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Not the prefix of a manual run. A run deletes branches with its own
+      # prefix that it does not need, and this run knows no action updates.
+      BRANCH_PREFIX: renovate-scheduled/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@82a612c5ab8bcda7cc5db6b7e81a8e7584c3dc6e # v5.2.3
+        with:
+          cache: false
+      - run: mise run --yes renovate
+        env:
+          RENOVATE_BRANCH_PREFIX: ${{ env.BRANCH_PREFIX }}
+          # The default is the prefix of a manual run. Renovate would take
+          # over that branch.
+          RENOVATE_BRANCH_PREFIX_OLD: ${{ env.BRANCH_PREFIX }}
+          RENOVATE_GIT_AUTHOR: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          # GITHUB_TOKEN cannot push changes to workflow files.
+          RENOVATE_PACKAGE_RULES: '[{"matchManagers": ["github-actions"], "enabled": false}]'
+      # A PR from GITHUB_TOKEN does not start CI without a click. Starting
+      # the workflow directly does.
+      - name: Start CI for the PR
+        run: |
+          branch="${BRANCH_PREFIX}all"
+          prs="$(gh pr list --head "$branch" --json isCrossRepository \
+            --jq 'map(select(.isCrossRepository | not)) | length')"
+          if [ "$prs" -gt 0 ]; then
+            gh workflow run pr.yml --ref "$branch"
+          fi

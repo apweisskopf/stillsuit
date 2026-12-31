@@ -20,6 +20,8 @@ import (
 
 // image is the g0efilter image, pinned by digest. A bump is a reviewed
 // change.
+//
+// renovate: g0efilter v0.11.5
 const image = "docker.io/g0lab/g0efilter@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656"
 
 // RoleLabel marks every holder container. Stop and sweep find it by this
