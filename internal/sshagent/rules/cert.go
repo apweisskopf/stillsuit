@@ -21,16 +21,17 @@ const (
 
 // caAlgorithms are the CA signature algorithms a host certificate can
 // use. This is the OpenSSH default for CASignatureAlgorithms without the
-// ones x/crypto cannot verify.
+// webauthn one, which x/crypto cannot verify.
 var caAlgorithms = map[string]bool{
-	ssh.KeyAlgoED25519:    true,
-	ssh.KeyAlgoECDSA256:   true,
-	ssh.KeyAlgoECDSA384:   true,
-	ssh.KeyAlgoECDSA521:   true,
-	ssh.KeyAlgoSKED25519:  true,
-	ssh.KeyAlgoSKECDSA256: true,
-	ssh.KeyAlgoRSASHA512:  true,
-	ssh.KeyAlgoRSASHA256:  true,
+	ssh.KeyAlgoED25519:        true,
+	ssh.KeyAlgoECDSA256:       true,
+	ssh.KeyAlgoECDSA384:       true,
+	ssh.KeyAlgoECDSA521:       true,
+	ssh.KeyAlgoSKED25519:      true,
+	ssh.KeyAlgoSKECDSA256:     true,
+	ssh.KeyAlgoRSASHA512:      true,
+	ssh.KeyAlgoRSASHA256:      true,
+	ssh.KeyAlgoMLDSA44Ed25519: true,
 }
 
 // Check names the first host certificate check that failed, for a
@@ -163,13 +164,14 @@ func verifySKWithoutPresence(cert *ssh.Certificate) bool {
 		// to that check.
 		return true
 	}
-	principal := ""
-	if len(cert.ValidPrincipals) > 0 {
-		principal = cert.ValidPrincipals[0]
+	if len(cert.ValidPrincipals) == 0 {
+		// CheckCert needs a principal. The principals check denies the
+		// certificate anyway.
+		return true
 	}
 	c := &ssh.CertChecker{
 		SupportedCriticalOptions: slices.Collect(maps.Keys(cert.CriticalOptions)),
 		Clock:                    func() time.Time { return time.Unix(after, 0) },
 	}
-	return c.CheckCert(principal, cert) == nil
+	return c.CheckCert(cert.ValidPrincipals[0], cert) == nil
 }

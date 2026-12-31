@@ -96,22 +96,35 @@ func (ca goCA) blob() []byte {
 }
 
 // cert signs a host certificate for h. It is valid forever for
-// build.example.com, mod changes it before signing.
+// build.example.com, mod changes it before signing. It does not use
+// SignCert, which refuses a certificate without principals.
 func (ca goCA) cert(t *testing.T, h hostKey, mod func(*ssh.Certificate)) []byte {
 	t.Helper()
 	c := &ssh.Certificate{
+		Nonce:           make([]byte, 32),
 		Key:             h.s.PublicKey(),
 		CertType:        ssh.HostCert,
 		ValidPrincipals: []string{"build.example.com"},
 		ValidBefore:     ssh.CertTimeInfinity,
+		SignatureKey:    ca.s.PublicKey(),
+		Signature:       &ssh.Signature{},
 	}
 	if mod != nil {
 		mod(c)
 	}
-	if err := c.SignCert(rand.Reader, ca.s); err != nil {
+	sig, err := ca.s.Sign(rand.Reader, signedPart(c))
+	if err != nil {
 		t.Fatal(err)
 	}
+	c.Signature = sig
 	return c.Marshal()
+}
+
+// signedPart returns the data a CA signs: the certificate up to the
+// signature field.
+func signedPart(c *ssh.Certificate) []byte {
+	b := c.Marshal()
+	return b[:len(b)-4-len(ssh.Marshal(c.Signature))]
 }
 
 func TestCertAccepted(t *testing.T) {
@@ -142,6 +155,40 @@ func TestCertAccepted(t *testing.T) {
 		}
 		want(t, tc.cert+" sign", c.Decide(userSign(sid(1), "deploy")), Pass, "")
 	}
+}
+
+// An ssh-mldsa44-ed25519 CA is trusted, and its signature is checked.
+func TestCertMLDSA44Ed25519CA(t *testing.T) {
+	h := readHost(t, "host")
+	key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := goCA{s: s}
+	cert := ca.cert(t, h, nil)
+	al := NewAllowlist()
+	al.Add(caHost("deploy", "build.example.com", ca.blob()))
+	want(t, "valid", NewConn(al, testNow).Decide(bindBlob(t, h, cert, sid(1), false)), PassBind, "")
+
+	// One broken byte at the start and at the end of the signature, so
+	// in each of its two parts.
+	k, err := ssh.ParsePublicKey(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigLen := len(k.(*ssh.Certificate).Signature.Blob)
+	for _, i := range []int{len(cert) - sigLen, len(cert) - 1} {
+		bad := bytes.Clone(cert)
+		bad[i] ^= 1
+		certInvalid(t, fmt.Sprintf("bad byte %d", i), bad, ca.blob(), testNow(), CheckCASignature)
+	}
+	certInvalid(t, "principal", ca.cert(t, h, func(c *ssh.Certificate) {
+		c.ValidPrincipals = []string{"other.example.com"}
+	}), ca.blob(), testNow(), CheckPrincipal)
 }
 
 // userSign builds a sign request for a publickey login of user.
@@ -176,7 +223,7 @@ func TestCertChecks(t *testing.T) {
 
 	certInvalid(t, "user cert", readCert(t, "user").Marshal(), edCA, now, CheckType)
 	certInvalid(t, "ssh-rsa", readCert(t, "ssh-rsa").Marshal(), caBlob(t, "ca_rsa"), now, CheckCAAlgorithm)
-	for _, algo := range []string{"webauthn-sk-ecdsa-sha2-nistp256@openssh.com", "ssh-mldsa44-ed25519", ssh.KeyAlgoRSA, "rsa-sha2-512@example.com"} {
+	for _, algo := range []string{"webauthn-sk-ecdsa-sha2-nistp256@openssh.com", ssh.KeyAlgoMLDSA44, ssh.KeyAlgoRSA, "rsa-sha2-512@example.com"} {
 		c := *ed
 		sig := *c.Signature
 		sig.Format = algo
@@ -336,11 +383,7 @@ func swapString(t *testing.T, blob, old, new []byte) []byte {
 // listed.
 func TestCertUnsupportedCA(t *testing.T) {
 	h := readHost(t, "host")
-	ed, p256 := readCert(t, "ed25519"), readCert(t, "p256")
-	mldsa := ssh.Marshal(struct {
-		Name string
-		Key  []byte
-	}{"ssh-mldsa44-ed25519", make([]byte, 1344)})
+	p256 := readCert(t, "p256")
 	webauthn := ssh.Marshal(struct {
 		Format     string
 		Blob       []byte
@@ -350,25 +393,15 @@ func TestCertUnsupportedCA(t *testing.T) {
 		ClientData []byte
 		Extensions []byte
 	}{"webauthn-sk-ecdsa-sha2-nistp256@openssh.com", p256.Signature.Blob, 1, 1, "https://example.com", []byte("{}"), nil})
-	for _, tc := range []struct {
-		name string
-		cert *ssh.Certificate
-		ca   string
-		mod  func([]byte) []byte
-	}{
-		{"ssh-mldsa44-ed25519 CA key", ed, "ca_ed25519", func(b []byte) []byte {
-			return swapString(t, b, ed.SignatureKey.Marshal(), mldsa)
-		}},
-		{"webauthn CA signature", p256, "ca_p256", func(b []byte) []byte {
-			return swapString(t, b, ssh.Marshal(p256.Signature), webauthn)
-		}},
-	} {
-		al := NewAllowlist()
-		al.Add(Host{User: "deploy", Name: "build.example.com", Host: "build.example.com", Keys: [][]byte{h.blob()}, CAKeys: [][]byte{caBlob(t, tc.ca)}})
-		cert := tc.cert.Marshal()
-		want(t, tc.name+" unchanged", NewConn(al, testNow).Decide(bindBlob(t, h, cert, sid(1), false)), PassBind, "")
-		want(t, tc.name, NewConn(al, testNow).Decide(bindBlob(t, h, tc.mod(cert), sid(1), false)), Deny, ReasonParse)
-	}
+	al := NewAllowlist()
+	al.Add(Host{User: "deploy", Name: "build.example.com", Host: "build.example.com", Keys: [][]byte{h.blob()}, CAKeys: [][]byte{caBlob(t, "ca_p256")}})
+	cert := p256.Marshal()
+	want(t, "unchanged", NewConn(al, testNow).Decide(bindBlob(t, h, cert, sid(1), false)), PassBind, "")
+	cert = swapString(t, cert, ssh.Marshal(p256.Signature), webauthn)
+	want(t, "webauthn CA signature", NewConn(al, testNow).Decide(bindBlob(t, h, cert, sid(1), false)), Deny, ReasonParse)
+	dsa := msg("ssh-dss", []byte{1}, []byte{1}, []byte{1}, []byte{1})
+	cert = swapString(t, p256.Marshal(), p256.SignatureKey.Marshal(), dsa)
+	want(t, "DSA CA key", NewConn(al, testNow).Decide(bindBlob(t, h, cert, sid(1), false)), Deny, ReasonParse)
 }
 
 // skCert makes a host certificate for h signed by a security key CA. kind
@@ -417,11 +450,8 @@ func skCert(t *testing.T, h hostKey, kind string, flags byte, bad bool, mod func
 	if mod != nil {
 		mod(c)
 	}
-	// The signed data is the certificate up to the signature field.
-	b := c.Marshal()
-	signed := b[:len(b)-4-len(ssh.Marshal(c.Signature))]
 	appSum := sha256.Sum256([]byte(app))
-	dataSum := sha256.Sum256(signed)
+	dataSum := sha256.Sum256(signedPart(c))
 	rest := binary.BigEndian.AppendUint32([]byte{flags}, 7)
 	m := append(append(append([]byte{}, appSum[:]...), rest...), dataSum[:]...)
 	sig := sign(m)
@@ -455,6 +485,8 @@ func TestCertSecurityKeyCA(t *testing.T) {
 			})
 			certInvalid(t, name+" principal", cert, ca, testNow(), CheckPrincipal)
 			certInvalid(t, name+" expired", cert, ca, testNow().Add(time.Second), CheckExpired)
+			cert, ca = skCert(t, h, kind, flags, false, func(c *ssh.Certificate) { c.ValidPrincipals = nil })
+			certInvalid(t, name+" no principals", cert, ca, testNow(), CheckNoPrincipals)
 		}
 	}
 	// With no time in the window and no flag the signature is not known.
