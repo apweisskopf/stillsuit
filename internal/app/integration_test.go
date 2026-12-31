@@ -308,7 +308,7 @@ touch "$HOME/.aws/x" 2>/dev/null && echo aws_writable
 touch "$HOME/.terraform.d/x" 2>/dev/null && echo tfc_home_writable
 [ "$(cat "$HOME/.terraform.d/credentials.tfrc.json" 2>/dev/null)" = "{}" ] && echo tfc_link_default
 touch /etc/stillsuit/tfc/x 2>/dev/null && echo tfc_mount_writable
-[ "$(cat /etc/stillsuit/info/list.txt)" = "stub list" ] && echo info_list_ok
+[ "$(tail -n +2 /etc/stillsuit/info/list.txt)" = "stub list" ] && echo info_list_ok
 touch /etc/stillsuit/info/x 2>/dev/null && echo info_mount_writable
 [ -e ` + gitlab.ContainerDir + ` ] && echo gitlab_dir_exists
 git config --list | grep -iE '^credential\.|followredirects|` + gitlab.ContainerDir + `' | sed 's/^/gitlab_git_config /'

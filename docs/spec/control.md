@@ -254,13 +254,14 @@ dir
 - A kind with nothing shows `none` under its name. For `github` without a `github` section and no added rule, it shows `no github section`, see [list github](#list-github). For `gitlab` without a `gitlab` section, it shows `no gitlab section`.
 - The output is for people. The layout may change.
 
-The session writes the same text, with all kinds, to the grants mirror `info/list.txt` in the session dir. The container sees it read-only at `/etc/stillsuit/info/list.txt`, see [container.md](container.md#mounts). `stillsuit list` and the mirror use the same render func, so they cannot drift.
+The session writes the grants mirror `info/list.txt` in the session dir. It starts with the line `session ID`, with the full session id as `ps` shows it. The text of `stillsuit list`, with all kinds, follows the ID line. The container sees the file read-only at `/etc/stillsuit/info/list.txt`, see [container.md](container.md#mounts). `stillsuit list` and the mirror use the same render func, so they cannot drift.
 
 - The session writes it once before the control socket listens, then again after every `add` and `remove` request it answers, also one that failed or changed nothing. The rewrite runs while the request holds its turn, so an older list never overwrites a newer one.
 - It is written in place, never by atomic rename. A reader can see a half-written file during a rewrite. A second read works.
 - Mode 0600, in the `info/` dir with mode 0700.
 - A failed write at start ends the start with exit code 1. The message names the file.
 - A failed write later is the session log line `control: write list.txt failed: <error>`. The file can then be old or cut, and the change stands. The mirror is advice, the host enforces every grant.
+- The ID line lets the agent put `-s ID` in the commands it suggests, see [container.md](container.md#session-instructions). The ID may be shown to the container. It is a random name, not a credential, and the container cannot reach the control socket.
 
 ## Control channel
 

@@ -962,7 +962,7 @@ func run(ctx, startCtx context.Context, st steps, o Options) (code int, err erro
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(listFile, []byte(text), 0o600)
+		return os.WriteFile(listFile, []byte("session "+filepath.Base(s.Dir)+"\n"+text), 0o600)
 	}
 	if err := os.Mkdir(infoDir, 0o700); err != nil {
 		return fail(fmt.Errorf("grants mirror: %w", err))
