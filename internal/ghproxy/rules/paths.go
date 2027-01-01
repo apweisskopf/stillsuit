@@ -270,7 +270,7 @@ func crossRepo(rest []string) bool {
 	case "commits":
 		// A ref can hold a "/", so pulls may come after more than one
 		// segment.
-		for _, seg := range s[2:] {
+		for _, seg := range s[min(2, len(s)):] {
 			if seg == "pulls" {
 				return true
 			}

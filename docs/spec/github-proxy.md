@@ -550,6 +550,8 @@ Other denials have their own text and rule name. They get 403 unless noted:
 | `connect-only` | the request is not `CONNECT`. Status 405 |
 | `connect-target` | the `CONNECT` target is not `host:port`. Status 400 |
 
+A bug that makes a request handler panic gets status 500 with `stillsuit: GitHub proxy failed on this request, see the session log`, as JSON on `api.github.com` and `uploads.github.com` and as text otherwise. The session log has a `panic` line with the panic value and the stack. A response that has already started is cut off.
+
 ## Token injection invariants
 
 - The token goes only to `github.com`, `api.github.com` and `uploads.github.com`.
@@ -650,6 +652,6 @@ ghproxy: download results-receiver.actions.githubusercontent.com:443
 
 An Actions download gets a `download` line after its `allow` line, or `download-error` when it fails.
 
-Other line kinds: `lookup`, `auth-fail`, `upstream-error`, `tunnel-error`, `download-error`, `tls-error` and `token-error`.
+Other line kinds: `lookup`, `auth-fail`, `upstream-error`, `tunnel-error`, `download-error`, `tls-error`, `token-error` and `panic`.
 
 What is logged at which level is a design note for later, see [../architecture.md](../architecture.md).

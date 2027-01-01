@@ -61,7 +61,7 @@ func (p *Proxy) intercept(w http.ResponseWriter, host string) {
 
 	ln := newOneConnListener(tc)
 	srv := &http.Server{
-		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p.serveGitHub(w, r, host) }),
+		Handler:           p.recovered(host, func(w http.ResponseWriter, r *http.Request) { p.serveGitHub(w, r, host) }),
 		ReadHeaderTimeout: headerTimeout,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,

@@ -50,6 +50,11 @@ func TestCrossRepo(t *testing.T) {
 		{"pull timeline", cfgRead, r("GET", api, "/repos/o/r/pulls/1/timeline", ""), true, "rest-read", Done},
 
 		// /commits/{ref}/pulls
+		{"commit list", cfgRead, r("GET", api, "/repos/o/r/commits", ""), true, "rest-read", Done},
+		{"commit list page", cfgRead, r("GET", api, "/repos/o/r/commits", "per_page=1"), true, "rest-read", Done},
+		{"commit list sha", cfgRead, r("GET", api, "/repos/o/r/commits", "sha=main"), true, "rest-read", Done},
+		{"commit list head", cfgRead, r("HEAD", api, "/repos/o/r/commits", ""), true, "rest-read", Done},
+		{"commit list no section", cfgNone, r("GET", api, "/repos/o/r/commits", ""), false, "rest-read", Done},
 		{"commit pulls", cfgRead, r("GET", api, "/repos/o/r/commits/abc/pulls", ""), false, "cross-repo", Done},
 		{"commit pulls upper", cfgRead, r("GET", api, "/repos/o/r/Commits/abc/Pulls", ""), false, "cross-repo", Done},
 		{"commit pulls below", cfgRead, r("GET", api, "/repos/o/r/commits/abc/pulls/x", ""), false, "cross-repo", Done},
