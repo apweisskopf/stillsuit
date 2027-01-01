@@ -392,7 +392,7 @@ Details:
 - Creating a release can create its tag. This is accepted.
 - No body is inspected on these routes. The proxy does not check what a release says.
 - Pull request, issue and comment endpoints and `POST .../git/refs` are not in the list. They are denied with the normal no-rule message. GraphQL mutations and push cover the day-to-day flow.
-- Each write is allowed over one path only, the one `gh` uses. Reads work over REST and GraphQL. The supported surface for agents is `gh` commands, not raw `gh api` calls.
+- Each write is allowed over one path only, the one `gh` uses. Reads work over REST and GraphQL. The supported surface for agents is `gh` subcommands, and REST reads with `gh api` when none fits. Hand-written `gh api graphql` queries are not supported.
 - Fields like labels, assignees, milestone and projects inside an allowed GraphQL mutation pass. Only the separate mutations for them are denied.
 - `generate-notes` is used by `gh release create --generate-notes`.
 - Merging a PR is not in the list, so it stays denied. This includes `PUT .../pulls/{n}/merge`, auto merge and `merge-upstream`.
