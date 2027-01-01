@@ -209,7 +209,7 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	}
 	p.ln = &trackingListener{Listener: ln, p: p}
 	p.srv = &http.Server{
-		Handler:           http.HandlerFunc(p.serveOuter),
+		Handler:           p.recovered("", p.serveOuter),
 		ReadHeaderTimeout: headerTimeout,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
