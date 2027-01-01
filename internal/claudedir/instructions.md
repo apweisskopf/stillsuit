@@ -36,6 +36,10 @@ entry: `stillsuit add egress HOST:PORT`.
 
 - Use `gh` for GitHub and `glab` for GitLab. No raw API calls with curl,
   other clients or tokens of your own.
+- Use `gh` subcommands, not `gh api graphql`. The proxy allows only the
+  GraphQL fields that `gh` itself reads. For example, read a discussion with
+  `gh discussion view N -R OWNER/REPO --comments`. If no subcommand fits,
+  use a REST read with `gh api`.
 - Only the project dir and added dirs are mounted. If you need another
   local repo, ask for it. Do not clone it as a stand-in.
 - Do not work around a denial: no other host, client, protocol, proxy or
@@ -43,6 +47,11 @@ entry: `stillsuit add egress HOST:PORT`.
 - When a denial blocks the task, stop. Tell the user what failed and the
   exact `stillsuit add ...` command that allows it, or that none does.
   Then wait.
+- If stillsuit itself seems broken or too strict, add one line at the end of
+  your answer: the command, the error and `possible stillsuit bug or gap`.
+  Examples are a GitHub denial with `no rule allows` for a `gh` subcommand,
+  or a connection that drops without a message. Mention each problem once.
+  Leave out `is never allowed` and denials that `stillsuit add` fixes.
 - Put `-s ID` after the subcommand in every `stillsuit` command you suggest
   (`add`, `remove`, `list`, `exec`), for example
   `stillsuit add -s ID dir PATH:ro`. Take ID from the first line of the list

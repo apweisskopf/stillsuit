@@ -678,19 +678,7 @@ Not handled:
 
 The `claudeMd` key holds a fixed text that is embedded in the binary, from `internal/claudedir/instructions.md`. It is the same for every session and every config. Claude Code loads it before the host `~/.claude/CLAUDE.md` and the project files, which still load as before. `claudeMdExcludes` cannot skip it.
 
-The text says:
-
-- the session is a rootless podman container, Linux, with no root and no container runtime
-- which kinds of access exist, and the `stillsuit add` command for each
-- SSH, GitLab and TFC hosts open on their own, unless the config sets `auto_egress` to false. AWS endpoints, other Terraform provider hosts and package registries need an egress entry
-- use `gh` and `glab`, never raw API calls or other clients
-- other local repos are not mounted, so ask for them instead of cloning
-- what each denial looks like
-- for a one-off as root, the user can run `stillsuit exec --root` on the host
-- on a denial, stop and give the user the exact `stillsuit add ...` command, or say that none allows it
-- ask for an ephemeral Linux VM when the task needs a full Linux system
-- `/etc/stillsuit/info/list.txt` shows the session ID and what the session has now
-- put `-s ID` in every suggested `stillsuit` command, so a user with several sessions does not have to pick one in a menu
+The text covers the kinds of access, the rules for the agent, what a denial looks like and how to report likely bugs or gaps of stillsuit. The file is the source, this spec does not repeat it.
 
 The text holds no secret, host path, user name or config value.
 
